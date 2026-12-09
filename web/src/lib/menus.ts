@@ -11,7 +11,6 @@ export const MenuKeys = {
   adminModels: 'admin.models',
   adminChannels: 'admin.channels',
   adminRoutes: 'admin.routes',
-  adminModelComparison: 'admin.model_comparison',
   adminOrganizations: 'admin.organizations',
   adminUsers: 'admin.users',
   adminRecharges: 'admin.recharges',
@@ -73,7 +72,6 @@ const modelMenuItems: MenuDefinition[] = [
   { key: MenuKeys.adminModels, label: 'Model management', to: '/admin/models' },
   { key: MenuKeys.adminChannels, label: 'Channel management', to: '/admin/channels' },
   { key: MenuKeys.adminRoutes, label: 'Smart routes', to: '/admin/routes' },
-  { key: MenuKeys.adminModelComparison, label: 'Model comparison', to: '/admin/model-comparison' },
 ]
 
 const operationsMenuItems: MenuDefinition[] = [
@@ -247,7 +245,6 @@ const routeMenus: { prefix: string; menu: MenuKey }[] = [
   { prefix: '/admin/permissions', menu: MenuKeys.adminPermissions },
   { prefix: '/admin/models', menu: MenuKeys.adminModels },
   { prefix: '/admin/model-series', menu: MenuKeys.adminModels },
-  { prefix: '/admin/model-comparison', menu: MenuKeys.adminModelComparison },
   { prefix: '/admin/channels', menu: MenuKeys.adminChannels },
   { prefix: '/admin/routes', menu: MenuKeys.adminRoutes },
   { prefix: '/admin/organizations', menu: MenuKeys.adminOrganizations },

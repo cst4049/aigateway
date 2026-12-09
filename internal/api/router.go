@@ -30,6 +30,7 @@ func (a *App) routes() {
 	public.GET("/models/:modelId", a.handleCatalogModel)
 	public.GET("/models/:modelId/health", a.handleModelHealth)
 	public.POST("/trial/chat", a.handleTrialChat)
+	public.POST("/trial/compare", a.handleTrialModelComparison)
 
 	api.POST("/v1/chat/completions", a.handleTokenChat)
 

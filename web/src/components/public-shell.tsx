@@ -33,6 +33,13 @@ export function PublicShell(props: { children: ReactNode }) {
             >
               {t('Model plaza')}
             </Link>
+            <Link
+              to="/compare"
+              className="rounded-lg px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              activeProps={{ className: 'rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground' }}
+            >
+              {t('Model comparison')}
+            </Link>
           </nav>
 
           <div className="min-w-0 flex-1" />

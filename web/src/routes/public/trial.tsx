@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, Boxes, Sparkles } from 'lucide-react'
+import { ArrowLeft, ArrowLeftRight, Boxes, Sparkles } from 'lucide-react'
 import { api } from '@/lib/api'
 import { queryKeys, usePublicSession } from '@/lib/queries'
 import { billingModeLabel, formatCompactNumber, formatPrice, modelTypeLabel } from '@/lib/format'
@@ -138,6 +138,13 @@ function ModelSummary(props: { model: CatalogModel }) {
             </div>
           )}
         </div>
+
+        <Button variant="outline" className="w-full" asChild>
+          <Link to="/compare">
+            <ArrowLeftRight className="size-4" aria-hidden="true" />
+            {t('Compare with another model')}
+          </Link>
+        </Button>
 
         <p className="flex items-start gap-2 text-xs text-muted-foreground">
           <Sparkles className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />

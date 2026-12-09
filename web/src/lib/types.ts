@@ -386,6 +386,40 @@ export interface ChatReply {
   }
 }
 
+export interface ModelComparisonModel {
+  id: number
+  name: string
+  display_name: string
+  provider: string
+  type: ModelType
+  billing_mode: BillingMode
+  input_price: number
+  output_price: number
+  unit_price: number
+  currency: Currency
+  context_length: number
+  max_output: number
+}
+
+export interface ModelComparisonRun {
+  model: ModelComparisonModel
+  content: string
+  usage: ChatReply['usage']
+  latency_millis: number
+  cost_micros: number
+  error_code?: string
+  error?: string
+}
+
+export type ModelComparisonRecommendation = 'only_success' | 'lower_cost' | 'lower_latency' | 'balanced' | 'none'
+
+export interface ModelComparisonResult {
+  prompt: string
+  runs: ModelComparisonRun[]
+  recommended_model_id: number
+  recommendation: ModelComparisonRecommendation
+}
+
 
 export interface UsageEntry {
   id: number

@@ -1641,6 +1641,102 @@ func TestBillingModesChargeUsageUnits(t *testing.T) {
 	require.Equal(t, int64(250_000), videoLog.CostMicros)
 }
 
+// TestModelComparison measures two text models independently: both receive the
+// same prompt concurrently, each side reports its own usage and cost, and a
+// provider failure only invalidates that side of the comparison.
+func TestModelComparison(t *testing.T) {
+	e := setupEnv(t)
+
+	upstream := func(answer string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"model":"`+answer+`","choices":[{"message":{"role":"assistant","content":"`+answer+`"}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`)
+		}))
+	}
+	firstUpstream := upstream("first answer")
+	defer firstUpstream.Close()
+	secondUpstream := upstream("second answer")
+	defer secondUpstream.Close()
+
+	firstChannel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "Compare first", Provider: "openai", BaseURL: firstUpstream.URL, APIKey: "sk-first", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	secondChannel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "Compare second", Provider: "openai", BaseURL: secondUpstream.URL, APIKey: "sk-second", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+
+	firstModel, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "compare-first", DisplayName: "Compare First",
+		InputPrice: 1, OutputPrice: 2, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	secondModel, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "compare-second", DisplayName: "Compare Second",
+		InputPrice: 3, OutputPrice: 6, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	imageModel, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "compare-image", DisplayName: "Compare Image", Type: model.ModelTypeImage,
+		UnitPrice: 1, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	linkModels(t, e, firstChannel, firstModel.ID, imageModel.ID)
+	linkModels(t, e, secondChannel, secondModel.ID)
+
+	result, err := e.llm.CompareModels(context.Background(), service.ModelComparisonInput{
+		ModelAID: firstModel.ID, ModelBID: secondModel.ID, Prompt: "compare this", MaxTokens: 64,
+	})
+	require.NoError(t, err)
+	require.Len(t, result.Runs, 2)
+	require.Equal(t, "first answer", result.Runs[0].Content)
+	require.Equal(t, "second answer", result.Runs[1].Content)
+	require.Equal(t, 10, result.Runs[0].Usage.PromptTokens)
+	require.Equal(t, 5, result.Runs[0].Usage.CompletionTokens)
+	require.Equal(t, int64(20), result.Runs[0].CostMicros)
+	require.Equal(t, int64(60), result.Runs[1].CostMicros)
+	require.Equal(t, firstModel.ID, result.RecommendedModelID)
+	require.NotEmpty(t, result.Recommendation)
+	require.Empty(t, result.Runs[0].ErrorCode)
+
+	_, err = e.llm.CompareModels(context.Background(), service.ModelComparisonInput{
+		ModelAID: firstModel.ID, ModelBID: firstModel.ID, Prompt: "compare this",
+	})
+	requireCode(t, err, "invalid_comparison_models")
+
+	_, err = e.llm.CompareModels(context.Background(), service.ModelComparisonInput{
+		ModelAID: firstModel.ID, ModelBID: imageModel.ID, Prompt: "compare this",
+	})
+	requireCode(t, err, "invalid_model_comparison")
+
+	// One upstream failure is reported on that side only.
+	failingUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, `{"error":"upstream down"}`)
+	}))
+	defer failingUpstream.Close()
+	failingChannel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "Compare failing", Provider: "openai", BaseURL: failingUpstream.URL, APIKey: "sk-failing", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	failingModel, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "compare-failing", DisplayName: "Compare Failing",
+		InputPrice: 1, OutputPrice: 1, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	linkModels(t, e, failingChannel, failingModel.ID)
+
+	partial, err := e.llm.CompareModels(context.Background(), service.ModelComparisonInput{
+		ModelAID: firstModel.ID, ModelBID: failingModel.ID, Prompt: "compare this", MaxTokens: 64,
+	})
+	require.NoError(t, err)
+	require.Empty(t, partial.Runs[0].ErrorCode)
+	require.Equal(t, "upstream_error", partial.Runs[1].ErrorCode)
+	require.Equal(t, firstModel.ID, partial.RecommendedModelID)
+	require.Equal(t, "only_success", partial.Recommendation)
+}
+
 // Administrators manage the platform only: they have no wallet, personal keys,
 // personal usage or organization membership.
 func TestAdministratorsManagePlatformOnly(t *testing.T) {
@@ -2889,7 +2985,7 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	// rejected, and the matrix survives a fresh service instance.
 	require.Contains(t, e.settings.MenuPermissionsForRole(model.RoleNormal), service.MenuPersonalOverview)
 	require.Contains(t, e.settings.MenuPermissionsForRole(model.RoleOpsAdmin), service.MenuAdminOverview)
-	require.Contains(t, e.settings.MenuPermissionsForRole(model.RoleOpsAdmin), service.MenuAdminModelComparison)
+	require.NotContains(t, e.settings.MenuPermissionsForRole(model.RoleOpsAdmin), "admin.model_comparison")
 	require.Contains(t, e.settings.MenuPermissionsForRole(model.RoleOpsAdmin), service.MenuAdminBranding)
 	require.Contains(t, e.settings.MenuPermissionsForRole(model.RoleOpsAdmin), service.MenuAdminOpsSettings)
 	require.Contains(t, e.settings.MenuPermissionsForRole(model.RoleOpsAdmin), service.MenuAdminAnnouncementSettings)
@@ -2928,8 +3024,17 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	migratedOpsMenus := migratedPermissions.MenuPermissionsForRole(model.RoleOpsAdmin)
 	require.Contains(t, migratedOpsMenus, service.MenuAdminUsage, "existing choices are preserved")
 	require.Contains(t, migratedOpsMenus, service.MenuAdminOpsSettings)
-	require.Contains(t, migratedOpsMenus, service.MenuAdminModelComparison)
+	require.NotContains(t, migratedOpsMenus, "admin.model_comparison")
 	require.Contains(t, migratedOpsMenus, service.MenuAdminAnnouncementSettings)
+
+	// A matrix saved while model comparison was still an admin menu keeps its
+	// other selections instead of falling back to defaults.
+	legacyMatrix := `{"normal":["personal.overview"],"org_admin":["org.overview"],"ops_admin":["admin.overview","admin.model_comparison"]}`
+	require.NoError(t, e.db.Model(&model.SystemSetting{}).Where("key = ?", "role_menu_permissions").Update("value", legacyMatrix).Error)
+	require.NoError(t, e.db.Create(&model.SystemSetting{Key: "role_menu_permissions_version", Value: "2"}).Error)
+	legacyPermissions := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour)
+	require.Equal(t, []string{service.MenuAdminOverview}, legacyPermissions.MenuPermissionsForRole(model.RoleOpsAdmin))
+	require.Equal(t, []string{service.MenuPersonalOverview}, legacyPermissions.MenuPermissionsForRole(model.RoleNormal))
 
 	_, err = e.settings.UpdateMenuPermissions(alice, map[string][]string{
 		service.MenuRoleNormal: {}, service.MenuRoleOrgAdmin: {}, service.MenuRoleOpsAdmin: {},

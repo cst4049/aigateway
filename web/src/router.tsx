@@ -13,6 +13,7 @@ import { MFASetupPage } from '@/routes/mfa-setup'
 import { ModelPlazaPage } from '@/routes/public/home'
 import { ModelTrialPage } from '@/routes/public/trial'
 import { RouteTrialPage } from '@/routes/public/route-trial'
+import { PublicModelComparisonPage } from '@/routes/public/compare'
 import { DashboardPage } from '@/routes/dashboard'
 import { OrganizationsPage } from '@/routes/organizations'
 import { ProfilePage } from '@/routes/profile'
@@ -48,7 +49,6 @@ import { AdminTokensPage } from '@/routes/admin/tokens'
 import { AdminUsagePage } from '@/routes/admin/usage'
 import { AdminAnnouncementSettingsPage } from '@/routes/admin/announcement-settings'
 import {
-  AdminModelComparisonPage,
   AdminMonitorPage,
   AdminSystemAlertsPage,
 } from '@/routes/admin/placeholder'
@@ -140,6 +140,12 @@ function RouteTrialRouteComponent() {
   const { routeId } = routeTrialRoute.useParams()
   return <RouteTrialPage routeId={Number(routeId)} />
 }
+
+const publicCompareRoute = createRoute({
+  getParentRoute: () => publicLayoutRoute,
+  path: '/compare',
+  component: PublicModelComparisonPage,
+})
 
 const sessionLayoutRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -441,12 +447,6 @@ const adminRoutesRoute = createRoute({
   component: AdminRoutesPage,
 })
 
-const adminModelComparisonRoute = createRoute({
-  getParentRoute: () => adminLayoutRoute,
-  path: 'model-comparison',
-  component: AdminModelComparisonPage,
-})
-
 const adminMonitorRoute = createRoute({
   getParentRoute: () => adminLayoutRoute,
   path: 'monitor',
@@ -486,7 +486,7 @@ const adminUsageRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   loginRoute,
   registerRoute,
-  publicLayoutRoute.addChildren([homeRoute, modelTrialRoute, routeTrialRoute]),
+  publicLayoutRoute.addChildren([homeRoute, modelTrialRoute, routeTrialRoute, publicCompareRoute]),
   sessionLayoutRoute.addChildren([
     changePasswordRoute,
     mfaSetupRoute,
@@ -520,7 +520,6 @@ const routeTree = rootRoute.addChildren([
         adminChannelsRoute,
         adminModelsRoute,
         adminRoutesRoute,
-        adminModelComparisonRoute,
         adminMonitorRoute,
         adminSystemAlertsRoute,
         adminAnnouncementSettingsRoute,

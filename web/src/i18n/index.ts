@@ -174,6 +174,10 @@ const errorKeys: Record<string, string> = {
   invalid_license_days: 'Validity must be between 1 and 3650 days.',
   invalid_license_users: 'User limit must be between 0 and 1000000.',
   invalid_license_features: 'At most 32 license features are allowed.',
+  invalid_comparison_prompt: 'Enter a question of at most 8000 characters.',
+  invalid_comparison_models: 'Choose two different models to compare.',
+  invalid_comparison_tokens: 'Choose an output budget of at most 200000 tokens.',
+  invalid_model_comparison: 'Only text models can be compared.',
 }
 
 export function errorText(error: unknown): string {
@@ -184,6 +188,16 @@ export function errorText(error: unknown): string {
   }
   if (error instanceof Error && error.message) return error.message
   return i18n.t('Something went wrong. Please try again.')
+}
+
+// codeText translates a stable API error code while keeping the server's
+// message as the fallback for codes the console does not know yet.
+export function codeText(code: string | undefined, fallback: string): string {
+  if (code) {
+    const key = errorKeys[code]
+    if (key) return i18n.t(key)
+  }
+  return fallback ? i18n.t(fallback) : i18n.t('Something went wrong. Please try again.')
 }
 
 export default i18n

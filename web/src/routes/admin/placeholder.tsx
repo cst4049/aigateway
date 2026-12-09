@@ -39,16 +39,6 @@ function AdminPlaceholderPage(props: {
   )
 }
 
-export function AdminModelComparisonPage() {
-  return (
-    <AdminPlaceholderPage
-      title="Model comparison"
-      description="Compare model quality, latency and cost before choosing a route."
-      planned={['Side-by-side quality and latency comparison', 'Cost per thousand tokens', 'Route recommendation from live measurements']}
-    />
-  )
-}
-
 export function AdminMonitorPage() {
   return (
     <AdminPlaceholderPage

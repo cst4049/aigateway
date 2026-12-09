@@ -15,10 +15,15 @@ import (
 const settingRoleMenus = "role_menu_permissions"
 const settingRoleMenusVersion = "role_menu_permissions_version"
 
-// roleMenuVersion 2 introduced the operations settings, announcement settings,
-// model comparison and system alert menus. Stored matrices from earlier
-// releases are merged with the new operations defaults once.
+// roleMenuVersion 2 introduced the operations settings, announcement settings
+// and system alert menus. Stored matrices from earlier releases are merged with
+// the new operations defaults once.
 const roleMenuVersion = 2
+
+// legacyMenuAdminModelComparison was retired when model comparison moved to the
+// public trial. Stored permission matrices may still name it, so it is stripped
+// while loading rather than failing the whole matrix.
+const legacyMenuAdminModelComparison = "admin.model_comparison"
 
 // Menu keys are the stable identifiers shared with the web sidebar. Admin keys
 // cover the platform console; personal keys cover the personal workspace that
@@ -30,7 +35,6 @@ const (
 	MenuAdminModels               = "admin.models"
 	MenuAdminChannels             = "admin.channels"
 	MenuAdminRoutes               = "admin.routes"
-	MenuAdminModelComparison      = "admin.model_comparison"
 	MenuAdminOrganizations        = "admin.organizations"
 	MenuAdminUsers                = "admin.users"
 	MenuAdminRecharges            = "admin.recharges"
@@ -78,7 +82,6 @@ var adminMenuKeys = []string{
 	MenuAdminModels,
 	MenuAdminChannels,
 	MenuAdminRoutes,
-	MenuAdminModelComparison,
 	MenuAdminOrganizations,
 	MenuAdminUsers,
 	MenuAdminRecharges,
@@ -101,7 +104,6 @@ var opsAdminMenuKeys = []string{
 	MenuAdminModels,
 	MenuAdminChannels,
 	MenuAdminRoutes,
-	MenuAdminModelComparison,
 	MenuAdminOrganizations,
 	MenuAdminUsers,
 	MenuAdminRecharges,
@@ -295,7 +297,6 @@ func loadRoleMenus(value string, version int) map[string][]string {
 		// current version, so later removals are not undone on restart.
 		opsMenus := stored[MenuRoleOpsAdmin]
 		for _, key := range []string{
-			MenuAdminModelComparison,
 			MenuAdminBranding,
 			MenuAdminOpsSettings,
 			MenuAdminAudit,
@@ -307,6 +308,13 @@ func loadRoleMenus(value string, version int) map[string][]string {
 			}
 		}
 		stored[MenuRoleOpsAdmin] = opsMenus
+	}
+	// Model comparison is no longer an admin menu. Drop the retired key from
+	// stored matrices so an otherwise valid configuration keeps loading.
+	for role, keys := range stored {
+		stored[role] = slices.DeleteFunc(keys, func(key string) bool {
+			return key == legacyMenuAdminModelComparison
+		})
 	}
 	normalized, err := normalizeRoleMenus(stored, false)
 	if err != nil {

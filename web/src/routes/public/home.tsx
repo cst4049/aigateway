@@ -73,6 +73,12 @@ export function ModelPlazaPage() {
               <Wand2 className="size-4" aria-hidden="true" />
               {t('Browse models')}
             </Button>
+            <Button variant="outline" className="border-white/20 bg-white/5 text-white hover:bg-white/10" asChild>
+              <Link to="/compare">
+                <ArrowRight className="size-4" aria-hidden="true" />
+                {t('Model comparison')}
+              </Link>
+            </Button>
             {session.data?.authenticated ? (
               <Button variant="outline" className="border-white/20 bg-white/5 text-white hover:bg-white/10" asChild>
                 <Link to="/dashboard">{t('Go to console')}</Link>
