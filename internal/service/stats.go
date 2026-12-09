@@ -1,0 +1,331 @@
+package service
+
+import (
+	"strings"
+	"time"
+
+	"org-portal/internal/model"
+
+	"gorm.io/gorm"
+)
+
+const (
+	defaultOverviewWindow = "7d"
+	maxTopModels          = 5
+)
+
+// UsagePoint is one day of call activity in an overview chart.
+type UsagePoint struct {
+	Date             string `json:"date"`
+	Calls            int64  `json:"calls"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	CostMicros       int64  `json:"cost_micros"`
+	ChargedMicros    int64  `json:"charged_micros"`
+}
+
+// ModelUsageView is one row of the most-used-models table.
+type ModelUsageView struct {
+	ModelName     string `json:"model_name"`
+	Calls         int64  `json:"calls"`
+	Tokens        int64  `json:"tokens"`
+	CostMicros    int64  `json:"cost_micros"`
+	ChargedMicros int64  `json:"charged_micros"`
+}
+
+// OverviewView summarizes calls and spend for a dashboard window. Count fields
+// are only populated for the scope that owns them.
+type OverviewView struct {
+	Window           string           `json:"window"`
+	Calls            int64            `json:"calls"`
+	PromptTokens     int64            `json:"prompt_tokens"`
+	CompletionTokens int64            `json:"completion_tokens"`
+	CostMicros       int64            `json:"cost_micros"`
+	ChargedMicros    int64            `json:"charged_micros"`
+	DistinctModels   int64            `json:"distinct_models"`
+	Series           []UsagePoint     `json:"series"`
+	TopModels        []ModelUsageView `json:"top_models"`
+
+	BalanceMicros int64 `json:"balance_micros,omitempty"`
+
+	MemberCount  int64 `json:"member_count,omitempty"`
+	UnitCount    int64 `json:"unit_count,omitempty"`
+	UserCount    int64 `json:"user_count,omitempty"`
+	OrgCount     int64 `json:"org_count,omitempty"`
+	ChannelCount int64 `json:"channel_count,omitempty"`
+	ModelCount   int64 `json:"model_count,omitempty"`
+}
+
+func usageWindow(raw string) (string, time.Time, int, error) {
+	window := strings.TrimSpace(raw)
+	if window == "" {
+		window = defaultOverviewWindow
+	}
+	days := 0
+	switch window {
+	case "7d":
+		days = 7
+	case "30d":
+		days = 30
+	case "90d":
+		days = 90
+	default:
+		return "", time.Time{}, 0, NewError(400, "invalid_window", "Overview window must be 7d, 30d or 90d")
+	}
+	now := time.Now().UTC()
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -(days - 1))
+	return window, start, days, nil
+}
+
+// PersonalUsage lists the caller's own pay-as-you-go calls. Organization calls
+// are kept out of the personal view so the two dashboards stay isolated.
+func (s *LLMService) PersonalUsage(actor *model.User, modelName string, page, pageSize int) ([]UsageView, int64, error) {
+	if actor == nil {
+		return nil, 0, ErrForbidden
+	}
+	if actor.IsStaff() {
+		return nil, 0, ErrAdminPersonal
+	}
+	query := s.db.Model(&model.UsageLog{}).Where("user_id = ? AND organization_id = 0", actor.ID)
+	return s.usageList(query, modelName, page, pageSize, false)
+}
+
+// OrgUsage lists calls billed inside one organization. Managers see the whole
+// organization; members see only their own calls.
+func (s *LLMService) OrgUsage(userID, orgID int64, modelName string, page, pageSize int) ([]UsageView, int64, error) {
+	_, member, err := s.orgs.Access(userID, orgID)
+	if err != nil {
+		return nil, 0, err
+	}
+	query := s.db.Model(&model.UsageLog{}).Where("organization_id = ?", orgID)
+	if model.OrgRoleRank(member.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
+		query = query.Where("user_id = ?", userID)
+	}
+	return s.usageList(query, modelName, page, pageSize, false)
+}
+
+// AdminUsage lists calls across the platform with optional owner filters.
+func (s *LLMService) AdminUsage(actor *model.User, modelName string, orgID, userID int64, page, pageSize int) ([]UsageView, int64, error) {
+	if actor == nil || !actor.IsStaff() {
+		return nil, 0, ErrForbidden
+	}
+	query := s.db.Model(&model.UsageLog{})
+	if orgID > 0 {
+		query = query.Where("organization_id = ?", orgID)
+	}
+	if userID > 0 {
+		query = query.Where("user_id = ?", userID)
+	}
+	return s.usageList(query, modelName, page, pageSize, true)
+}
+
+func (s *LLMService) usageList(query *gorm.DB, modelName string, page, pageSize int, withPayload bool) ([]UsageView, int64, error) {
+	if term := strings.TrimSpace(modelName); term != "" {
+		// Match the requested alias as well as the serving model, so a smart
+		// route's calls stay findable by the name the caller sent.
+		pattern := "%" + escapeLike(term) + "%"
+		query = query.Where("(model_name ILIKE ? OR requested_model ILIKE ?)", pattern, pattern)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	views, err := s.usageViews(query.Offset((page-1)*pageSize), pageSize, withPayload)
+	if err != nil {
+		return nil, 0, err
+	}
+	return views, total, nil
+}
+
+// PersonalOverview summarizes the caller's personal calls and wallet balance.
+func (s *LLMService) PersonalOverview(actor *model.User, window string) (*OverviewView, error) {
+	if actor == nil {
+		return nil, ErrForbidden
+	}
+	if actor.IsStaff() {
+		return nil, ErrAdminPersonal
+	}
+	label, start, days, err := usageWindow(window)
+	if err != nil {
+		return nil, err
+	}
+	overview, err := s.buildOverview(s.db.Model(&model.UsageLog{}).Where("user_id = ? AND organization_id = 0", actor.ID), label, start, days)
+	if err != nil {
+		return nil, err
+	}
+	var user model.User
+	if err := s.db.Select("id", "balance_micros").First(&user, actor.ID).Error; err != nil {
+		return nil, err
+	}
+	overview.BalanceMicros = user.BalanceMicros
+	return overview, nil
+}
+
+// OrgOverview summarizes organization activity. Managers see every member's
+// calls plus the organization wallet; members see only their own calls.
+func (s *LLMService) OrgOverview(userID, orgID int64, window string) (*OverviewView, error) {
+	org, member, err := s.orgs.Access(userID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	label, start, days, err := usageWindow(window)
+	if err != nil {
+		return nil, err
+	}
+	canManage := model.OrgRoleRank(member.Role) >= model.OrgRoleRank(model.OrgRoleAdmin)
+	query := s.db.Model(&model.UsageLog{}).Where("organization_id = ?", orgID)
+	if !canManage {
+		query = query.Where("user_id = ?", userID)
+	}
+	overview, err := s.buildOverview(query, label, start, days)
+	if err != nil {
+		return nil, err
+	}
+	if canManage {
+		overview.BalanceMicros = org.BalanceMicros
+	}
+	if err := s.db.Model(&model.OrganizationMember{}).
+		Where("organization_id = ? AND status = ?", orgID, model.MemberStatusActive).
+		Count(&overview.MemberCount).Error; err != nil {
+		return nil, err
+	}
+	if err := s.db.Model(&model.OrganizationUnit{}).
+		Where("organization_id = ?", orgID).Count(&overview.UnitCount).Error; err != nil {
+		return nil, err
+	}
+	return overview, nil
+}
+
+// AdminOverview summarizes the whole platform for the administrator dashboard.
+func (s *LLMService) AdminOverview(actor *model.User, window string) (*OverviewView, error) {
+	if actor == nil || !actor.IsStaff() {
+		return nil, ErrForbidden
+	}
+	label, start, days, err := usageWindow(window)
+	if err != nil {
+		return nil, err
+	}
+	overview, err := s.buildOverview(s.db.Model(&model.UsageLog{}), label, start, days)
+	if err != nil {
+		return nil, err
+	}
+	counts := []struct {
+		query *gorm.DB
+		dest  *int64
+	}{
+		{s.db.Model(&model.User{}), &overview.UserCount},
+		{s.db.Model(&model.Organization{}), &overview.OrgCount},
+		{s.db.Model(&model.Channel{}).Where("scope = ?", model.ResourceScopePlatform), &overview.ChannelCount},
+		{s.db.Model(&model.Model{}).Where("scope = ?", model.ResourceScopePlatform), &overview.ModelCount},
+	}
+	for _, count := range counts {
+		if err := count.query.Count(count.dest).Error; err != nil {
+			return nil, err
+		}
+	}
+	return overview, nil
+}
+
+// buildOverview aggregates a usage query into daily points and top models.
+// Days without calls are filled with zeroes so charts keep a stable x-axis.
+func (s *LLMService) buildOverview(query *gorm.DB, window string, start time.Time, days int) (*OverviewView, error) {
+	overview := &OverviewView{
+		Window: window,
+		Series: make([]UsagePoint, 0, days),
+	}
+
+	var dayRows []struct {
+		Day              string
+		Calls            int64
+		PromptTokens     int64
+		CompletionTokens int64
+		CostMicros       int64
+		ChargedMicros    int64
+	}
+	if err := query.Session(&gorm.Session{}).
+		Select(`TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+			COUNT(*) AS calls,
+			COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+			COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+			COALESCE(SUM(cost_micros), 0) AS cost_micros,
+			COALESCE(SUM(charged_micros), 0) AS charged_micros`).
+		Where("created_at >= ?", start).
+		Group("day").
+		Order("day ASC").
+		Scan(&dayRows).Error; err != nil {
+		return nil, err
+	}
+	byDay := make(map[string]UsagePoint, len(dayRows))
+	for _, row := range dayRows {
+		point := UsagePoint{
+			Date:             row.Day,
+			Calls:            row.Calls,
+			PromptTokens:     row.PromptTokens,
+			CompletionTokens: row.CompletionTokens,
+			CostMicros:       row.CostMicros,
+			ChargedMicros:    row.ChargedMicros,
+		}
+		byDay[row.Day] = point
+		overview.Calls += point.Calls
+		overview.PromptTokens += point.PromptTokens
+		overview.CompletionTokens += point.CompletionTokens
+		overview.CostMicros += point.CostMicros
+		overview.ChargedMicros += point.ChargedMicros
+	}
+	for index := 0; index < days; index++ {
+		day := start.AddDate(0, 0, index).Format("2006-01-02")
+		if point, ok := byDay[day]; ok {
+			overview.Series = append(overview.Series, point)
+		} else {
+			overview.Series = append(overview.Series, UsagePoint{Date: day})
+		}
+	}
+
+	var modelRows []struct {
+		ModelName     string
+		Calls         int64
+		Tokens        int64
+		CostMicros    int64
+		ChargedMicros int64
+	}
+	if err := query.Session(&gorm.Session{}).
+		Select(`model_name,
+			COUNT(*) AS calls,
+			COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
+			COALESCE(SUM(cost_micros), 0) AS cost_micros,
+			COALESCE(SUM(charged_micros), 0) AS charged_micros`).
+		Where("created_at >= ?", start).
+		Group("model_name").
+		Order("calls DESC").
+		Limit(maxTopModels).
+		Scan(&modelRows).Error; err != nil {
+		return nil, err
+	}
+	overview.TopModels = make([]ModelUsageView, 0, len(modelRows))
+	for _, row := range modelRows {
+		overview.TopModels = append(overview.TopModels, ModelUsageView{
+			ModelName:     row.ModelName,
+			Calls:         row.Calls,
+			Tokens:        row.Tokens,
+			CostMicros:    row.CostMicros,
+			ChargedMicros: row.ChargedMicros,
+		})
+	}
+
+	if err := query.Session(&gorm.Session{}).
+		Where("created_at >= ?", start).
+		Distinct("model_name").
+		Count(&overview.DistinctModels).Error; err != nil {
+		return nil, err
+	}
+	return overview, nil
+}

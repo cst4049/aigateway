@@ -1,0 +1,129 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --background: #f5f6fa;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --muted: #eef1f6;
+  --muted-foreground: #5b6478;
+  --border: #e2e6ef;
+  --input: #ffffff;
+  --primary: #4f46e5;
+  --primary-hover: #4338ca;
+  --primary-foreground: #ffffff;
+  --accent: #eef2ff;
+  --accent-foreground: #3730a3;
+  --danger: #dc2626;
+  --danger-foreground: #ffffff;
+  --ring: #6366f1;
+  --success: #15803d;
+  --warning: #b45309;
+  --sidebar: #0f172a;
+  --sidebar-foreground: #cbd5e1;
+  --sidebar-active: #1e293b;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  /* Chart palette: a single sequential blue hue for magnitude and trend. */
+  --chart-series-1: #2a78d6;
+  --chart-series-2: #eb6834;
+  --chart-surface: #ffffff;
+  --chart-grid: #e1e0d9;
+  --chart-axis: #c3c2b7;
+}
+
+.dark {
+  --background: #0b1120;
+  --foreground: #e2e8f0;
+  --card: #111a2e;
+  --card-foreground: #e2e8f0;
+  --muted: #1b2740;
+  --muted-foreground: #94a3b8;
+  --border: #24314d;
+  --input: #0f172a;
+  --primary: #818cf8;
+  --primary-hover: #6366f1;
+  --primary-foreground: #101528;
+  --accent: #1e2a4a;
+  --accent-foreground: #c7d2fe;
+  --danger: #f87171;
+  --danger-foreground: #1f0a0a;
+  --ring: #818cf8;
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --sidebar: #070d19;
+  --sidebar-foreground: #94a3b8;
+  --sidebar-active: #16203a;
+  --popover: #111a2e;
+  --popover-foreground: #e2e8f0;
+  --chart-series-1: #3987e5;
+  --chart-series-2: #d95926;
+  --chart-surface: #111a2e;
+  --chart-grid: #24314d;
+  --chart-axis: #475569;
+}
+
+@theme inline {
+  --font-sans: 'Inter', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-danger: var(--danger);
+  --color-danger-foreground: var(--danger-foreground);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-active: var(--sidebar-active);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  html {
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background-color: color-mix(in oklab, var(--primary) 25%, transparent);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+@layer utilities {
+  .card-shadow {
+    box-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 8px 24px -12px rgb(15 23 42 / 0.12);
+  }
+}

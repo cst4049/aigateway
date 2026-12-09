@@ -1,0 +1,99 @@
+import { queryOptions, useQuery } from '@tanstack/react-query'
+import { api, setCSRFToken } from './api'
+import type { Branding, PublicSession, SessionResponse } from './types'
+
+export const queryKeys = {
+  session: ['session'] as const,
+  publicSession: ['public', 'session'] as const,
+  branding: ['public', 'branding'] as const,
+  catalog: ['public', 'models'] as const,
+  catalogRoutes: ['public', 'routes'] as const,
+  catalogModel: (modelId: number) => ['public', 'models', modelId] as const,
+  catalogRoute: (routeId: number) => ['public', 'routes', routeId] as const,
+  modelHealth: (modelId: number, window: string) => ['public', 'models', modelId, 'health', window] as const,
+  channels: (apiBase: string) => ['llm', 'channels', apiBase] as const,
+  managedModels: (apiBase: string) => ['llm', 'models', apiBase] as const,
+  smartRoutes: ['llm', 'routes'] as const,
+  modelSeries: ['llm', 'series'] as const,
+  tokens: (apiBase: string) => ['llm', 'tokens', apiBase] as const,
+  wallet: ['me', 'wallet'] as const,
+  alertRules: ['me', 'alert-rules'] as const,
+  alerts: (page: number) => ['me', 'alerts', page] as const,
+  alertUnread: ['me', 'alerts', 'unread'] as const,
+  trialModels: ['me', 'trial', 'models'] as const,
+  personalOverview: (window: string) => ['me', 'overview', window] as const,
+  personalUsage: (model: string, page: number) => ['me', 'usage', model, page] as const,
+  orgOverview: (orgId: number, window: string) => ['org', orgId, 'overview', window] as const,
+  orgUsage: (orgId: number, model: string, page: number) => ['org', orgId, 'usage', model, page] as const,
+  adminOverview: (window: string) => ['admin', 'overview', window] as const,
+  adminUsage: (model: string, page: number) => ['admin', 'usage', model, page] as const,
+  adminUsagePayload: (usageId: number) => ['admin', 'usage', usageId, 'payload'] as const,
+  settings: ['admin', 'settings'] as const,
+  menuPermissions: ['admin', 'permissions'] as const,
+  orgQuota: (orgId: number) => ['org', orgId, 'quota'] as const,
+  memberships: ['memberships'] as const,
+  applications: ['applications'] as const,
+  org: (orgId: number) => ['org', orgId] as const,
+  orgMembers: (orgId: number) => ['org', orgId, 'members'] as const,
+  orgUnits: (orgId: number) => ['org', orgId, 'units'] as const,
+  orgInvites: (orgId: number) => ['org', orgId, 'invites'] as const,
+  sessions: ['sessions'] as const,
+  adminUsers: (search: string, page: number) => ['admin', 'users', search, page] as const,
+  adminUser: (userId: number) => ['admin', 'user', userId] as const,
+  adminOrgs: (search: string, status: string, page: number) => ['admin', 'orgs', search, status, page] as const,
+  adminApplications: (status: string, page: number) => ['admin', 'applications', status, page] as const,
+  adminAudit: (search: string, orgId: string, page: number) => ['admin', 'audit', search, orgId, page] as const,
+  adminRecharges: (search: string, ownerType: string, kind: string, page: number) =>
+    ['admin', 'recharges', 'list', search, ownerType, kind, page] as const,
+}
+
+export const sessionQuery = queryOptions<SessionResponse>({
+  queryKey: queryKeys.session,
+  queryFn: async () => {
+    const session = await api<SessionResponse>('/auth/session')
+    setCSRFToken(session.csrf_token)
+    return session
+  },
+  retry: false,
+  staleTime: 60_000,
+})
+
+export function useSession() {
+  return useQuery(sessionQuery)
+}
+
+export const publicSessionQuery = queryOptions<PublicSession>({
+  queryKey: queryKeys.publicSession,
+  queryFn: async () => {
+    const session = await api<PublicSession>('/public/session')
+    if (session.authenticated && session.csrf_token) {
+      setCSRFToken(session.csrf_token)
+    }
+    return session
+  },
+  retry: false,
+  staleTime: 0,
+})
+
+export function usePublicSession() {
+  return useQuery(publicSessionQuery)
+}
+
+// Branding is public display data shared by the public site, the sign-in page
+// and the console. The admin editor writes to the same cache key.
+export function useBranding() {
+  return useQuery({
+    queryKey: queryKeys.branding,
+    queryFn: () => api<Branding>('/public/branding'),
+    staleTime: 5 * 60_000,
+  })
+}
+
+export function buildQuery(params: Record<string, string | number | undefined>) {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== '') search.set(key, String(value))
+  }
+  const query = search.toString()
+  return query ? `?${query}` : ''
+}

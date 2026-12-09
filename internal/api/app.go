@@ -1,0 +1,78 @@
+package api
+
+import (
+	"context"
+	"log"
+
+	"org-portal/internal/config"
+	"org-portal/internal/service"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+type App struct {
+	cfg           config.Config
+	auth          *service.AuthService
+	orgs          *service.OrgService
+	applications  *service.ApplicationService
+	admin         *service.AdminService
+	audit         *service.AuditService
+	settings      *service.SettingsService
+	llm           *service.LLMService
+	announcements *service.AnnouncementService
+	alerts        *service.AlertService
+	limiter       *RateLimiter
+	engine        *gin.Engine
+}
+
+func New(cfg config.Config, db *gorm.DB) *App {
+	audit := service.NewAuditService(db)
+	settings := service.NewSettingsService(db, audit, cfg.MaxOrgsPerUser, cfg.TrialDailyLimit, cfg.ChatRPM, cfg.StoreRequestPayloads)
+	orgs := service.NewOrgService(db, audit, settings)
+	app := &App{
+		cfg:           cfg,
+		auth:          service.NewAuthService(db, cfg, audit),
+		orgs:          orgs,
+		applications:  service.NewApplicationService(db, audit, settings),
+		admin:         service.NewAdminService(db, audit, settings),
+		audit:         audit,
+		settings:      settings,
+		llm:           service.NewLLMService(db, audit, orgs, settings, cfg.EncryptionKey, cfg.ChatTimeout, cfg.USDToCNYRate),
+		announcements: service.NewAnnouncementService(db, audit),
+		alerts:        service.NewAlertService(db),
+		limiter:       NewRateLimiter(),
+	}
+	if !cfg.Production() {
+		gin.SetMode(gin.DebugMode)
+	} else {
+		gin.SetMode(gin.ReleaseMode)
+	}
+	engine := gin.New()
+	engine.Use(gin.Logger(), gin.CustomRecovery(func(c *gin.Context, recovered any) {
+		log.Printf("panic on %s %s: %v", c.Request.Method, c.Request.URL.Path, recovered)
+		c.AbortWithStatusJSON(500, gin.H{"error": errorBody{Code: "internal_error", Message: "Something went wrong. Please try again."}})
+	}))
+	engine.MaxMultipartMemory = 4 << 20
+	if len(cfg.TrustedProxies) > 0 {
+		_ = engine.SetTrustedProxies(cfg.TrustedProxies)
+	} else {
+		_ = engine.SetTrustedProxies(nil)
+	}
+	engine.Use(app.securityHeaders(), app.cors(), app.bodyLimit())
+	app.engine = engine
+	app.routes()
+	return app
+}
+
+func (a *App) Handler() *gin.Engine {
+	return a.engine
+}
+
+// StartProbes starts the periodic model health monitor when enabled.
+func (a *App) StartProbes(ctx context.Context) {
+	if !a.cfg.ModelProbeEnabled {
+		return
+	}
+	a.llm.StartMonitor(ctx, a.cfg.ModelProbeInterval)
+}

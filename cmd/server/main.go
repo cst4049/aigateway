@@ -1,0 +1,80 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/joho/godotenv"
+
+	"org-portal/internal/api"
+	"org-portal/internal/config"
+	"org-portal/internal/db"
+	"org-portal/internal/service"
+)
+
+func main() {
+	// Pick up .env for a plain `go run ./cmd/server` without overriding values
+	// the process environment already provides. An explicitly exported empty
+	// value is treated as missing so an accidental `VAR=` cannot hide .env.
+	if values, err := godotenv.Read(".env"); err == nil {
+		for key, value := range values {
+			if strings.TrimSpace(os.Getenv(key)) == "" {
+				_ = os.Setenv(key, value)
+			}
+		}
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
+	gdb, err := db.Open(cfg.DatabaseURL, cfg.Production())
+	if err != nil {
+		log.Fatalf("database: %v", err)
+	}
+	if err := db.Migrate(gdb); err != nil {
+		log.Fatalf("migrate: %v", err)
+	}
+	auth := service.NewAuthService(gdb, cfg, service.NewAuditService(gdb))
+	if err := auth.EnsureBootstrapAdmin(); err != nil {
+		log.Fatalf("bootstrap admin: %v", err)
+	}
+
+	app := api.New(cfg, gdb)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	app.StartProbes(ctx)
+	server := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           app.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	go func() {
+		log.Printf("org-portal listening on %s (env=%s)", cfg.Addr, cfg.AppEnv)
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("http server: %v", err)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+	cancel()
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Printf("shutdown: %v", err)
+	}
+}

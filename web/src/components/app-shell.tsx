@@ -1,0 +1,552 @@
+import { useEffect, useState, type ReactNode } from 'react'
+import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
+import { useQuery } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import {
+  Activity,
+  Bell,
+  BellRing,
+  Boxes,
+  Building2,
+  ChevronDown,
+  ChevronRight,
+  ClipboardList,
+  CreditCard,
+  FileClock,
+  GitCompare,
+  KeyRound,
+  LayoutDashboard,
+  Megaphone,
+  Menu,
+  Monitor,
+  Network,
+  Palette,
+  Route,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  UsersRound,
+  Wallet,
+  X,
+} from 'lucide-react'
+import { api } from '@/lib/api'
+import { queryKeys } from '@/lib/queries'
+import { isStaffRole } from '@/lib/roles'
+import type { Announcement, PlatformRole, SessionResponse } from '@/lib/types'
+import { formatMicros } from '@/lib/format'
+import { cn } from '@/lib/utils'
+import {
+  MenuKeys,
+  adminMenuTree,
+  firstAdminPath,
+  menuForPath,
+  opsAdminMenuTree,
+  type MenuDefinition,
+  type MenuKey,
+} from '@/lib/menus'
+import { AccountMenu } from '@/components/account-menu'
+import { BrandLogo } from '@/components/brand'
+import { HeaderControls } from '@/components/header-controls'
+import { Badge, Button, Select } from '@/components/ui'
+
+interface NavItem {
+  key: MenuKey
+  to: string
+  label: string
+  icon: ReactNode
+  match: (pathname: string) => boolean
+}
+
+interface NavSection {
+  title: string
+  items: NavItem[]
+}
+
+const menuIcons: Partial<Record<MenuKey, ReactNode>> = {
+  [MenuKeys.adminOverview]: <Activity className="size-4" />,
+  [MenuKeys.adminModels]: <Boxes className="size-4" />,
+  [MenuKeys.adminChannels]: <Network className="size-4" />,
+  [MenuKeys.adminRoutes]: <Route className="size-4" />,
+  [MenuKeys.adminModelComparison]: <GitCompare className="size-4" />,
+  [MenuKeys.adminOrganizations]: <Building2 className="size-4" />,
+  [MenuKeys.adminUsers]: <UsersRound className="size-4" />,
+  [MenuKeys.adminRecharges]: <Wallet className="size-4" />,
+  [MenuKeys.adminAnnouncements]: <Megaphone className="size-4" />,
+  [MenuKeys.adminUsage]: <ClipboardList className="size-4" />,
+  [MenuKeys.adminPermissions]: <ShieldCheck className="size-4" />,
+  [MenuKeys.adminBranding]: <Palette className="size-4" />,
+  [MenuKeys.adminSettings]: <Settings2 className="size-4" />,
+  [MenuKeys.adminOpsSettings]: <Settings2 className="size-4" />,
+  [MenuKeys.adminAnnouncementSettings]: <Megaphone className="size-4" />,
+  [MenuKeys.adminAudit]: <FileClock className="size-4" />,
+  [MenuKeys.adminMonitor]: <Monitor className="size-4" />,
+  [MenuKeys.adminSystemAlerts]: <BellRing className="size-4" />,
+}
+
+const groupIcons: Record<string, ReactNode> = {
+  'Model management': <Boxes className="size-4" />,
+  'Operations management': <ClipboardList className="size-4" />,
+  'System settings': <Settings2 className="size-4" />,
+  'Operations settings': <Settings2 className="size-4" />,
+}
+
+const personalNav: NavSection[] = [
+  {
+    title: 'Personal',
+    items: [
+      { key: MenuKeys.personalOverview, to: '/dashboard', label: 'Personal overview', icon: <LayoutDashboard className="size-4" />, match: (p) => p === '/dashboard' },
+    ],
+  },
+  {
+    title: 'System management',
+    items: [
+      { key: MenuKeys.personalTokens, to: '/personal/tokens', label: 'API keys', icon: <KeyRound className="size-4" />, match: (p) => p.startsWith('/personal/tokens') },
+      { key: MenuKeys.personalUsage, to: '/personal/usage', label: 'Call log', icon: <ClipboardList className="size-4" />, match: (p) => p.startsWith('/personal/usage') },
+      { key: MenuKeys.personalOrganizations, to: '/organizations', label: 'My organizations', icon: <Building2 className="size-4" />, match: (p) => p === '/organizations' },
+      { key: MenuKeys.personalAlerts, to: '/alerts', label: 'Alerts', icon: <Bell className="size-4" />, match: (p) => p.startsWith('/alerts') },
+    ],
+  },
+  {
+    title: 'Model services',
+    items: [
+      { key: MenuKeys.personalTrial, to: '/personal/trial', label: 'Online chat', icon: <Sparkles className="size-4" />, match: (p) => p.startsWith('/personal/trial') },
+      { key: MenuKeys.personalWallet, to: '/personal/wallet', label: 'Wallet', icon: <Wallet className="size-4" />, match: (p) => p.startsWith('/personal/wallet') },
+    ],
+  },
+]
+
+const orgWorkspaceItems = personalNav
+  .flatMap((section) => section.items)
+  .filter(
+    (item) =>
+      item.key === MenuKeys.personalOverview ||
+      item.key === MenuKeys.personalOrganizations ||
+      item.key === MenuKeys.personalAlerts,
+  )
+
+interface AppShellProps {
+  session: SessionResponse
+  children: ReactNode
+}
+
+type ViewMode = 'personal' | 'org' | 'admin'
+
+export function AppShell(props: AppShellProps) {
+  const { t, i18n } = useTranslation()
+  const navigate = useNavigate()
+  const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const [menuOpen, setMenuOpen] = useState(false)
+
+  const orgMatch = /^\/orgs\/(\d+)/.exec(pathname)
+  const currentOrgId = orgMatch ? Number(orgMatch[1]) : undefined
+  const currentOrg = props.session.memberships.find((membership) => membership.organization_id === currentOrgId)
+  const isStaff = isStaffRole(props.session.user.role)
+  const user = props.session.user
+  const permissions = props.session.menu_permissions ?? []
+  const canOpen = (key: MenuKey) => permissions.includes(key)
+  const adminHome = firstAdminPath(permissions, user.role) ?? '/profile'
+
+  const mode: ViewMode = isStaff
+    ? 'admin'
+    : pathname.startsWith('/admin')
+      ? 'admin'
+      : currentOrg
+        ? 'org'
+        : 'personal'
+  const canManageOrg = currentOrg ? currentOrg.role !== 'member' : false
+  const orgBase = currentOrg ? `/orgs/${currentOrg.organization_id}` : undefined
+  const orgPermissions = props.session.org_menu_permissions ?? []
+  // Organization menu permissions apply to owners and admins; members keep the
+  // basic organization views.
+  const orgAllowed = (key: MenuKey) => !canManageOrg || orgPermissions.includes(key)
+  const orgSections: NavSection[] = orgBase
+    ? [
+        {
+          title: 'Organization',
+          items: [
+            { key: MenuKeys.orgOverview, to: orgBase, label: 'Organization overview', icon: <LayoutDashboard className="size-4" />, match: (p) => p === orgBase },
+            { key: MenuKeys.orgQuota, to: `${orgBase}/quota`, label: 'Quota and usage', icon: <Wallet className="size-4" />, match: (p) => p.startsWith(`${orgBase}/quota`) },
+            { key: MenuKeys.orgUsage, to: `${orgBase}/usage`, label: 'Call log', icon: <ClipboardList className="size-4" />, match: (p) => p.startsWith(`${orgBase}/usage`) },
+          ],
+        },
+        ...(canManageOrg
+          ? [{
+              title: 'Organization management',
+              items: [
+                { key: MenuKeys.orgMembers, to: `${orgBase}/members`, label: 'Member management', icon: <UsersRound className="size-4" />, match: (p: string) => p.startsWith(`${orgBase}/members`) },
+                { key: MenuKeys.orgDepartments, to: `${orgBase}/departments`, label: 'Organization structure', icon: <Building2 className="size-4" />, match: (p: string) => p.startsWith(`${orgBase}/departments`) },
+                { key: MenuKeys.orgInvites, to: `${orgBase}/invites`, label: 'Invite codes', icon: <ClipboardList className="size-4" />, match: (p: string) => p.startsWith(`${orgBase}/invites`) },
+                { key: MenuKeys.orgTokens, to: `${orgBase}/tokens`, label: 'API keys', icon: <KeyRound className="size-4" />, match: (p: string) => p.startsWith(`${orgBase}/tokens`) },
+              ],
+            }]
+          : []),
+      ]
+    : []
+  const homeTo = mode === 'admin' ? adminHome : currentOrg ? orgBase! : '/dashboard'
+
+  useEffect(() => {
+    setMenuOpen(false)
+  }, [pathname])
+
+  function switchView(value: string) {
+    if (value === 'personal') {
+      void navigate({ to: '/dashboard' })
+      return
+    }
+    if (value === 'admin') {
+      void navigate({ to: adminHome as never })
+      return
+    }
+    const orgId = value.replace('org:', '')
+    void navigate({ to: `/orgs/${orgId}` as never })
+  }
+
+  const viewValue = isStaff ? 'admin' : mode === 'admin' ? 'admin' : currentOrg ? `org:${currentOrg.organization_id}` : 'personal'
+
+  return (
+    <div className="min-h-screen lg:grid lg:grid-cols-[260px_minmax(0,1fr)]">
+      <aside
+        className={cn(
+          'fixed inset-y-0 left-0 z-40 flex w-[260px] flex-col bg-sidebar text-sidebar-foreground transition-transform lg:static lg:translate-x-0',
+          menuOpen ? 'translate-x-0' : '-translate-x-full',
+        )}
+      >
+        <div className="flex h-16 items-center justify-between border-b border-white/10 px-5">
+          <Link to={homeTo as never} className="flex items-center gap-2.5 text-white">
+            <BrandLogo boxClassName="bg-indigo-500/20 text-indigo-300" nameClassName="text-white" />
+          </Link>
+          <button
+            type="button"
+            className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 lg:hidden"
+            aria-label={t('Close menu')}
+            onClick={() => setMenuOpen(false)}
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        {!isStaff ? (
+          <div className="border-b border-white/10 px-3 py-3">
+            <div className="mb-2 flex items-center justify-between gap-2 px-1">
+              <span className="text-[11px] font-semibold uppercase tracking-widest text-slate-500">{t('Current view')}</span>
+              <span className="rounded-full bg-white/5 px-2 py-0.5 text-[10px] uppercase tracking-wide text-slate-400">
+                {t(mode === 'org' ? 'Organization' : 'Personal')}
+              </span>
+            </div>
+            <Select
+              className="h-9 border-white/10 bg-white/5 text-sm text-slate-200"
+              aria-label={t('Switch view')}
+              value={viewValue}
+              onChange={(event) => switchView(event.target.value)}
+            >
+              <option value="personal">{t('Personal view')}</option>
+              {props.session.memberships.map((membership) => (
+                <option key={membership.organization_id} value={`org:${membership.organization_id}`}>
+                  {membership.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+        ) : null}
+
+        <nav className="flex-1 space-y-2 overflow-y-auto px-3 py-5" aria-label={t('Menu')}>
+          {mode === 'admin' ? (
+            <AdminSidebar role={user.role} allowed={canOpen} pathname={pathname} />
+          ) : mode === 'org' && currentOrg && orgBase ? (
+            <>
+              <SidebarSections sections={orgSections} allowed={orgAllowed} pathname={pathname} />
+              <SidebarSections
+                sections={[{ title: 'Personal workspace', items: orgWorkspaceItems }]}
+                allowed={canOpen}
+                pathname={pathname}
+              />
+            </>
+          ) : (
+            <SidebarSections sections={personalNav} allowed={canOpen} pathname={pathname} />
+          )}
+        </nav>
+      </aside>
+
+      {menuOpen ? (
+        <button
+          type="button"
+          className="fixed inset-0 z-30 bg-slate-950/50 lg:hidden"
+          aria-label={t('Close menu')}
+          onClick={() => setMenuOpen(false)}
+        />
+      ) : null}
+
+      <div className="flex min-h-screen min-w-0 flex-col">
+        <header className="sticky top-0 z-20 flex h-16 items-center gap-2 border-b bg-background/85 px-4 backdrop-blur lg:px-8">
+          <button
+            type="button"
+            className="rounded-lg p-2 text-muted-foreground hover:bg-muted lg:hidden"
+            aria-label={t('Open menu')}
+            onClick={() => setMenuOpen(true)}
+          >
+            <Menu className="size-5" aria-hidden="true" />
+          </button>
+
+          <div className="min-w-0 flex-1" />
+
+          {!isStaff ? (
+            <>
+              <div className="hidden items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1.5 md:flex" title={t('Available balance')}>
+                <Wallet className="size-4 text-muted-foreground" aria-hidden="true" />
+                <span className="text-sm font-medium">{formatMicros(user.balance_micros, i18n.language)}</span>
+              </div>
+              {canOpen(MenuKeys.personalWallet) ? (
+                <Button
+                  size="sm"
+                  onClick={() => void navigate({ to: '/personal/wallet' })}
+                  aria-label={t('Recharge')}
+                  title={t('Recharge')}
+                >
+                  <CreditCard className="size-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">{t('Recharge')}</span>
+                </Button>
+              ) : null}
+            </>
+          ) : null}
+
+          {!isStaff && canOpen(MenuKeys.personalAlerts) ? <AlertBell /> : null}
+          <HeaderControls />
+          <AccountMenu user={user} memberships={props.session.memberships} currentOrgId={currentOrgId} />
+        </header>
+
+        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 lg:px-8">
+          <AnnouncementBanner />
+          {props.children}
+        </main>
+      </div>
+    </div>
+  )
+}
+
+function AlertBell() {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const unread = useQuery({
+    queryKey: queryKeys.alertUnread,
+    queryFn: () => api<{ count: number }>('/me/alerts/unread-count'),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
+  })
+  const count = unread.data?.count ?? 0
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      className="relative px-2"
+      aria-label={count > 0 ? t('Alerts, {{count}} unread', { count }) : t('Alerts')}
+      title={t('Alerts')}
+      onClick={() => void navigate({ to: '/alerts' })}
+    >
+      <Bell className="size-4" aria-hidden="true" />
+      {count > 0 ? (
+        <span className="absolute -right-0.5 -top-0.5 flex min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-semibold leading-4 text-danger-foreground">
+          {count > 99 ? '99+' : count}
+        </span>
+      ) : null}
+    </Button>
+  )
+}
+
+function AnnouncementBanner() {
+  const { t } = useTranslation()
+  const [dismissed, setDismissed] = useState<number[]>([])
+  const announcements = useQuery({
+    queryKey: ['announcements'],
+    queryFn: () => api<Announcement[]>('/announcements'),
+    staleTime: 60_000,
+  })
+  const visible = (announcements.data ?? []).filter((item) => !dismissed.includes(item.id))
+  if (visible.length === 0) {
+    return null
+  }
+  return (
+    <div className="mb-6 space-y-2">
+      {visible.map((item) => (
+        <div
+          key={item.id}
+          role="status"
+          className={cn(
+            'flex items-start gap-3 rounded-xl border px-4 py-3 text-sm',
+            item.level === 'critical'
+              ? 'border-danger/30 bg-danger/5'
+              : item.level === 'warning'
+                ? 'border-amber-300/60 bg-amber-50/60'
+                : 'border-primary/20 bg-accent',
+          )}
+        >
+          <Megaphone className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="font-medium">{item.title}</p>
+              {item.pinned ? <Badge tone="accent">{t('Pinned')}</Badge> : null}
+            </div>
+            <p className="mt-1 whitespace-pre-wrap text-muted-foreground">{item.body}</p>
+          </div>
+          <button
+            type="button"
+            aria-label={t('Dismiss')}
+            className="rounded-md p-1 text-muted-foreground hover:bg-black/5"
+            onClick={() => setDismissed((current) => [...current, item.id])}
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function AdminSidebar(props: {
+  role: PlatformRole
+  allowed: (key: MenuKey) => boolean
+  pathname: string
+}) {
+  const { t } = useTranslation()
+  const entries = props.role === 'ops_admin' ? opsAdminMenuTree : adminMenuTree
+  return (
+    <div className="space-y-2">
+      {entries.map((entry) => {
+        if (entry.type === 'group') {
+          return (
+            <SidebarMenuGroup
+              key={entry.label}
+              entry={entry}
+              allowed={props.allowed}
+              pathname={props.pathname}
+            />
+          )
+        }
+        if (!props.allowed(entry.key)) return null
+        return (
+          <SidebarLink
+            key={entry.key}
+            to={entry.to}
+            label={t(entry.label)}
+            icon={menuIcons[entry.key] ?? <Settings2 className="size-4" />}
+            active={menuForPath(props.pathname) === entry.key}
+          />
+        )
+      })}
+    </div>
+  )
+}
+
+function SidebarMenuGroup(props: {
+  entry: { label: string; items: MenuDefinition[] }
+  allowed: (key: MenuKey) => boolean
+  pathname: string
+}) {
+  const { t } = useTranslation()
+  const items = props.entry.items.filter((item) => props.allowed(item.key))
+  const active = items.some((item) => menuForPath(props.pathname) === item.key)
+  const [open, setOpen] = useState(active)
+
+  useEffect(() => {
+    if (active) setOpen(true)
+  }, [active])
+
+  if (items.length === 0) return null
+
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+        className={cn(
+          'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
+          active ? 'bg-sidebar-active font-medium text-white' : 'text-sidebar-foreground hover:bg-sidebar-active/70 hover:text-white',
+        )}
+      >
+        <span className={cn(active ? 'text-indigo-300' : 'text-slate-500')}>
+          {groupIcons[props.entry.label] ?? <Settings2 className="size-4" />}
+        </span>
+        <span className="flex-1 truncate text-left">{t(props.entry.label)}</span>
+        <ChevronDown
+          className={cn('size-4 text-slate-500 transition-transform', open ? 'rotate-0' : '-rotate-90')}
+          aria-hidden="true"
+        />
+      </button>
+      {open ? (
+        <div className="ml-4 mt-1 space-y-1 border-l border-white/10 pl-2">
+          {items.map((item) => (
+            <SidebarLink
+              key={item.key}
+              to={item.to}
+              label={t(item.label)}
+              icon={menuIcons[item.key] ?? <Settings2 className="size-4" />}
+              active={menuForPath(props.pathname) === item.key}
+              nested
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function SidebarGroup(props: { title: string; children: ReactNode }) {
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-2 px-3">
+        <p className="text-[11px] font-semibold uppercase tracking-widest text-slate-500">{props.title}</p>
+      </div>
+      <div className="mt-2 space-y-1">{props.children}</div>
+    </div>
+  )
+}
+
+// SidebarSections renders only the menus the signed-in role may open, and
+// drops a group entirely when none of its items survive the filter.
+function SidebarSections(props: {
+  sections: NavSection[]
+  allowed: (key: MenuKey) => boolean
+  pathname: string
+}) {
+  const { t } = useTranslation()
+  return (
+    <>
+      {props.sections.map((section) => {
+        const items = section.items.filter((item) => props.allowed(item.key))
+        if (items.length === 0) return null
+        return (
+          <SidebarGroup key={section.title} title={t(section.title)}>
+            {items.map((item) => (
+              <SidebarLink
+                key={item.key}
+                to={item.to}
+                label={t(item.label)}
+                icon={item.icon}
+                active={item.match(props.pathname)}
+              />
+            ))}
+          </SidebarGroup>
+        )
+      })}
+    </>
+  )
+}
+
+function SidebarLink(props: { to: string; label: string; icon: ReactNode; active: boolean; nested?: boolean }) {
+  return (
+    <Link
+      to={props.to as never}
+      aria-current={props.active ? 'page' : undefined}
+      className={cn(
+        'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
+        props.nested && 'px-2.5 py-1.5 text-[13px]',
+        props.active ? 'bg-sidebar-active font-medium text-white' : 'text-sidebar-foreground hover:bg-sidebar-active/70 hover:text-white',
+      )}
+    >
+      <span className={cn(props.active ? 'text-indigo-300' : 'text-slate-500')}>{props.icon}</span>
+      <span className="flex-1 truncate">{props.label}</span>
+      {props.active ? <ChevronRight className="size-3.5 text-slate-500" aria-hidden="true" /> : null}
+    </Link>
+  )
+}

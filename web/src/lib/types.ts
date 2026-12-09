@@ -1,0 +1,574 @@
+export type OrgRole = 'owner' | 'admin' | 'member'
+
+// Platform roles are an enum of named capabilities. Store and compare them by
+// name; they carry no ordering.
+export type PlatformRole = 'normal' | 'ops_admin' | 'admin'
+
+export interface User {
+  id: number
+  username: string
+  display_name: string
+  email?: string
+  role: PlatformRole
+  status: number
+  balance_micros: number
+  must_change_password: boolean
+  created_at: string
+  last_login_at?: string
+}
+
+export interface Membership {
+  organization_id: number
+  name: string
+  role: OrgRole
+  status: string
+  unit_id?: number
+  joined_at: string
+}
+
+export interface SessionResponse {
+  user: User
+  memberships: Membership[]
+  csrf_token: string
+  max_orgs: number
+  menu_permissions: string[]
+  org_menu_permissions: string[]
+}
+
+export interface SessionInfo {
+  id: string
+  current: boolean
+  ip: string
+  user_agent: string
+  created_at: string
+  last_seen_at: string
+  expires_at: string
+}
+
+export interface OrgView {
+  id: number
+  name: string
+  description: string
+  status: string
+  owner_user_id: number
+  my_role: OrgRole
+  my_unit_id?: number
+  member_count: number
+  unit_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface OrgMember {
+  user_id: number
+  username: string
+  display_name: string
+  email?: string
+  role: OrgRole
+  unit_id?: number
+  unit_name?: string
+  status: string
+  quota_micros: number
+  used_micros: number
+  remaining_micros: number
+  rpm: number
+  tpm: number
+  quota_note: string
+  joined_at: string
+  invited_by?: number
+}
+
+export interface Unit {
+  id: number
+  parent_id: number
+  name: string
+  path: string
+  depth: number
+  created_at: string
+}
+
+export interface Invite {
+  id: number
+  code_prefix: string
+  unit_id?: number
+  max_uses: number
+  used_count: number
+  expires_at: string
+  status: string
+  created_by: number
+  created_at: string
+}
+
+export interface Application {
+  id: number
+  applicant_user_id: number
+  applicant_name?: string
+  proposed_name: string
+  description: string
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled'
+  reviewer_id?: number
+  review_note?: string
+  organization_id?: number
+  created_at: string
+  reviewed_at?: string
+}
+
+export interface AdminUser {
+  id: number
+  username: string
+  display_name: string
+  email?: string
+  role: PlatformRole
+  status: number
+  balance_micros: number
+  must_change_password: boolean
+  organization_count: number
+  created_at: string
+  last_login_at?: string
+}
+
+export interface AdminOrg extends Omit<OrgView, 'my_role' | 'my_unit_id'> {
+  balance_micros: number
+  created_by: number
+  owner_name: string
+  owner_username: string
+}
+
+export interface AuditEntry {
+  id: number
+  actor_user_id?: number
+  actor_username?: string
+  organization_id?: number
+  action: string
+  target_type: string
+  target_id: string
+  ip: string
+  user_agent: string
+  metadata?: string
+  created_at: string
+}
+
+export interface ListResult<T> {
+  data: T[]
+  meta: { total: number; page: number; page_size: number }
+}
+
+export type ResourceStatus = 'active' | 'disabled'
+export type ResourceScope = 'platform' | 'org' | 'user'
+export type Currency = 'CNY' | 'USD'
+export type ModelType = 1 | 2 | 3 | 4 | 5
+export type BillingMode = 'token' | 'image' | 'duration'
+
+export interface ChannelModel {
+  model_id: number
+  name: string
+  display_name: string
+  type: ModelType
+}
+
+export interface Channel {
+  id: number
+  scope: ResourceScope
+  owner_user_id: number
+  organization_id: number
+  name: string
+  display_name: string
+  description: string
+  provider: string
+  base_url: string
+  api_key_suffix: string
+  status: ResourceStatus
+  priority: number
+  weight: number
+  probe_enabled: boolean
+  model_count: number
+  models: ChannelModel[]
+  purchase_discount: number
+  sale_multiplier: number
+  created_at: string
+  updated_at: string
+}
+
+export interface ModelChannel {
+  channel_id: number
+  channel_name: string
+  channel_display_name: string
+  ratio: number
+  status: ResourceStatus
+  priority: number
+}
+
+export interface ModelSeries {
+  id: number
+  name: string
+  description: string
+  sort_order: number
+  model_count: number
+}
+
+export interface ManagedModel {
+  id: number
+  scope: ResourceScope
+  owner_user_id: number
+  organization_id: number
+  type: ModelType
+  series_id: number
+  series_name: string
+  labels: string
+  name: string
+  display_name: string
+  description: string
+  input_price: number
+  output_price: number
+  billing_mode: BillingMode
+  unit_price: number
+  currency: Currency
+  context_length: number
+  max_output: number
+  status: ResourceStatus
+  channels: ModelChannel[]
+  created_at: string
+  updated_at: string
+}
+
+export interface CatalogModel {
+  id: number
+  scope: ResourceScope
+  name: string
+  display_name: string
+  description: string
+  type: ModelType
+  labels: string
+  provider: string
+  input_price: number
+  output_price: number
+  billing_mode: BillingMode
+  unit_price: number
+  currency: Currency
+  context_length: number
+  max_output: number
+  channel_count: number
+  organization_id: number
+  organization_name?: string
+}
+
+export type SmartRouteStrategy = 'priority' | 'weighted'
+
+export interface SmartRouteTarget {
+  model_id: number
+  name: string
+  display_name: string
+  type: ModelType
+  status: ResourceStatus
+  priority: number
+  weight: number
+}
+
+export interface SmartRoute {
+  id: number
+  name: string
+  display_name: string
+  description: string
+  strategy: SmartRouteStrategy
+  status: ResourceStatus
+  targets: SmartRouteTarget[]
+  created_at: string
+  updated_at: string
+}
+
+export interface CatalogRouteTarget {
+  model_id: number
+  name: string
+  display_name: string
+}
+
+export interface CatalogRoute {
+  id: number
+  name: string
+  display_name: string
+  description: string
+  strategy: SmartRouteStrategy
+  targets: CatalogRouteTarget[]
+}
+
+export type HealthWindow = '1h' | '6h' | '24h' | '7d'
+export type HealthStatus = 'operational' | 'degraded' | 'outage' | 'unknown'
+
+export interface HealthPoint {
+  at: string
+  samples: number
+  success_rate: number
+  avg_latency_ms: number
+  p95_latency_ms: number
+  p99_latency_ms: number
+}
+
+export interface ModelHealth {
+  model_id: number
+  window: HealthWindow
+  status: HealthStatus
+  samples: number
+  success_samples: number
+  success_rate: number
+  avg_latency_ms: number
+  p95_latency_ms: number
+  p99_latency_ms: number
+  last_measured_at?: string
+  last_success_at?: string
+  series: HealthPoint[]
+}
+
+export interface APIToken {
+  id: number
+  scope: ResourceScope
+  organization_id: number
+  unit_id: number
+  unit_name?: string
+  user_id: number
+  user_name?: string
+  user_display_name?: string
+  billing_user_id: number
+  name: string
+  key_prefix: string
+  rpm: number
+  daily_limit: number
+  free: boolean
+  trial: boolean
+  allowed_models: string[]
+  routing_strategy: 'priority' | 'price' | 'latency' | 'stability' | 'throughput' | 'auto' | 'round_robin'
+  status: 'active' | 'disabled' | 'revoked'
+  expires_at?: string
+  last_used_at?: string
+  daily_used_count: number
+  created_at: string
+}
+
+export interface TokenCreated {
+  token: APIToken
+  key: string
+}
+
+export interface PublicSession {
+  authenticated: boolean
+  user?: User
+  memberships: Membership[]
+  csrf_token?: string
+}
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant'
+  content: string
+}
+
+export interface ChatReply {
+  content: string
+  model: string
+  usage: {
+    prompt_tokens: number
+    completion_tokens: number
+    total_tokens: number
+    image_count?: number
+    duration_millis?: number
+  }
+}
+
+
+export interface UsageEntry {
+  id: number
+  request_id: string
+  upstream_request_id?: string
+  user_id: number
+  username?: string
+  caller_user_id: number
+  caller_username?: string
+  caller_display_name?: string
+  organization_id: number
+  organization_name?: string
+  unit_id: number
+  unit_name?: string
+  token_id: number
+  token_name?: string
+  token_prefix?: string
+  model_name: string
+  model_display_name?: string
+  requested_model?: string
+  routing_attempts: number
+  channel_id: number
+  channel_name?: string
+  channel_provider?: string
+  prompt_tokens: number
+  completion_tokens: number
+  image_count: number
+  duration_millis: number
+  latency_millis: number
+  cost_micros: number
+  charged_micros: number
+  billing_source: string
+  status: string
+  error_code?: string
+  http_status: number
+  upstream_status: number
+  is_stream: boolean
+  client_ip?: string
+  user_agent?: string
+  has_payload: boolean
+  created_at: string
+}
+
+export interface UsagePayload {
+  request_id: string
+  input: string
+  output: string
+  input_bytes: number
+  output_bytes: number
+  input_truncated: boolean
+  output_truncated: boolean
+  stream: boolean
+  created_at: string
+}
+
+export type AlertMetric = 'balance' | 'member_quota' | 'org_balance'
+
+export interface AlertRule {
+  id: number
+  scope: 'user' | 'org'
+  owner_id: number
+  organization_id: number
+  organization_name?: string
+  metric: AlertMetric
+  threshold_micros: number
+  enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface AlertEntry {
+  id: number
+  rule_id: number
+  metric: AlertMetric
+  organization_id: number
+  organization_name?: string
+  threshold_micros: number
+  value_micros: number
+  read: boolean
+  created_at: string
+}
+
+export interface Wallet {
+  balance_micros: number
+  currency: string
+  usage: UsageEntry[]
+}
+
+export interface MemberQuota {
+  user_id: number
+  username: string
+  display_name: string
+  role: OrgRole
+  unit_id?: number
+  unit_name?: string
+  quota_micros: number
+  used_micros: number
+  remaining_micros: number
+  rpm: number
+  tpm: number
+  note: string
+}
+
+export interface OrgQuota {
+  organization_id: number
+  currency: string
+  can_manage: boolean
+  balance_visible: boolean
+  balance_micros: number
+  my_rpm: number
+  my_tpm: number
+  members: MemberQuota[]
+  usage: UsageEntry[]
+}
+
+export interface Announcement {
+  id: number
+  title: string
+  body: string
+  level: 'info' | 'warning' | 'critical'
+  status: 'active' | 'disabled'
+  pinned: boolean
+  created_by: number
+  published_at: string
+  created_at: string
+  updated_at: string
+}
+
+export interface WalletRecord {
+  id: number
+  owner_type: 'user' | 'org'
+  owner_id: number
+  amount_micros: number
+  balance_after_micros: number
+  kind: string
+  note: string
+  voucher_name?: string
+  has_voucher: boolean
+  created_by: number
+  created_at: string
+}
+
+export interface AdminWalletRecord extends WalletRecord {
+  owner_name: string
+  owner_username?: string
+  created_by_name?: string
+}
+
+export type OverviewWindow = '7d' | '30d' | '90d'
+
+export interface UsagePoint {
+  date: string
+  calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  cost_micros: number
+  charged_micros: number
+}
+
+export interface ModelUsage {
+  model_name: string
+  calls: number
+  tokens: number
+  cost_micros: number
+  charged_micros: number
+}
+
+export interface Overview {
+  window: OverviewWindow
+  calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  cost_micros: number
+  charged_micros: number
+  distinct_models: number
+  series: UsagePoint[]
+  top_models: ModelUsage[]
+  balance_micros?: number
+  member_count?: number
+  unit_count?: number
+  user_count?: number
+  org_count?: number
+  channel_count?: number
+  model_count?: number
+}
+
+export interface Settings {
+  default_max_orgs: number
+  trial_daily_limit: number
+  trial_rpm: number
+  store_request_payloads: boolean
+  trial_token?: APIToken
+}
+
+export interface Branding {
+  platform_name_zh: string
+  platform_name_en: string
+  logo_url: string
+  copyright: string
+}

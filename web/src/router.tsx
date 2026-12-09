@@ -1,0 +1,536 @@
+import { QueryClient } from '@tanstack/react-query'
+import { Outlet, createRootRouteWithContext, createRoute, createRouter, redirect, Navigate } from '@tanstack/react-router'
+import type { SessionResponse } from '@/lib/types'
+import { queryKeys, sessionQuery, useSession } from '@/lib/queries'
+import { firstAdminPath, firstOrgMenuPath, firstPersonalPath, menuForPath, orgMenuForPath } from '@/lib/menus'
+import { isStaffRole } from '@/lib/roles'
+import { Spinner } from '@/components/ui'
+import { BrandDocumentTitle } from '@/components/brand'
+import { AppShell } from '@/components/app-shell'
+import { PublicShell } from '@/components/public-shell'
+import { LoginPage, RegisterPage, ChangePasswordPage } from '@/routes/auth'
+import { ModelPlazaPage } from '@/routes/public/home'
+import { ModelTrialPage } from '@/routes/public/trial'
+import { RouteTrialPage } from '@/routes/public/route-trial'
+import { DashboardPage } from '@/routes/dashboard'
+import { OrganizationsPage } from '@/routes/organizations'
+import { ProfilePage } from '@/routes/profile'
+import { OrgLayout } from '@/routes/org/layout'
+import { OrgOverviewPage } from '@/routes/org/overview'
+import { OrgMembersPage } from '@/routes/org/members'
+import { OrgDepartmentsPage } from '@/routes/org/departments'
+import { OrgInvitesPage } from '@/routes/org/invites'
+import { OrgTokensPage } from '@/routes/org/tokens'
+import { OrgQuotaPage } from '@/routes/org/quota'
+import { OrgUsagePage } from '@/routes/org/usage'
+import { PersonalTokensPage } from '@/routes/personal/tokens'
+import { PersonalTrialPage } from '@/routes/personal/trial'
+import { PersonalWalletPage } from '@/routes/personal/wallet'
+import { PersonalUsagePage } from '@/routes/personal/usage'
+import { AlertsPage } from '@/routes/alerts'
+import { AdminLayout } from '@/routes/admin/layout'
+import { AdminOverviewPage } from '@/routes/admin/overview'
+import { AdminUsersPage } from '@/routes/admin/users'
+import { AdminOrganizationsPage } from '@/routes/admin/organizations'
+import { AdminRechargesPage } from '@/routes/admin/recharges'
+import { AdminApplicationsPage } from '@/routes/admin/applications'
+import { AdminAnnouncementsPage } from '@/routes/admin/announcements'
+import { AdminAuditPage } from '@/routes/admin/audit'
+import { AdminChannelsPage } from '@/routes/admin/channels'
+import { AdminModelsPage } from '@/routes/admin/models'
+import { AdminRoutesPage } from '@/routes/admin/routes'
+import { AdminBrandingPage } from '@/routes/admin/branding'
+import { AdminPermissionsPage } from '@/routes/admin/permissions'
+import { AdminSettingsPage } from '@/routes/admin/settings'
+import { AdminTokensPage } from '@/routes/admin/tokens'
+import { AdminUsagePage } from '@/routes/admin/usage'
+import {
+  AdminAnnouncementSettingsPage,
+  AdminModelComparisonPage,
+  AdminMonitorPage,
+  AdminOpsSettingsPage,
+  AdminSystemAlertsPage,
+} from '@/routes/admin/placeholder'
+
+export const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: 1,
+      refetchOnWindowFocus: false,
+      staleTime: 30_000,
+    },
+  },
+})
+
+const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
+  component: RootComponent,
+  notFoundComponent: NotFound,
+})
+
+function RootComponent() {
+  return (
+    <>
+      <BrandDocumentTitle />
+      <Outlet />
+    </>
+  )
+}
+
+function NotFound() {
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center gap-3 px-4 text-center">
+      <p className="text-3xl font-semibold">404</p>
+      <p className="text-sm text-muted-foreground">This page does not exist.</p>
+      <a href="/" className="text-sm font-medium text-primary hover:underline">Go home</a>
+    </div>
+  )
+}
+
+const loginRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/login',
+  component: LoginPage,
+})
+
+const registerRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/register',
+  component: RegisterPage,
+})
+
+function PublicLayout() {
+  return (
+    <PublicShell>
+      <Outlet />
+    </PublicShell>
+  )
+}
+
+const publicLayoutRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  id: '_public',
+  component: PublicLayout,
+})
+
+const homeRoute = createRoute({
+  getParentRoute: () => publicLayoutRoute,
+  path: '/',
+  component: ModelPlazaPage,
+})
+
+const modelTrialRoute = createRoute({
+  getParentRoute: () => publicLayoutRoute,
+  path: '/models/$modelId',
+  component: ModelTrialRouteComponent,
+})
+
+function ModelTrialRouteComponent() {
+  const { modelId } = modelTrialRoute.useParams()
+  return <ModelTrialPage modelId={Number(modelId)} />
+}
+
+const routeTrialRoute = createRoute({
+  getParentRoute: () => publicLayoutRoute,
+  path: '/routes/$routeId',
+  component: RouteTrialRouteComponent,
+})
+
+function RouteTrialRouteComponent() {
+  const { routeId } = routeTrialRoute.useParams()
+  return <RouteTrialPage routeId={Number(routeId)} />
+}
+
+const sessionLayoutRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  id: '_session',
+  beforeLoad: async ({ context, location }) => {
+    let session: SessionResponse | null = null
+    try {
+      session = await context.queryClient.ensureQueryData(sessionQuery)
+    } catch {
+      session = null
+    }
+    if (!session) {
+      throw redirect({ to: '/login' })
+    }
+    if (session.user.must_change_password && location.pathname !== '/change-password') {
+      throw redirect({ to: '/change-password' })
+    }
+    return { session }
+  },
+  component: Outlet,
+})
+
+const changePasswordRoute = createRoute({
+  getParentRoute: () => sessionLayoutRoute,
+  path: '/change-password',
+  component: ChangePasswordPage,
+})
+
+function AppLayout() {
+  const session = useSession()
+  if (!session.data) {
+    return <div className="flex min-h-screen items-center justify-center"><Spinner /></div>
+  }
+  return (
+    <AppShell session={session.data}>
+      <Outlet />
+    </AppShell>
+  )
+}
+
+const appLayoutRoute = createRoute({
+  getParentRoute: () => sessionLayoutRoute,
+  id: '_app',
+  beforeLoad: ({ context, location }) => {
+    const session = context.queryClient.getQueryData<SessionResponse>(queryKeys.session)
+    if (!session) {
+      return
+    }
+    const permissions = session.menu_permissions ?? []
+    // Administrators manage the platform only. Profiles stay reachable so they
+    // can maintain their own account, but personal wallets and organizations
+    // are not part of their workspace.
+    if (isStaffRole(session.user.role)) {
+      if (location.pathname === '/profile') {
+        return
+      }
+      if (!location.pathname.startsWith('/admin')) {
+        throw redirect({ to: (firstAdminPath(permissions, session.user.role) ?? '/profile') as never })
+      }
+      const menu = menuForPath(location.pathname)
+      if (menu && !permissions.includes(menu)) {
+        throw redirect({ to: (firstAdminPath(permissions, session.user.role) ?? '/profile') as never })
+      }
+      return
+    }
+    // Owners and admins only see the organization menus their role was
+    // granted. Members keep the basic organization views.
+    const orgMatch = /^\/orgs\/(\d+)/.exec(location.pathname)
+    if (orgMatch) {
+      const orgId = Number(orgMatch[1])
+      const membership = session.memberships.find((item) => item.organization_id === orgId)
+      const menu = orgMenuForPath(location.pathname)
+      const orgPermissions = session.org_menu_permissions ?? []
+      if (membership && membership.role !== 'member' && menu && !orgPermissions.includes(menu)) {
+        throw redirect({ to: (firstOrgMenuPath(orgId, orgPermissions) ?? '/organizations') as never })
+      }
+    }
+    // Regular accounts only see the personal menus their role was granted.
+    const menu = menuForPath(location.pathname)
+    if (menu && !permissions.includes(menu)) {
+      throw redirect({ to: (firstPersonalPath(permissions) ?? '/profile') as never })
+    }
+  },
+  component: AppLayout,
+})
+
+const dashboardRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: '/dashboard',
+  component: DashboardPage,
+})
+
+const organizationsRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: '/organizations',
+  component: OrganizationsPage,
+})
+
+const profileRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: '/profile',
+  component: ProfilePage,
+})
+
+const orgLayoutRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: '/orgs/$orgId',
+  component: OrgLayoutComponent,
+})
+
+function OrgLayoutComponent() {
+  const { orgId } = orgLayoutRoute.useParams()
+  return <OrgLayout orgId={Number(orgId)} />
+}
+
+const orgOverviewRoute = createRoute({
+  getParentRoute: () => orgLayoutRoute,
+  path: '/',
+  component: OrgOverviewPage,
+})
+
+const orgMembersRoute = createRoute({
+  getParentRoute: () => orgLayoutRoute,
+  path: 'members',
+  component: OrgMembersPage,
+})
+
+const orgDepartmentsRoute = createRoute({
+  getParentRoute: () => orgLayoutRoute,
+  path: 'departments',
+  component: OrgDepartmentsPage,
+})
+
+const orgInvitesRoute = createRoute({
+  getParentRoute: () => orgLayoutRoute,
+  path: 'invites',
+  component: OrgInvitesPage,
+})
+
+const orgTokensRoute = createRoute({
+  getParentRoute: () => orgLayoutRoute,
+  path: 'tokens',
+  component: OrgTokensPage,
+})
+
+const orgQuotaRoute = createRoute({
+  getParentRoute: () => orgLayoutRoute,
+  path: 'quota',
+  component: OrgQuotaPage,
+})
+
+const orgUsageRoute = createRoute({
+  getParentRoute: () => orgLayoutRoute,
+  path: 'usage',
+  component: OrgUsagePage,
+})
+
+const personalTokensRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: '/personal/tokens',
+  component: PersonalTokensPage,
+})
+
+const personalTrialRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: '/personal/trial',
+  component: PersonalTrialPage,
+})
+
+const personalWalletRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: '/personal/wallet',
+  component: PersonalWalletPage,
+})
+
+const personalUsageRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: '/personal/usage',
+  component: PersonalUsagePage,
+})
+
+const alertsRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: '/alerts',
+  component: AlertsPage,
+})
+
+const adminLayoutRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: '/admin',
+  beforeLoad: ({ context }) => {
+    const session = context.queryClient.getQueryData<SessionResponse>(queryKeys.session)
+    if (!session || !isStaffRole(session.user.role)) {
+      throw redirect({ to: '/dashboard' })
+    }
+  },
+  component: AdminLayout,
+})
+
+function AdminHome() {
+  const session = useSession()
+  const role = session.data?.user.role ?? 'normal'
+  const home = firstAdminPath(session.data?.menu_permissions ?? [], role) ?? '/profile'
+  return <Navigate to={home as never} replace />
+}
+
+const adminHomeRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: '/',
+  component: AdminHome,
+})
+
+const adminOverviewRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'overview',
+  component: AdminOverviewPage,
+})
+
+const adminSettingsRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'settings',
+  component: AdminSettingsPage,
+})
+
+const adminBrandingRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'branding',
+  component: AdminBrandingPage,
+})
+
+const adminPermissionsRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'permissions',
+  component: AdminPermissionsPage,
+})
+
+const adminUsersRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'users',
+  component: AdminUsersPage,
+})
+
+const adminOrganizationsRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'organizations',
+  component: AdminOrganizationsPage,
+})
+
+const adminRechargesRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'recharges',
+  component: AdminRechargesPage,
+})
+
+const adminApplicationsRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'applications',
+  component: AdminApplicationsPage,
+})
+
+const adminAnnouncementsRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'announcements',
+  component: AdminAnnouncementsPage,
+})
+
+const adminAuditRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'audit',
+  component: AdminAuditPage,
+})
+
+const adminChannelsRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'channels',
+  component: AdminChannelsPage,
+})
+
+const adminModelsRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'models',
+  component: AdminModelsPage,
+})
+
+const adminRoutesRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'routes',
+  component: AdminRoutesPage,
+})
+
+const adminModelComparisonRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'model-comparison',
+  component: AdminModelComparisonPage,
+})
+
+const adminMonitorRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'monitor',
+  component: AdminMonitorPage,
+})
+
+const adminSystemAlertsRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'system-alerts',
+  component: AdminSystemAlertsPage,
+})
+
+const adminAnnouncementSettingsRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'announcement-settings',
+  component: AdminAnnouncementSettingsPage,
+})
+
+const adminOpsSettingsRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'ops-settings',
+  component: AdminOpsSettingsPage,
+})
+
+const adminTokensRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'tokens',
+  component: AdminTokensPage,
+})
+
+const adminUsageRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'usage',
+  component: AdminUsagePage,
+})
+
+const routeTree = rootRoute.addChildren([
+  loginRoute,
+  registerRoute,
+  publicLayoutRoute.addChildren([homeRoute, modelTrialRoute, routeTrialRoute]),
+  sessionLayoutRoute.addChildren([
+    changePasswordRoute,
+    appLayoutRoute.addChildren([
+      dashboardRoute,
+      organizationsRoute,
+      profileRoute,
+      personalTokensRoute,
+      personalTrialRoute,
+      personalWalletRoute,
+      personalUsageRoute,
+      alertsRoute,
+      orgLayoutRoute.addChildren([
+        orgOverviewRoute,
+        orgMembersRoute,
+        orgDepartmentsRoute,
+        orgInvitesRoute,
+        orgTokensRoute,
+        orgQuotaRoute,
+        orgUsageRoute,
+      ]),
+      adminLayoutRoute.addChildren([
+        adminHomeRoute,
+        adminOverviewRoute,
+        adminUsersRoute,
+        adminOrganizationsRoute,
+        adminRechargesRoute,
+        adminApplicationsRoute,
+        adminAnnouncementsRoute,
+        adminAuditRoute,
+        adminChannelsRoute,
+        adminModelsRoute,
+        adminRoutesRoute,
+        adminModelComparisonRoute,
+        adminMonitorRoute,
+        adminSystemAlertsRoute,
+        adminAnnouncementSettingsRoute,
+        adminOpsSettingsRoute,
+        adminSettingsRoute,
+        adminBrandingRoute,
+        adminPermissionsRoute,
+        adminTokensRoute,
+        adminUsageRoute,
+      ]),
+    ]),
+  ]),
+])
+
+export const router = createRouter({
+  routeTree,
+  context: { queryClient },
+  defaultPreload: 'intent',
+  scrollRestoration: true,
+})
+
+declare module '@tanstack/react-router' {
+  interface Register {
+    router: typeof router
+  }
+}

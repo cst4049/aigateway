@@ -1,0 +1,868 @@
+package service
+
+import (
+	"errors"
+	"strings"
+	"time"
+
+	"org-portal/internal/model"
+	"org-portal/internal/security"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+var (
+	ErrNotMember     = NewError(403, "not_org_member", "You are not a member of this organization")
+	ErrAlreadyMember = NewError(409, "already_org_member", "You are already a member of this organization")
+	ErrInviteInvalid = NewError(400, "invite_invalid", "This invite code is invalid or has expired")
+	ErrUnitNotFound  = NewError(404, "unit_not_found", "Department not found")
+	ErrUnitNotEmpty  = NewError(400, "unit_has_children", "Remove child departments first")
+	ErrOwnerRequired = NewError(403, "owner_required", "Only the organization owner can perform this action")
+)
+
+const (
+	maxUnitDepth = 8
+	maxInviteUse = 1000
+)
+
+type OrgService struct {
+	db       *gorm.DB
+	audit    *AuditService
+	settings *SettingsService
+}
+
+func NewOrgService(db *gorm.DB, audit *AuditService, settings *SettingsService) *OrgService {
+	return &OrgService{db: db, audit: audit, settings: settings}
+}
+
+// Access returns the organization and the caller's active membership.
+// Platform administrators are not organization members and cannot use the
+// organization console.
+func (s *OrgService) Access(userID, orgID int64) (*model.Organization, *model.OrganizationMember, error) {
+	if err := ensurePersonalUser(s.db, userID); err != nil {
+		return nil, nil, err
+	}
+	var org model.Organization
+	if err := s.db.First(&org, orgID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, ErrNotFound
+		}
+		return nil, nil, err
+	}
+	var member model.OrganizationMember
+	err := s.db.Where("organization_id = ? AND user_id = ? AND status = ?", orgID, userID, model.MemberStatusActive).First(&member).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, ErrNotMember
+		}
+		return nil, nil, err
+	}
+	if org.Status != model.OrgStatusActive {
+		return nil, nil, ErrOrgUnavailable
+	}
+	return &org, &member, nil
+}
+
+// AccessMember is Access without the organization status gate, useful for
+// rendering membership state while an organization is suspended.
+func (s *OrgService) AccessMember(userID, orgID int64) (*model.Organization, *model.OrganizationMember, error) {
+	if err := ensurePersonalUser(s.db, userID); err != nil {
+		return nil, nil, err
+	}
+	var org model.Organization
+	if err := s.db.First(&org, orgID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, ErrNotFound
+		}
+		return nil, nil, err
+	}
+	var member model.OrganizationMember
+	err := s.db.Where("organization_id = ? AND user_id = ? AND status = ?", orgID, userID, model.MemberStatusActive).First(&member).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, ErrNotMember
+		}
+		return nil, nil, err
+	}
+	return &org, &member, nil
+}
+
+// ensurePersonalUser rejects platform administrators from the personal and
+// organization workspace. Only regular accounts join organizations, hold a
+// wallet and use personal API keys.
+func ensurePersonalUser(db *gorm.DB, userID int64) error {
+	var user model.User
+	if err := db.Select("id", "role").First(&user, userID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotMember
+		}
+		return err
+	}
+	if user.IsStaff() {
+		return ErrAdminPersonal
+	}
+	return nil
+}
+
+func (s *OrgService) View(userID, orgID int64) (*OrgView, error) {
+	org, member, err := s.Access(userID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	return s.buildView(s.db, org, member)
+}
+
+func (s *OrgService) buildView(tx *gorm.DB, org *model.Organization, member *model.OrganizationMember) (*OrgView, error) {
+	var memberCount, unitCount int64
+	if err := tx.Model(&model.OrganizationMember{}).
+		Where("organization_id = ? AND status = ?", org.ID, model.MemberStatusActive).
+		Count(&memberCount).Error; err != nil {
+		return nil, err
+	}
+	if err := tx.Model(&model.OrganizationUnit{}).Where("organization_id = ?", org.ID).Count(&unitCount).Error; err != nil {
+		return nil, err
+	}
+	return &OrgView{
+		ID:          org.ID,
+		Name:        org.Name,
+		Description: org.Description,
+		Status:      org.Status,
+		OwnerUserID: org.OwnerUserID,
+		MyRole:      member.Role,
+		MyUnitID:    member.UnitID,
+		MemberCount: memberCount,
+		UnitCount:   unitCount,
+		CreatedAt:   org.CreatedAt,
+		UpdatedAt:   org.UpdatedAt,
+	}, nil
+}
+
+func (s *OrgService) UpdateOrg(actor *model.User, orgID int64, name, description string, meta RequestMeta) (*OrgView, error) {
+	org, member, err := s.Access(actor.ID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	if model.OrgRoleRank(member.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
+		return nil, ErrForbidden
+	}
+	if name = NormalizeOrgName(name); name != "" {
+		if err := ValidateOrgName(name); err != nil {
+			return nil, err
+		}
+	}
+	description = strings.TrimSpace(description)
+	if err := ValidateDescription(description, 500); err != nil {
+		return nil, err
+	}
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		updates := map[string]any{}
+		if name != "" && name != org.Name {
+			key := OrgNameKey(name)
+			var count int64
+			if err := tx.Model(&model.Organization{}).Where("name_key = ? AND id <> ?", key, org.ID).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return NewFieldError(409, "org_name_taken", "Organization name is already in use", map[string]string{"name": "This name is already taken"})
+			}
+			updates["name"] = name
+			updates["name_key"] = key
+		}
+		updates["description"] = description
+		return tx.Model(org).Updates(updates).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.audit.Record(actor, &org.ID, "org.update", "organization", itoa(org.ID), map[string]any{"name": name}, meta)
+	return s.buildView(s.db, org, member)
+}
+
+func (s *OrgService) ListMembers(userID, orgID int64) ([]OrgMemberView, error) {
+	if _, _, err := s.Access(userID, orgID); err != nil {
+		return nil, err
+	}
+	type row struct {
+		UserID      int64
+		Username    string
+		DisplayName string
+		Email       *string
+		Role        string
+		UnitID      *int64
+		Status      string
+		JoinedAt    time.Time
+		InvitedBy   *int64
+	}
+	var rows []row
+	err := s.db.Table("organization_members AS m").
+		Select("m.user_id, u.username, u.display_name, u.email, m.role, m.unit_id, m.status, m.joined_at, m.invited_by").
+		Joins("JOIN users AS u ON u.id = m.user_id").
+		Where("m.organization_id = ? AND m.status = ?", orgID, model.MemberStatusActive).
+		Order("CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, m.joined_at ASC").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	views := make([]OrgMemberView, 0, len(rows))
+	for _, item := range rows {
+		views = append(views, OrgMemberView{
+			UserID:      item.UserID,
+			Username:    item.Username,
+			DisplayName: item.DisplayName,
+			Email:       item.Email,
+			Role:        item.Role,
+			UnitID:      item.UnitID,
+			Status:      item.Status,
+			JoinedAt:    item.JoinedAt,
+			InvitedBy:   item.InvitedBy,
+		})
+	}
+	return views, nil
+}
+
+func (s *OrgService) SetMemberRole(actor *model.User, orgID, targetUserID int64, role string, meta RequestMeta) error {
+	if role != model.OrgRoleAdmin && role != model.OrgRoleMember {
+		return NewFieldError(400, "invalid_role", "Role must be admin or member", map[string]string{"role": "Choose admin or member"})
+	}
+	_, actorMember, err := s.Access(actor.ID, orgID)
+	if err != nil {
+		return err
+	}
+	actorRank := model.OrgRoleRank(actorMember.Role)
+	if actorRank < model.OrgRoleRank(model.OrgRoleAdmin) {
+		return ErrForbidden
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		target, err := activeMembership(tx, orgID, targetUserID, true)
+		if err != nil {
+			return err
+		}
+		if target.Role == model.OrgRoleOwner {
+			return NewError(400, "cannot_change_owner", "Transfer ownership instead of changing the owner role")
+		}
+		if model.OrgRoleRank(target.Role) >= actorRank {
+			return ErrForbidden
+		}
+		if model.OrgRoleRank(role) > actorRank {
+			return ErrForbidden
+		}
+		if err := tx.Model(target).Update("role", role).Error; err != nil {
+			return err
+		}
+		s.audit.Record(actor, &orgID, "org.member_role", "user", itoa(targetUserID), map[string]any{"role": role}, meta)
+		return nil
+	})
+}
+
+func (s *OrgService) SetMemberUnit(actor *model.User, orgID, targetUserID int64, unitID *int64, meta RequestMeta) error {
+	_, actorMember, err := s.Access(actor.ID, orgID)
+	if err != nil {
+		return err
+	}
+	if model.OrgRoleRank(actorMember.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
+		return ErrForbidden
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		target, err := activeMembership(tx, orgID, targetUserID, true)
+		if err != nil {
+			return err
+		}
+		if model.OrgRoleRank(target.Role) >= model.OrgRoleRank(actorMember.Role) && target.UserID != actor.ID {
+			return ErrForbidden
+		}
+		if unitID != nil {
+			if err := ensureUnitInOrg(tx, orgID, *unitID); err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(target).Update("unit_id", unitID).Error; err != nil {
+			return err
+		}
+		s.audit.Record(actor, &orgID, "org.member_unit", "user", itoa(targetUserID), map[string]any{"unit_id": unitID}, meta)
+		return nil
+	})
+}
+
+func (s *OrgService) RemoveMember(actor *model.User, orgID, targetUserID int64, meta RequestMeta) error {
+	_, actorMember, err := s.Access(actor.ID, orgID)
+	if err != nil {
+		return err
+	}
+	actorRank := model.OrgRoleRank(actorMember.Role)
+	if actorRank < model.OrgRoleRank(model.OrgRoleAdmin) {
+		return ErrForbidden
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var org model.Organization
+		// Lock the organization before the member so this path uses the same
+		// lock order as quota assignment and settlement.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").First(&org, orgID).Error; err != nil {
+			return err
+		}
+		target, err := activeMembership(tx, orgID, targetUserID, true)
+		if err != nil {
+			return err
+		}
+		if target.Role == model.OrgRoleOwner {
+			return ErrLastOwner
+		}
+		if model.OrgRoleRank(target.Role) >= actorRank {
+			return ErrForbidden
+		}
+		if err := tx.Model(target).Updates(map[string]any{
+			"status":       model.MemberStatusRemoved,
+			"unit_id":      nil,
+			"quota_micros": 0,
+			"used_micros":  0,
+		}).Error; err != nil {
+			return err
+		}
+		s.audit.Record(actor, &orgID, "org.member_remove", "user", itoa(targetUserID), nil, meta)
+		return nil
+	})
+}
+
+func (s *OrgService) Leave(actor *model.User, orgID int64, meta RequestMeta) error {
+	_, member, err := s.Access(actor.ID, orgID)
+	if err != nil {
+		return err
+	}
+	if member.Role == model.OrgRoleOwner {
+		return ErrLastOwner
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var org model.Organization
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").First(&org, orgID).Error; err != nil {
+			return err
+		}
+		target, err := activeMembership(tx, orgID, actor.ID, true)
+		if err != nil {
+			return err
+		}
+		if target.Role == model.OrgRoleOwner {
+			return ErrLastOwner
+		}
+		if err := tx.Model(target).Updates(map[string]any{
+			"status":       model.MemberStatusRemoved,
+			"unit_id":      nil,
+			"quota_micros": 0,
+			"used_micros":  0,
+		}).Error; err != nil {
+			return err
+		}
+		s.audit.Record(actor, &orgID, "org.member_leave", "user", itoa(actor.ID), nil, meta)
+		return nil
+	})
+}
+
+func (s *OrgService) TransferOwner(actor *model.User, orgID, newOwnerUserID int64, meta RequestMeta) error {
+	if actor.ID == newOwnerUserID {
+		return NewFieldError(400, "invalid_owner", "Choose another member", map[string]string{"user_id": "Choose another member"})
+	}
+	_, member, err := s.Access(actor.ID, orgID)
+	if err != nil {
+		return err
+	}
+	if member.Role != model.OrgRoleOwner {
+		return ErrOwnerRequired
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var lockedOrg model.Organization
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&lockedOrg, orgID).Error; err != nil {
+			return err
+		}
+		target, err := activeMembership(tx, orgID, newOwnerUserID, true)
+		if err != nil {
+			return err
+		}
+		var targetUser model.User
+		if err := tx.Select("id", "role").First(&targetUser, newOwnerUserID).Error; err != nil {
+			return err
+		}
+		if targetUser.IsStaff() {
+			return ErrAdminPersonal
+		}
+		if err := tx.Model(&model.OrganizationMember{}).
+			Where("organization_id = ? AND user_id = ?", orgID, actor.ID).
+			Update("role", model.OrgRoleAdmin).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(target).Update("role", model.OrgRoleOwner).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&lockedOrg).Updates(map[string]any{
+			"owner_user_id": newOwnerUserID,
+		}).Error; err != nil {
+			return err
+		}
+		s.audit.Record(actor, &orgID, "org.transfer_owner", "user", itoa(newOwnerUserID), nil, meta)
+		return nil
+	})
+}
+
+func (s *OrgService) ListUnits(userID, orgID int64) ([]UnitView, error) {
+	if _, _, err := s.Access(userID, orgID); err != nil {
+		return nil, err
+	}
+	var units []model.OrganizationUnit
+	if err := s.db.Where("organization_id = ?", orgID).Order("path ASC").Find(&units).Error; err != nil {
+		return nil, err
+	}
+	views := make([]UnitView, 0, len(units))
+	for _, unit := range units {
+		views = append(views, UnitView{
+			ID:        unit.ID,
+			ParentID:  unit.ParentID,
+			Name:      unit.Name,
+			Path:      unit.Path,
+			Depth:     unit.Depth,
+			CreatedAt: unit.CreatedAt,
+		})
+	}
+	return views, nil
+}
+
+func (s *OrgService) CreateUnit(actor *model.User, orgID, parentID int64, name string, meta RequestMeta) (*UnitView, error) {
+	org, member, err := s.Access(actor.ID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	if model.OrgRoleRank(member.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
+		return nil, ErrForbidden
+	}
+	name, err = validUnitName(name)
+	if err != nil {
+		return nil, err
+	}
+	unit := model.OrganizationUnit{
+		OrganizationID: org.ID,
+		ParentID:       parentID,
+		Name:           name,
+		NameKey:        strings.ToLower(name),
+	}
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		parentPath := ""
+		depth := 0
+		if parentID != 0 {
+			var parent model.OrganizationUnit
+			if err := tx.Where("id = ? AND organization_id = ?", parentID, org.ID).First(&parent).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrUnitNotFound
+				}
+				return err
+			}
+			parentPath = parent.Path
+			depth = parent.Depth + 1
+			if depth > maxUnitDepth {
+				return NewError(400, "unit_too_deep", "Department nesting is limited to 8 levels")
+			}
+		}
+		var count int64
+		if err := tx.Model(&model.OrganizationUnit{}).
+			Where("organization_id = ? AND parent_id = ? AND name_key = ?", org.ID, parentID, unit.NameKey).
+			Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return NewFieldError(409, "unit_exists", "A department with this name already exists here", map[string]string{"name": "Name already used at this level"})
+		}
+		unit.Path = joinPath(parentPath, name)
+		unit.Depth = depth
+		if len(unit.Path) > 255 {
+			return NewError(400, "unit_path_too_long", "Department path is too long")
+		}
+		return tx.Create(&unit).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.audit.Record(actor, &org.ID, "org.unit_create", "unit", itoa(unit.ID), map[string]any{"path": unit.Path}, meta)
+	return &UnitView{ID: unit.ID, ParentID: unit.ParentID, Name: unit.Name, Path: unit.Path, Depth: unit.Depth, CreatedAt: unit.CreatedAt}, nil
+}
+
+func (s *OrgService) RenameUnit(actor *model.User, orgID, unitID int64, name string, meta RequestMeta) (*UnitView, error) {
+	_, member, err := s.Access(actor.ID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	if model.OrgRoleRank(member.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
+		return nil, ErrForbidden
+	}
+	name, err = validUnitName(name)
+	if err != nil {
+		return nil, err
+	}
+	var updated model.OrganizationUnit
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		var unit model.OrganizationUnit
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND organization_id = ?", unitID, orgID).First(&unit).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrUnitNotFound
+			}
+			return err
+		}
+		nameKey := strings.ToLower(name)
+		if nameKey != unit.NameKey {
+			var count int64
+			if err := tx.Model(&model.OrganizationUnit{}).
+				Where("organization_id = ? AND parent_id = ? AND name_key = ? AND id <> ?", orgID, unit.ParentID, nameKey, unit.ID).
+				Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return NewFieldError(409, "unit_exists", "A department with this name already exists here", map[string]string{"name": "Name already used at this level"})
+			}
+		}
+		oldPath := unit.Path
+		baseParent := ""
+		if slash := strings.LastIndex(oldPath, "/"); slash >= 0 {
+			baseParent = oldPath[:slash]
+		}
+		newPath := joinPath(baseParent, name)
+		if len(newPath) > 255 {
+			return NewError(400, "unit_path_too_long", "Department path is too long")
+		}
+		if oldPath != newPath {
+			var descendants []model.OrganizationUnit
+			if err := tx.Where("organization_id = ? AND path LIKE ?", orgID, escapeLike(oldPath)+"/%").Find(&descendants).Error; err != nil {
+				return err
+			}
+			for _, descendant := range descendants {
+				nextPath := newPath + strings.TrimPrefix(descendant.Path, oldPath)
+				if len(nextPath) > 255 {
+					return NewError(400, "unit_path_too_long", "Department path is too long")
+				}
+				if err := tx.Model(&descendant).Update("path", nextPath).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if err := tx.Model(&unit).Updates(map[string]any{
+			"name":     name,
+			"name_key": nameKey,
+			"path":     newPath,
+		}).Error; err != nil {
+			return err
+		}
+		unit.Name = name
+		unit.NameKey = nameKey
+		unit.Path = newPath
+		updated = unit
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.audit.Record(actor, &orgID, "org.unit_rename", "unit", itoa(unitID), map[string]any{"path": updated.Path}, meta)
+	return &UnitView{ID: updated.ID, ParentID: updated.ParentID, Name: updated.Name, Path: updated.Path, Depth: updated.Depth, CreatedAt: updated.CreatedAt}, nil
+}
+
+func (s *OrgService) DeleteUnit(actor *model.User, orgID, unitID int64, meta RequestMeta) error {
+	_, member, err := s.Access(actor.ID, orgID)
+	if err != nil {
+		return err
+	}
+	if model.OrgRoleRank(member.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
+		return ErrForbidden
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var unit model.OrganizationUnit
+		if err := tx.Where("id = ? AND organization_id = ?", unitID, orgID).First(&unit).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrUnitNotFound
+			}
+			return err
+		}
+		var children int64
+		if err := tx.Model(&model.OrganizationUnit{}).Where("organization_id = ? AND parent_id = ?", orgID, unitID).Count(&children).Error; err != nil {
+			return err
+		}
+		if children > 0 {
+			return ErrUnitNotEmpty
+		}
+		var parentID *int64
+		if unit.ParentID != 0 {
+			parent := unit.ParentID
+			parentID = &parent
+		}
+		if err := tx.Model(&model.OrganizationMember{}).
+			Where("organization_id = ? AND unit_id = ?", orgID, unitID).
+			Update("unit_id", parentID).Error; err != nil {
+			return err
+		}
+		if err := tx.Delete(&model.OrganizationUnit{}, unitID).Error; err != nil {
+			return err
+		}
+		s.audit.Record(actor, &orgID, "org.unit_delete", "unit", itoa(unitID), map[string]any{"path": unit.Path}, meta)
+		return nil
+	})
+}
+
+func (s *OrgService) CreateInvite(actor *model.User, orgID int64, unitID *int64, maxUses, expiresHours int, meta RequestMeta) (*InviteView, string, error) {
+	_, member, err := s.Access(actor.ID, orgID)
+	if err != nil {
+		return nil, "", err
+	}
+	if model.OrgRoleRank(member.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
+		return nil, "", ErrForbidden
+	}
+	if maxUses <= 0 {
+		maxUses = 1
+	}
+	if maxUses > maxInviteUse {
+		return nil, "", NewFieldError(400, "invalid_max_uses", "Maximum uses is 1000", map[string]string{"max_uses": "Use 1-1000"})
+	}
+	if expiresHours <= 0 {
+		expiresHours = 168
+	}
+	if expiresHours > 24*90 {
+		return nil, "", NewFieldError(400, "invalid_expiry", "Expiry is limited to 90 days", map[string]string{"expires_hours": "Use at most 2160 hours"})
+	}
+	if unitID != nil {
+		if err := ensureUnitInOrg(s.db, orgID, *unitID); err != nil {
+			return nil, "", err
+		}
+	}
+	code, hash, prefix, err := security.GenerateInviteCode()
+	if err != nil {
+		return nil, "", err
+	}
+	invite := model.OrganizationInvite{
+		OrganizationID: orgID,
+		CodeHash:       hash,
+		CodePrefix:     prefix,
+		CreatedBy:      actor.ID,
+		UnitID:         unitID,
+		MaxUses:        maxUses,
+		ExpiresAt:      time.Now().Add(time.Duration(expiresHours) * time.Hour),
+		Status:         model.InviteStatusActive,
+	}
+	if err := s.db.Create(&invite).Error; err != nil {
+		return nil, "", err
+	}
+	s.audit.Record(actor, &orgID, "org.invite_create", "invite", itoa(invite.ID), map[string]any{"max_uses": maxUses}, meta)
+	return &InviteView{
+		ID:         invite.ID,
+		CodePrefix: invite.CodePrefix,
+		UnitID:     invite.UnitID,
+		MaxUses:    invite.MaxUses,
+		UsedCount:  invite.UsedCount,
+		ExpiresAt:  invite.ExpiresAt,
+		Status:     invite.Status,
+		CreatedBy:  invite.CreatedBy,
+		CreatedAt:  invite.CreatedAt,
+	}, code, nil
+}
+
+func (s *OrgService) ListInvites(userID, orgID int64) ([]InviteView, error) {
+	_, member, err := s.Access(userID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	if model.OrgRoleRank(member.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
+		return nil, ErrForbidden
+	}
+	var invites []model.OrganizationInvite
+	if err := s.db.Where("organization_id = ?", orgID).Order("created_at DESC").Limit(200).Find(&invites).Error; err != nil {
+		return nil, err
+	}
+	views := make([]InviteView, 0, len(invites))
+	now := time.Now()
+	for _, invite := range invites {
+		status := invite.Status
+		if status == model.InviteStatusActive && (now.After(invite.ExpiresAt) || invite.UsedCount >= invite.MaxUses) {
+			status = "expired"
+		}
+		views = append(views, InviteView{
+			ID:         invite.ID,
+			CodePrefix: invite.CodePrefix,
+			UnitID:     invite.UnitID,
+			MaxUses:    invite.MaxUses,
+			UsedCount:  invite.UsedCount,
+			ExpiresAt:  invite.ExpiresAt,
+			Status:     status,
+			CreatedBy:  invite.CreatedBy,
+			CreatedAt:  invite.CreatedAt,
+		})
+	}
+	return views, nil
+}
+
+func (s *OrgService) RevokeInvite(actor *model.User, orgID, inviteID int64, meta RequestMeta) error {
+	_, member, err := s.Access(actor.ID, orgID)
+	if err != nil {
+		return err
+	}
+	if model.OrgRoleRank(member.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
+		return ErrForbidden
+	}
+	result := s.db.Model(&model.OrganizationInvite{}).
+		Where("id = ? AND organization_id = ? AND status = ?", inviteID, orgID, model.InviteStatusActive).
+		Update("status", model.InviteStatusRevoked)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	s.audit.Record(actor, &orgID, "org.invite_revoke", "invite", itoa(inviteID), nil, meta)
+	return nil
+}
+
+func (s *OrgService) JoinByCode(user *model.User, code string, meta RequestMeta) (*MembershipView, error) {
+	if user == nil {
+		return nil, ErrForbidden
+	}
+	if user.IsStaff() {
+		return nil, ErrAdminPersonal
+	}
+	normalized := security.NormalizeInviteCode(code)
+	if len(normalized) < 8 {
+		return nil, ErrInviteInvalid
+	}
+	hash := security.SHA256Hex(normalized)
+	var result MembershipView
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var invite model.OrganizationInvite
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("code_hash = ?", hash).First(&invite).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrInviteInvalid
+			}
+			return err
+		}
+		now := time.Now()
+		if invite.Status != model.InviteStatusActive || now.After(invite.ExpiresAt) || invite.UsedCount >= invite.MaxUses {
+			return ErrInviteInvalid
+		}
+		var org model.Organization
+		if err := tx.First(&org, invite.OrganizationID).Error; err != nil {
+			return ErrInviteInvalid
+		}
+		if org.Status != model.OrgStatusActive {
+			return ErrOrgUnavailable
+		}
+		if err := lockUser(tx, user.ID); err != nil {
+			return err
+		}
+		var existing model.OrganizationMember
+		err := tx.Where("organization_id = ? AND user_id = ?", org.ID, user.ID).First(&existing).Error
+		switch {
+		case err == nil:
+			if existing.Status == model.MemberStatusActive {
+				return ErrAlreadyMember
+			}
+		case errors.Is(err, gorm.ErrRecordNotFound):
+		default:
+			return err
+		}
+		count, err := ActiveOrgCount(tx, user.ID)
+		if err != nil {
+			return err
+		}
+		if count >= s.settings.MaxOrgs() {
+			return ErrMaxOrgsReached
+		}
+		if invite.UnitID != nil {
+			if err := ensureUnitInOrg(tx, org.ID, *invite.UnitID); err != nil {
+				return ErrInviteInvalid
+			}
+		}
+		if existing.ID == 0 {
+			existing = model.OrganizationMember{
+				OrganizationID: org.ID,
+				UserID:         user.ID,
+				Role:           model.OrgRoleMember,
+				UnitID:         invite.UnitID,
+				Status:         model.MemberStatusActive,
+				InvitedBy:      &invite.CreatedBy,
+				JoinedAt:       now,
+			}
+			if err := tx.Create(&existing).Error; err != nil {
+				return err
+			}
+		} else {
+			if err := tx.Model(&existing).Updates(map[string]any{
+				"role":       model.OrgRoleMember,
+				"unit_id":    invite.UnitID,
+				"status":     model.MemberStatusActive,
+				"invited_by": invite.CreatedBy,
+				"joined_at":  now,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		invite.UsedCount++
+		updates := map[string]any{"used_count": invite.UsedCount}
+		if invite.UsedCount >= invite.MaxUses {
+			updates["status"] = model.InviteStatusRevoked
+		}
+		if err := tx.Model(&invite).Updates(updates).Error; err != nil {
+			return err
+		}
+		result = MembershipView{
+			OrganizationID: org.ID,
+			Name:           org.Name,
+			Role:           model.OrgRoleMember,
+			Status:         model.MemberStatusActive,
+			UnitID:         invite.UnitID,
+			JoinedAt:       now,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.audit.Record(user, &result.OrganizationID, "org.join", "organization", itoa(result.OrganizationID), nil, meta)
+	return &result, nil
+}
+
+func activeMembership(tx *gorm.DB, orgID, userID int64, lock bool) (*model.OrganizationMember, error) {
+	var member model.OrganizationMember
+	query := tx
+	if lock {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	err := query.Where("organization_id = ? AND user_id = ? AND status = ?", orgID, userID, model.MemberStatusActive).First(&member).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, NewError(404, "member_not_found", "Member not found")
+		}
+		return nil, err
+	}
+	return &member, nil
+}
+
+func ensureUnitInOrg(tx *gorm.DB, orgID, unitID int64) error {
+	var count int64
+	if err := tx.Model(&model.OrganizationUnit{}).Where("id = ? AND organization_id = ?", unitID, orgID).Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrUnitNotFound
+	}
+	return nil
+}
+
+func validUnitName(value string) (string, error) {
+	value = strings.Join(strings.Fields(value), " ")
+	if value == "" || len([]rune(value)) > 64 || strings.Contains(value, "/") {
+		return "", NewFieldError(400, "invalid_unit_name", "Department name must be 1-64 characters and cannot contain /", map[string]string{"name": "Use 1-64 characters without /"})
+	}
+	return value, nil
+}
+
+func joinPath(parentPath, name string) string {
+	if parentPath == "" {
+		return name
+	}
+	return parentPath + "/" + name
+}
+
+func escapeLike(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	value = strings.ReplaceAll(value, "%", `\%`)
+	value = strings.ReplaceAll(value, "_", `\_`)
+	return value
+}

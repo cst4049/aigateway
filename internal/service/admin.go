@@ -1,0 +1,738 @@
+package service
+
+import (
+	"errors"
+	"strings"
+	"time"
+
+	"org-portal/internal/model"
+	"org-portal/internal/security"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type AdminService struct {
+	db       *gorm.DB
+	audit    *AuditService
+	settings *SettingsService
+}
+
+func NewAdminService(db *gorm.DB, audit *AuditService, settings *SettingsService) *AdminService {
+	return &AdminService{db: db, audit: audit, settings: settings}
+}
+
+func (s *AdminService) ListUsers(actor *model.User, search string, page, pageSize int) ([]AdminUserView, int64, error) {
+	if !actor.IsStaff() {
+		return nil, 0, ErrForbidden
+	}
+	base := func() *gorm.DB {
+		query := s.db.Model(&model.User{})
+		if term := strings.TrimSpace(search); term != "" {
+			pattern := "%" + escapeLike(term) + "%"
+			query = query.Where("username ILIKE ? OR display_name ILIKE ?", pattern, pattern)
+		}
+		return query
+	}
+	var total int64
+	if err := base().Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var users []model.User
+	if err := base().Order("id ASC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&users).Error; err != nil {
+		return nil, 0, err
+	}
+	counts, err := orgCountsFor(s.db, userIDs(users))
+	if err != nil {
+		return nil, 0, err
+	}
+	views := make([]AdminUserView, 0, len(users))
+	for _, user := range users {
+		views = append(views, AdminUserView{
+			ID:                 user.ID,
+			Username:           user.Username,
+			DisplayName:        user.DisplayName,
+			Email:              user.Email,
+			Role:               user.Role,
+			Status:             user.Status,
+			MustChangePassword: user.MustChangePassword,
+			OrganizationCount:  counts[user.ID],
+			BalanceMicros:      user.BalanceMicros,
+			CreatedAt:          user.CreatedAt,
+			LastLoginAt:        user.LastLoginAt,
+		})
+	}
+	return views, total, nil
+}
+
+func (s *AdminService) CreateUser(actor *model.User, username, displayName, email, password string, role string, meta RequestMeta) (*AdminUserView, error) {
+	if !actor.IsStaff() {
+		return nil, ErrForbidden
+	}
+	if role == "" {
+		role = model.RoleNormal
+	}
+	if !model.ValidPlatformRole(role) {
+		return nil, NewFieldError(400, "invalid_role", "Role must be normal, ops_admin or admin", map[string]string{"role": "Choose normal, ops_admin or admin"})
+	}
+	if role == model.RoleAdmin && !actor.IsAdmin() {
+		return nil, ErrForbidden
+	}
+	username = NormalizeUsername(username)
+	if err := ValidateUsername(username); err != nil {
+		return nil, err
+	}
+	displayName = NormalizeDisplayName(displayName)
+	if displayName == "" {
+		displayName = username
+	}
+	if err := ValidateDisplayName(displayName); err != nil {
+		return nil, err
+	}
+	emailValue := NormalizeEmail(email)
+	if err := ValidateEmail(emailValue); err != nil {
+		return nil, err
+	}
+	if err := security.ValidatePassword(password); err != nil {
+		return nil, NewFieldError(400, "invalid_password", err.Error(), map[string]string{"password": err.Error()})
+	}
+	hash, err := security.HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	user := model.User{
+		Username:           username,
+		PasswordHash:       hash,
+		DisplayName:        displayName,
+		Email:              emailValue,
+		Role:               role,
+		Status:             model.UserStatusActive,
+		MustChangePassword: true,
+		AuthVersion:        1,
+	}
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if err := uniqueUserCheck(tx, username, emailValue, 0); err != nil {
+			return err
+		}
+		return tx.Create(&user).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.audit.Record(actor, nil, "admin.user_create", "user", itoa(user.ID), map[string]any{
+		"username": user.Username,
+		"role":     user.Role,
+	}, meta)
+	return &AdminUserView{
+		ID:                 user.ID,
+		Username:           user.Username,
+		DisplayName:        user.DisplayName,
+		Email:              user.Email,
+		Role:               user.Role,
+		Status:             user.Status,
+		MustChangePassword: user.MustChangePassword,
+		OrganizationCount:  0,
+		BalanceMicros:      user.BalanceMicros,
+		CreatedAt:          user.CreatedAt,
+		LastLoginAt:        user.LastLoginAt,
+	}, nil
+}
+
+func (s *AdminService) GetUser(actor *model.User, userID int64) (*AdminUserView, []MembershipView, error) {
+	if !actor.IsStaff() {
+		return nil, nil, ErrForbidden
+	}
+	var user model.User
+	if err := s.db.First(&user, userID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, ErrNotFound
+		}
+		return nil, nil, err
+	}
+	counts, err := orgCountsFor(s.db, []int64{user.ID})
+	if err != nil {
+		return nil, nil, err
+	}
+	view := &AdminUserView{
+		ID:                 user.ID,
+		Username:           user.Username,
+		DisplayName:        user.DisplayName,
+		Email:              user.Email,
+		Role:               user.Role,
+		Status:             user.Status,
+		MustChangePassword: user.MustChangePassword,
+		OrganizationCount:  counts[user.ID],
+		BalanceMicros:      user.BalanceMicros,
+		CreatedAt:          user.CreatedAt,
+		LastLoginAt:        user.LastLoginAt,
+	}
+	var memberships []MembershipView
+	err = s.db.Table("organization_members AS m").
+		Select("m.organization_id, o.name, m.role, o.status, m.unit_id, m.joined_at").
+		Joins("JOIN organizations AS o ON o.id = m.organization_id").
+		Where("m.user_id = ? AND m.status = ?", user.ID, model.MemberStatusActive).
+		Order("o.name ASC").Scan(&memberships).Error
+	if err != nil {
+		return nil, nil, err
+	}
+	return view, memberships, nil
+}
+
+func (s *AdminService) SetUserStatus(actor *model.User, userID int64, status int, meta RequestMeta) error {
+	if !actor.IsStaff() {
+		return ErrForbidden
+	}
+	if status != model.UserStatusActive && status != model.UserStatusDisabled {
+		return NewFieldError(400, "invalid_status", "Invalid account status", map[string]string{"status": "Choose active or disabled"})
+	}
+	if actor.ID == userID {
+		return NewError(400, "cannot_modify_self", "You cannot change your own account status")
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var target model.User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&target, userID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if !actor.CanManageUser(&target) {
+			return ErrForbidden
+		}
+		if status == model.UserStatusDisabled && target.Status != model.UserStatusDisabled && target.Role == model.RoleAdmin {
+			admins, err := activeAdminCount(tx)
+			if err != nil {
+				return err
+			}
+			if admins <= 1 {
+				return lastAdminError()
+			}
+		}
+		updates := map[string]any{"status": status}
+		if status == model.UserStatusDisabled {
+			updates["auth_version"] = gorm.Expr("auth_version + 1")
+		}
+		if err := tx.Model(&target).Updates(updates).Error; err != nil {
+			return err
+		}
+		if status == model.UserStatusDisabled {
+			if err := tx.Model(&model.Session{}).
+				Where("user_id = ? AND revoked_at IS NULL", userID).
+				Update("revoked_at", time.Now()).Error; err != nil {
+				return err
+			}
+		}
+		s.audit.Record(actor, nil, "admin.user_status", "user", itoa(userID), map[string]any{"status": status}, meta)
+		return nil
+	})
+}
+
+func (s *AdminService) SetUserRole(actor *model.User, userID int64, role string, meta RequestMeta) error {
+	if !actor.IsAdmin() {
+		return ErrForbidden
+	}
+	if !model.ValidPlatformRole(role) {
+		return NewFieldError(400, "invalid_role", "Role must be normal, ops_admin or admin", map[string]string{"role": "Choose normal, ops_admin or admin"})
+	}
+	if actor.ID == userID {
+		return NewError(400, "cannot_modify_self", "You cannot change your own role")
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var target model.User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&target, userID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if !actor.CanManageUser(&target) {
+			return ErrForbidden
+		}
+		if target.Status == model.UserStatusActive && target.Role == model.RoleAdmin && role != model.RoleAdmin {
+			admins, err := activeAdminCount(tx)
+			if err != nil {
+				return err
+			}
+			if admins <= 1 {
+				return lastAdminError()
+			}
+		}
+		if model.IsStaffRole(role) && target.Role == model.RoleNormal {
+			var memberships int64
+			if err := tx.Model(&model.OrganizationMember{}).
+				Where("user_id = ? AND status = ?", userID, model.MemberStatusActive).
+				Count(&memberships).Error; err != nil {
+				return err
+			}
+			if memberships > 0 {
+				return NewFieldError(400, "staff_has_organizations", "Remove the account from its organizations before making it platform staff", map[string]string{"role": "The account still belongs to organizations"})
+			}
+		}
+		if err := tx.Model(&target).Updates(map[string]any{
+			"role":         role,
+			"auth_version": gorm.Expr("auth_version + 1"),
+		}).Error; err != nil {
+			return err
+		}
+		s.audit.Record(actor, nil, "admin.user_role", "user", itoa(userID), map[string]any{"role": role}, meta)
+		return nil
+	})
+}
+
+func (s *AdminService) ResetPassword(actor *model.User, userID int64, newPassword string, meta RequestMeta) error {
+	if !actor.IsStaff() {
+		return ErrForbidden
+	}
+	if actor.ID == userID {
+		return NewError(400, "cannot_modify_self", "Use the change password page for your own account")
+	}
+	if err := security.ValidatePassword(newPassword); err != nil {
+		return NewFieldError(400, "invalid_password", err.Error(), map[string]string{"new_password": err.Error()})
+	}
+	hash, err := security.HashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var target model.User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&target, userID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if !actor.CanManageUser(&target) {
+			return ErrForbidden
+		}
+		if err := tx.Model(&target).Updates(map[string]any{
+			"password_hash":        hash,
+			"must_change_password": true,
+			"auth_version":         gorm.Expr("auth_version + 1"),
+		}).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.Session{}).
+			Where("user_id = ? AND revoked_at IS NULL", userID).
+			Update("revoked_at", time.Now()).Error; err != nil {
+			return err
+		}
+		s.audit.Record(actor, nil, "admin.user_reset_password", "user", itoa(userID), nil, meta)
+		return nil
+	})
+}
+
+func (s *AdminService) ListOrganizations(actor *model.User, search, status string, page, pageSize int) ([]AdminOrgView, int64, error) {
+	if !actor.IsStaff() {
+		return nil, 0, ErrForbidden
+	}
+	base := func() *gorm.DB {
+		query := s.db.Table("organizations AS o")
+		if term := strings.TrimSpace(search); term != "" {
+			query = query.Where("o.name ILIKE ?", "%"+escapeLike(term)+"%")
+		}
+		if status != "" && status != "all" {
+			query = query.Where("o.status = ?", status)
+		}
+		return query
+	}
+	var total int64
+	if err := base().Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	type row struct {
+		ID            int64
+		Name          string
+		Description   string
+		Status        string
+		BalanceMicros int64
+		OwnerUserID   int64
+		CreatedBy     int64
+		CreatedAt     time.Time
+		UpdatedAt     time.Time
+		OwnerName     string
+		OwnerUsername string
+	}
+	var rows []row
+	err := base().
+		Select("o.id, o.name, o.description, o.status, o.balance_micros, o.owner_user_id, o.created_by, o.created_at, o.updated_at, u.display_name AS owner_name, u.username AS owner_username").
+		Joins("LEFT JOIN users AS u ON u.id = o.owner_user_id").
+		Order("o.created_at DESC").
+		Offset((page - 1) * pageSize).Limit(pageSize).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, 0, err
+	}
+	ids := make([]int64, 0, len(rows))
+	for _, item := range rows {
+		ids = append(ids, item.ID)
+	}
+	memberCounts, err := orgMemberCounts(s.db, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	views := make([]AdminOrgView, 0, len(rows))
+	for _, item := range rows {
+		views = append(views, AdminOrgView{
+			OrgView: OrgView{
+				ID:          item.ID,
+				Name:        item.Name,
+				Description: item.Description,
+				Status:      item.Status,
+				OwnerUserID: item.OwnerUserID,
+				MemberCount: memberCounts[item.ID],
+				CreatedAt:   item.CreatedAt,
+				UpdatedAt:   item.UpdatedAt,
+			},
+			BalanceMicros: item.BalanceMicros,
+			CreatedBy:     item.CreatedBy,
+			OwnerName:     item.OwnerName,
+			OwnerUsername: item.OwnerUsername,
+		})
+	}
+	return views, total, nil
+}
+
+func (s *AdminService) CreateOrganization(actor *model.User, name, description string, ownerUserID int64, meta RequestMeta) (*AdminOrgView, error) {
+	if !actor.IsStaff() {
+		return nil, ErrForbidden
+	}
+	name = NormalizeOrgName(name)
+	if err := ValidateOrgName(name); err != nil {
+		return nil, err
+	}
+	description = strings.TrimSpace(description)
+	if err := ValidateDescription(description, 500); err != nil {
+		return nil, err
+	}
+	var org model.Organization
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var owner model.User
+		if err := tx.First(&owner, ownerUserID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return NewFieldError(400, "owner_not_found", "Owner account not found", map[string]string{"owner_user_id": "Select a valid account"})
+			}
+			return err
+		}
+		if owner.Status != model.UserStatusActive {
+			return NewFieldError(400, "owner_disabled", "Owner account is disabled", map[string]string{"owner_user_id": "Select an active account"})
+		}
+		if owner.IsStaff() {
+			return NewFieldError(400, "owner_admin", "Platform administrators cannot own organizations", map[string]string{"owner_user_id": "Select a regular user account"})
+		}
+		if err := lockUser(tx, owner.ID); err != nil {
+			return err
+		}
+		count, err := ActiveOrgCount(tx, owner.ID)
+		if err != nil {
+			return err
+		}
+		if count >= s.settings.MaxOrgs() {
+			return NewError(400, "owner_max_orgs", "The selected owner has reached the maximum number of organizations")
+		}
+		key := OrgNameKey(name)
+		var duplicates int64
+		if err := tx.Model(&model.Organization{}).Where("name_key = ?", key).Count(&duplicates).Error; err != nil {
+			return err
+		}
+		if duplicates > 0 {
+			return NewFieldError(409, "org_name_taken", "Organization name is already in use", map[string]string{"name": "This name is already taken"})
+		}
+		org = model.Organization{
+			Name:        name,
+			NameKey:     key,
+			Description: description,
+			Status:      model.OrgStatusActive,
+			OwnerUserID: owner.ID,
+			CreatedBy:   actor.ID,
+		}
+		if err := tx.Create(&org).Error; err != nil {
+			return err
+		}
+		member := model.OrganizationMember{
+			OrganizationID: org.ID,
+			UserID:         owner.ID,
+			Role:           model.OrgRoleOwner,
+			Status:         model.MemberStatusActive,
+			JoinedAt:       time.Now(),
+		}
+		return tx.Create(&member).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.audit.Record(actor, &org.ID, "admin.org_create", "organization", itoa(org.ID), map[string]any{"owner_user_id": ownerUserID}, meta)
+	return &AdminOrgView{
+		OrgView: OrgView{
+			ID:          org.ID,
+			Name:        org.Name,
+			Description: org.Description,
+			Status:      org.Status,
+			OwnerUserID: org.OwnerUserID,
+			MemberCount: 1,
+			CreatedAt:   org.CreatedAt,
+			UpdatedAt:   org.UpdatedAt,
+		},
+		BalanceMicros: org.BalanceMicros,
+		CreatedBy:     org.CreatedBy,
+	}, nil
+}
+
+func (s *AdminService) SetOrganizationStatus(actor *model.User, orgID int64, status string, meta RequestMeta) error {
+	if !actor.IsStaff() {
+		return ErrForbidden
+	}
+	switch status {
+	case model.OrgStatusActive, model.OrgStatusSuspended:
+	case model.OrgStatusArchived:
+		if !actor.IsAdmin() {
+			return ErrForbidden
+		}
+	default:
+		return NewFieldError(400, "invalid_status", "Invalid organization status", map[string]string{"status": "Choose active, suspended or archived"})
+	}
+	result := s.db.Model(&model.Organization{}).Where("id = ?", orgID).Update("status", status)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	s.audit.Record(actor, &orgID, "admin.org_status", "organization", itoa(orgID), map[string]any{"status": status}, meta)
+	return nil
+}
+
+func (s *AdminService) AddMember(actor *model.User, orgID, userID int64, role string, unitID *int64, meta RequestMeta) error {
+	if !actor.IsStaff() {
+		return ErrForbidden
+	}
+	if role == "" {
+		role = model.OrgRoleMember
+	}
+	if role != model.OrgRoleAdmin && role != model.OrgRoleMember {
+		return NewFieldError(400, "invalid_role", "Role must be admin or member", map[string]string{"role": "Choose admin or member"})
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var org model.Organization
+		if err := tx.First(&org, orgID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		var user model.User
+		if err := tx.First(&user, userID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return NewFieldError(400, "user_not_found", "User not found", map[string]string{"user_id": "Select a valid user"})
+			}
+			return err
+		}
+		if user.Status != model.UserStatusActive {
+			return NewFieldError(400, "user_disabled", "User account is disabled", map[string]string{"user_id": "Select an active user"})
+		}
+		if user.IsStaff() {
+			return NewFieldError(400, "user_admin", "Platform administrators cannot join organizations", map[string]string{"user_id": "Select a regular user account"})
+		}
+		if unitID != nil {
+			if err := ensureUnitInOrg(tx, org.ID, *unitID); err != nil {
+				return err
+			}
+		}
+		if err := lockUser(tx, user.ID); err != nil {
+			return err
+		}
+		var existing model.OrganizationMember
+		err := tx.Where("organization_id = ? AND user_id = ?", org.ID, user.ID).First(&existing).Error
+		switch {
+		case err == nil:
+			if existing.Status == model.MemberStatusActive {
+				return ErrAlreadyMember
+			}
+		case errors.Is(err, gorm.ErrRecordNotFound):
+		default:
+			return err
+		}
+		count, err := ActiveOrgCount(tx, user.ID)
+		if err != nil {
+			return err
+		}
+		if count >= s.settings.MaxOrgs() {
+			return ErrMaxOrgsReached
+		}
+		now := time.Now()
+		if existing.ID == 0 {
+			member := model.OrganizationMember{
+				OrganizationID: org.ID,
+				UserID:         user.ID,
+				Role:           role,
+				UnitID:         unitID,
+				Status:         model.MemberStatusActive,
+				JoinedAt:       now,
+			}
+			if err := tx.Create(&member).Error; err != nil {
+				return err
+			}
+		} else {
+			if err := tx.Model(&existing).Updates(map[string]any{
+				"role":       role,
+				"unit_id":    unitID,
+				"status":     model.MemberStatusActive,
+				"joined_at":  now,
+				"invited_by": nil,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		s.audit.Record(actor, &orgID, "admin.member_add", "user", itoa(userID), map[string]any{"role": role}, meta)
+		return nil
+	})
+}
+
+func (s *AdminService) TransferOwner(actor *model.User, orgID, newOwnerUserID int64, meta RequestMeta) error {
+	if !actor.IsStaff() {
+		return ErrForbidden
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		var org model.Organization
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&org, orgID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if org.OwnerUserID == newOwnerUserID {
+			return NewError(400, "already_owner", "This user already owns the organization")
+		}
+		target, err := activeMembership(tx, orgID, newOwnerUserID, true)
+		if err != nil {
+			return err
+		}
+		var targetUser model.User
+		if err := tx.Select("id", "role").First(&targetUser, newOwnerUserID).Error; err != nil {
+			return err
+		}
+		if targetUser.IsStaff() {
+			return ErrAdminPersonal
+		}
+		if err := tx.Model(&model.OrganizationMember{}).
+			Where("organization_id = ? AND user_id = ?", orgID, org.OwnerUserID).
+			Update("role", model.OrgRoleAdmin).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(target).Update("role", model.OrgRoleOwner).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&org).Update("owner_user_id", newOwnerUserID).Error; err != nil {
+			return err
+		}
+		s.audit.Record(actor, &orgID, "admin.org_transfer_owner", "user", itoa(newOwnerUserID), nil, meta)
+		return nil
+	})
+}
+
+func (s *AdminService) ListAudit(actor *model.User, organizationID *int64, search string, page, pageSize int) ([]AuditView, int64, error) {
+	if !actor.IsStaff() {
+		return nil, 0, ErrForbidden
+	}
+	base := func() *gorm.DB {
+		query := s.db.Model(&model.AuditLog{})
+		if organizationID != nil {
+			query = query.Where("organization_id = ?", *organizationID)
+		}
+		if term := strings.TrimSpace(search); term != "" {
+			pattern := "%" + escapeLike(term) + "%"
+			query = query.Where("action ILIKE ? OR actor_username ILIKE ?", pattern, pattern)
+		}
+		return query
+	}
+	var total int64
+	if err := base().Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var logs []model.AuditLog
+	if err := base().Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&logs).Error; err != nil {
+		return nil, 0, err
+	}
+	views := make([]AuditView, 0, len(logs))
+	for _, entry := range logs {
+		views = append(views, AuditView{
+			ID:             entry.ID,
+			ActorUserID:    entry.ActorUserID,
+			ActorUsername:  entry.ActorUsername,
+			OrganizationID: entry.OrganizationID,
+			Action:         entry.Action,
+			TargetType:     entry.TargetType,
+			TargetID:       entry.TargetID,
+			IP:             entry.IP,
+			UserAgent:      entry.UserAgent,
+			Metadata:       entry.Metadata,
+			CreatedAt:      entry.CreatedAt,
+		})
+	}
+	return views, total, nil
+}
+
+func activeAdminCount(tx *gorm.DB) (int64, error) {
+	var count int64
+	err := tx.Model(&model.User{}).
+		Where("role = ? AND status = ?", model.RoleAdmin, model.UserStatusActive).
+		Count(&count).Error
+	return count, err
+}
+
+func lastAdminError() error {
+	return NewError(400, "last_admin", "The platform must keep at least one active administrator")
+}
+
+func orgCountsFor(tx *gorm.DB, ids []int64) (map[int64]int64, error) {
+	counts := map[int64]int64{}
+	if len(ids) == 0 {
+		return counts, nil
+	}
+	type row struct {
+		UserID int64
+		Total  int64
+	}
+	var rows []row
+	err := tx.Table("organization_members").
+		Select("user_id, count(*) AS total").
+		Where("user_id IN ? AND status = ?", ids, model.MemberStatusActive).
+		Group("user_id").Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range rows {
+		counts[item.UserID] = item.Total
+	}
+	return counts, nil
+}
+
+func orgMemberCounts(tx *gorm.DB, ids []int64) (map[int64]int64, error) {
+	counts := map[int64]int64{}
+	if len(ids) == 0 {
+		return counts, nil
+	}
+	type row struct {
+		OrganizationID int64
+		Total          int64
+	}
+	var rows []row
+	err := tx.Table("organization_members").
+		Select("organization_id, count(*) AS total").
+		Where("organization_id IN ? AND status = ?", ids, model.MemberStatusActive).
+		Group("organization_id").Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range rows {
+		counts[item.OrganizationID] = item.Total
+	}
+	return counts, nil
+}
+
+func userIDs(users []model.User) []int64 {
+	ids := make([]int64, 0, len(users))
+	for _, user := range users {
+		ids = append(ids, user.ID)
+	}
+	return ids
+}

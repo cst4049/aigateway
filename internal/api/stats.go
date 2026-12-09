@@ -1,0 +1,104 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+)
+
+func (a *App) handleMyUsage(c *gin.Context) {
+	page, pageSize := pagination(c)
+	views, total, err := a.llm.PersonalUsage(currentUser(c), c.Query("model"), page, pageSize)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respondList(c, views, total, page, pageSize)
+}
+
+func (a *App) handleOrgUsage(c *gin.Context) {
+	orgID, ok := pathID(c, "orgId")
+	if !ok {
+		return
+	}
+	page, pageSize := pagination(c)
+	views, total, err := a.llm.OrgUsage(currentUser(c).ID, orgID, c.Query("model"), page, pageSize)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respondList(c, views, total, page, pageSize)
+}
+
+func (a *App) handleAdminUsage(c *gin.Context) {
+	page, pageSize := pagination(c)
+	var orgID, userID int64
+	if raw := c.Query("organization_id"); raw != "" {
+		parsed, ok := parsePositiveInt(raw)
+		if !ok {
+			fail(c, errInvalidQuery)
+			return
+		}
+		orgID = parsed
+	}
+	if raw := c.Query("user_id"); raw != "" {
+		parsed, ok := parsePositiveInt(raw)
+		if !ok {
+			fail(c, errInvalidQuery)
+			return
+		}
+		userID = parsed
+	}
+	views, total, err := a.llm.AdminUsage(currentUser(c), c.Query("model"), orgID, userID, page, pageSize)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respondList(c, views, total, page, pageSize)
+}
+
+// handleAdminUsagePayload returns the stored input and output of one call.
+// Only staff accounts can reach this route, and the service rechecks the role.
+func (a *App) handleAdminUsagePayload(c *gin.Context) {
+	usageID, ok := pathID(c, "usageId")
+	if !ok {
+		return
+	}
+	view, err := a.llm.UsagePayload(currentUser(c), usageID)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
+func (a *App) handleMyOverview(c *gin.Context) {
+	view, err := a.llm.PersonalOverview(currentUser(c), c.Query("window"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
+func (a *App) handleOrgOverview(c *gin.Context) {
+	orgID, ok := pathID(c, "orgId")
+	if !ok {
+		return
+	}
+	view, err := a.llm.OrgOverview(currentUser(c).ID, orgID, c.Query("window"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
+func (a *App) handleAdminOverview(c *gin.Context) {
+	view, err := a.llm.AdminOverview(currentUser(c), c.Query("window"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
