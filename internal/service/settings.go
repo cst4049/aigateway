@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	settingMaxOrgs         = "default_max_orgs"
-	settingTrialDailyLimit = "trial_daily_limit"
-	settingTrialRPM        = "trial_rpm"
+	settingMaxOrgs           = "default_max_orgs"
+	settingTrialDailyLimit   = "trial_daily_limit"
+	settingTrialRPM          = "trial_rpm"
+	settingTrialRequireLogin = "trial_require_login"
 	// settingStoreRequestPayloads controls whether LLM call bodies are stored
 	// in usage_payloads. It is deliberately off by default because prompts and
 	// completions may contain sensitive user content.
@@ -43,6 +44,7 @@ type SettingsView struct {
 	DefaultMaxOrgs       int64 `json:"default_max_orgs"`
 	TrialDailyLimit      int   `json:"trial_daily_limit"`
 	TrialRPM             int   `json:"trial_rpm"`
+	TrialRequireLogin    bool  `json:"trial_require_login"`
 	StoreRequestPayloads bool  `json:"store_request_payloads"`
 }
 
@@ -50,6 +52,7 @@ type SettingsInput struct {
 	DefaultMaxOrgs       int64
 	TrialDailyLimit      int
 	TrialRPM             int
+	TrialRequireLogin    bool
 	StoreRequestPayloads bool
 }
 
@@ -99,6 +102,7 @@ func NewSettingsService(db *gorm.DB, audit *AuditService, maxOrgs, trialDailyLim
 			DefaultMaxOrgs:       int64(maxOrgs),
 			TrialDailyLimit:      trialDailyLimit,
 			TrialRPM:             trialRPM,
+			TrialRequireLogin:    false,
 			StoreRequestPayloads: storeRequestPayloads,
 		},
 		branding: BrandingView{
@@ -167,6 +171,14 @@ func (s *SettingsService) apply(key, value string, roleMenuVersion int) {
 	case settingRoleMenus:
 		s.menus = loadRoleMenus(value, roleMenuVersion)
 		return
+	case settingTrialRequireLogin:
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			log.Printf("ignore invalid system setting %s=%q", key, value)
+			return
+		}
+		s.values.TrialRequireLogin = parsed
+		return
 	}
 	parsed, err := strconv.Atoi(value)
 	if err != nil {
@@ -207,6 +219,10 @@ func (s *SettingsService) TrialRPM() int {
 	return s.View().TrialRPM
 }
 
+func (s *SettingsService) TrialRequireLogin() bool {
+	return s.View().TrialRequireLogin
+}
+
 func (s *SettingsService) StoreRequestPayloads() bool {
 	return s.View().StoreRequestPayloads
 }
@@ -219,10 +235,11 @@ func (s *SettingsService) Branding() BrandingView {
 	return s.branding
 }
 
-// Update validates and persists the global settings. Only platform
-// administrators may change them.
+// Update validates and persists the operational settings shown under
+// operations settings. Platform administrators and operations administrators
+// both manage these values.
 func (s *SettingsService) Update(actor *model.User, input SettingsInput, meta RequestMeta) (*SettingsView, error) {
-	if actor == nil || !actor.IsAdmin() {
+	if actor == nil || !actor.IsStaff() {
 		return nil, ErrForbidden
 	}
 	if input.DefaultMaxOrgs < 1 || input.DefaultMaxOrgs > maxSettingsOrgs {
@@ -238,6 +255,7 @@ func (s *SettingsService) Update(actor *model.User, input SettingsInput, meta Re
 		{Key: settingMaxOrgs, Value: strconv.FormatInt(input.DefaultMaxOrgs, 10)},
 		{Key: settingTrialDailyLimit, Value: strconv.Itoa(input.TrialDailyLimit)},
 		{Key: settingTrialRPM, Value: strconv.Itoa(input.TrialRPM)},
+		{Key: settingTrialRequireLogin, Value: strconv.FormatBool(input.TrialRequireLogin)},
 		{Key: settingStoreRequestPayloads, Value: strconv.FormatBool(input.StoreRequestPayloads)},
 	}
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
@@ -255,6 +273,7 @@ func (s *SettingsService) Update(actor *model.User, input SettingsInput, meta Re
 		DefaultMaxOrgs:       input.DefaultMaxOrgs,
 		TrialDailyLimit:      input.TrialDailyLimit,
 		TrialRPM:             input.TrialRPM,
+		TrialRequireLogin:    input.TrialRequireLogin,
 		StoreRequestPayloads: input.StoreRequestPayloads,
 	}
 	view := s.values
@@ -263,6 +282,7 @@ func (s *SettingsService) Update(actor *model.User, input SettingsInput, meta Re
 		"default_max_orgs":       view.DefaultMaxOrgs,
 		"trial_daily_limit":      view.TrialDailyLimit,
 		"trial_rpm":              view.TrialRPM,
+		"trial_require_login":    view.TrialRequireLogin,
 		"store_request_payloads": view.StoreRequestPayloads,
 	}, meta)
 	return &view, nil

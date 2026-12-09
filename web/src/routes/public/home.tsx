@@ -21,6 +21,10 @@ export function ModelPlazaPage() {
     queryFn: () => api<CatalogRoute[]>('/public/routes'),
   })
   const [search, setSearch] = useState('')
+  // The public session reports whether the administrator requires an account
+  // for trial calls. Anonymous visitors see the sign-in wording instead of the
+  // anonymous-trial wording so the page never promises access it will refuse.
+  const signInRequired = Boolean(session.data?.trial_require_login) && !session.data?.authenticated
 
   const models = useMemo(() => {
     const term = search.trim().toLowerCase()
@@ -60,7 +64,9 @@ export function ModelPlazaPage() {
           </span>
           <h1 className="mt-4 text-3xl font-semibold leading-tight sm:text-4xl">{t('Find the right model for every task')}</h1>
           <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-300 sm:text-base">
-            {t('Browse every platform model without signing in. Try any model right here, free of charge, within the administrator’s trial rate limit.')}
+            {signInRequired
+              ? t('Browse every platform model. Sign in to try any model free of charge, within the administrator’s trial rate limit.')
+              : t('Browse every platform model without signing in. Try any model right here, free of charge, within the administrator’s trial rate limit.')}
           </p>
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <Button onClick={() => document.getElementById('model-catalog')?.scrollIntoView({ behavior: 'smooth' })}>
@@ -136,10 +142,10 @@ export function ModelPlazaPage() {
         ) : (
           <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {routeItems.map((route) => (
-              <RouteCard key={`route-${route.id}`} route={route} />
+              <RouteCard key={`route-${route.id}`} route={route} signInRequired={signInRequired} />
             ))}
             {models.map((model) => (
-              <ModelCard key={`model-${model.id}`} model={model} />
+              <ModelCard key={`model-${model.id}`} model={model} signInRequired={signInRequired} />
             ))}
           </div>
         )}
@@ -148,7 +154,7 @@ export function ModelPlazaPage() {
   )
 }
 
-function RouteCard(props: { route: CatalogRoute }) {
+function RouteCard(props: { route: CatalogRoute; signInRequired: boolean }) {
   const { t } = useTranslation()
   const { route } = props
   return (
@@ -194,10 +200,12 @@ function RouteCard(props: { route: CatalogRoute }) {
       </div>
 
       <div className="flex items-center justify-between gap-3 border-t px-5 py-3">
-        <span className="text-xs text-muted-foreground">{t('No sign-in required')}</span>
+        <span className="text-xs text-muted-foreground">
+          {props.signInRequired ? t('Sign in required') : t('No sign-in required')}
+        </span>
         <Button size="sm" asChild>
           <Link to="/routes/$routeId" params={{ routeId: String(route.id) }}>
-            {t('Try it')}
+            {props.signInRequired ? t('Sign in to try') : t('Try it')}
             <ArrowRight className="size-4" aria-hidden="true" />
           </Link>
         </Button>
@@ -206,7 +214,7 @@ function RouteCard(props: { route: CatalogRoute }) {
   )
 }
 
-function ModelCard(props: { model: CatalogModel }) {
+function ModelCard(props: { model: CatalogModel; signInRequired: boolean }) {
   const { t, i18n } = useTranslation()
   const { model } = props
   return (
@@ -266,10 +274,12 @@ function ModelCard(props: { model: CatalogModel }) {
       </div>
 
       <div className="flex items-center justify-between gap-3 border-t px-5 py-3">
-        <span className="text-xs text-muted-foreground">{t('No sign-in required')}</span>
+        <span className="text-xs text-muted-foreground">
+          {props.signInRequired ? t('Sign in required') : t('No sign-in required')}
+        </span>
         <Button size="sm" asChild>
           <Link to="/models/$modelId" params={{ modelId: String(model.id) }}>
-            {t('Try it')}
+            {props.signInRequired ? t('Sign in to try') : t('Try it')}
             <ArrowRight className="size-4" aria-hidden="true" />
           </Link>
         </Button>

@@ -1,11 +1,37 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
+import { Link } from '@tanstack/react-router'
 import { useMutation } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { ArrowUp, MessageSquare } from 'lucide-react'
+import { ArrowUp, LogIn, MessageSquare } from 'lucide-react'
 import { errorText } from '@/i18n'
 import type { ChatMessage, ChatReply } from '@/lib/types'
 import { Button, Card, CardHeader, Spinner, Textarea } from '@/components/ui'
+
+// TrialSignInRequired replaces the conversation when the administrator requires
+// an account for the free trial. The server enforces the same rule, so the
+// prompt is a convenience rather than the access control.
+export function TrialSignInRequired() {
+  const { t } = useTranslation()
+  return (
+    <Card className="flex min-h-[520px] items-center justify-center">
+      <div className="max-w-sm space-y-4 p-6 text-center">
+        <span className="mx-auto flex size-12 items-center justify-center rounded-2xl bg-accent text-accent-foreground">
+          <LogIn className="size-6" aria-hidden="true" />
+        </span>
+        <div className="space-y-1">
+          <p className="text-sm font-medium">{t('Sign in to use the free trial')}</p>
+          <p className="text-xs text-muted-foreground">
+            {t('The platform requires an account for trial calls. Sign in to continue; the trial is still free of charge.')}
+          </p>
+        </div>
+        <Button asChild>
+          <Link to="/login">{t('Sign in')}</Link>
+        </Button>
+      </div>
+    </Card>
+  )
+}
 
 // TrialChat is the online conversation shared by the public model trial, the
 // public smart route trial and the signed-in console trial. The caller supplies

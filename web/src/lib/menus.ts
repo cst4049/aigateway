@@ -81,6 +81,7 @@ const operationsMenuItems: MenuDefinition[] = [
   { key: MenuKeys.adminRecharges, label: 'Recharge management', to: '/admin/recharges' },
   { key: MenuKeys.adminAnnouncements, label: 'Announcement management', to: '/admin/announcements' },
   { key: MenuKeys.adminUsage, label: 'Call log', to: '/admin/usage' },
+  { key: MenuKeys.adminOpsSettings, label: 'Operations settings', to: '/admin/ops-settings' },
 ]
 
 const adminSystemMenuItems: MenuDefinition[] = [
@@ -93,7 +94,6 @@ const adminSystemMenuItems: MenuDefinition[] = [
 
 const opsSystemMenuItems: MenuDefinition[] = [
   { key: MenuKeys.adminBranding, label: 'Platform branding', to: '/admin/branding' },
-  { key: MenuKeys.adminOpsSettings, label: 'System settings', to: '/admin/ops-settings' },
   { key: MenuKeys.adminAudit, label: 'Operation log', to: '/admin/audit' },
   { key: MenuKeys.adminAnnouncementSettings, label: 'Announcement settings', to: '/admin/announcement-settings' },
   { key: MenuKeys.adminSystemAlerts, label: 'System alerts', to: '/admin/system-alerts' },
@@ -113,7 +113,7 @@ export const opsAdminMenuTree: AdminMenuEntry[] = [
   { type: 'group', label: 'Model management', items: modelMenuItems },
   { type: 'group', label: 'Operations management', items: operationsMenuItems },
   { type: 'link', key: MenuKeys.adminUsers, label: 'User management', to: '/admin/users' },
-  { type: 'group', label: 'Operations settings', items: opsSystemMenuItems },
+  { type: 'group', label: 'Platform settings', items: opsSystemMenuItems },
 ]
 
 export function flattenAdminMenus(entries: AdminMenuEntry[]): MenuDefinition[] {
@@ -157,7 +157,6 @@ export const adminMenuSections: MenuSection[] = [
     title: 'System settings',
     items: [
       ...adminSystemMenuItems,
-      { key: MenuKeys.adminOpsSettings, label: 'Operations settings', to: '/admin/ops-settings' },
       { key: MenuKeys.adminAnnouncementSettings, label: 'Announcement settings', to: '/admin/announcement-settings' },
     ],
   },

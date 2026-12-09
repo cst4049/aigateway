@@ -3,15 +3,16 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, Boxes, Sparkles } from 'lucide-react'
 import { api } from '@/lib/api'
-import { queryKeys } from '@/lib/queries'
+import { queryKeys, usePublicSession } from '@/lib/queries'
 import { billingModeLabel, formatCompactNumber, formatPrice, modelTypeLabel } from '@/lib/format'
 import type { CatalogModel, ChatReply } from '@/lib/types'
 import { Badge, Button, Card, CardBody, EmptyState, Spinner } from '@/components/ui'
 import { ModelHealthPanel } from '@/components/model-health'
-import { TrialChat } from '@/components/trial-chat'
+import { TrialChat, TrialSignInRequired } from '@/components/trial-chat'
 
 export function ModelTrialPage(props: { modelId: number }) {
   const { t } = useTranslation()
+  const session = usePublicSession()
   const model = useQuery({
     queryKey: queryKeys.catalogModel(props.modelId),
     queryFn: () => api<CatalogModel>(`/public/models/${props.modelId}`),
@@ -44,11 +45,15 @@ export function ModelTrialPage(props: { modelId: number }) {
       <div className="mt-4 grid gap-6 lg:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
         <ModelSummary model={model.data} />
 
-        <TrialChat
-          description={t('Chat with {{name}}. No streaming, up to 2048 output tokens.', { name: model.data.display_name })}
-          actions={<Badge tone="success">{t('Free trial')}</Badge>}
-          send={(messages) => api<ChatReply>('/public/trial/chat', { method: 'POST', body: { model_id: model.data.id, messages } })}
-        />
+        {session.data?.trial_require_login && !session.data.authenticated ? (
+          <TrialSignInRequired />
+        ) : (
+          <TrialChat
+            description={t('Chat with {{name}}. No streaming, up to 2048 output tokens.', { name: model.data.display_name })}
+            actions={<Badge tone="success">{t('Free trial')}</Badge>}
+            send={(messages) => api<ChatReply>('/public/trial/chat', { method: 'POST', body: { model_id: model.data.id, messages } })}
+          />
+        )}
       </div>
 
       <div className="mt-6">

@@ -141,9 +141,6 @@ func (s *LLMService) createToken(actor *model.User, scope string, owner int64, i
 	if err != nil {
 		return nil, err
 	}
-	if input.Trial && scope != model.ResourceScopePlatform {
-		return nil, NewFieldError(400, "invalid_trial_token", "Only platform tokens can be the trial token", map[string]string{"trial": "Only platform tokens can be designated"})
-	}
 	if input.Free && scope != model.ResourceScopePlatform {
 		return nil, NewFieldError(400, "invalid_free_token", "Only platform tokens can be marked free", map[string]string{"free": "Free tokens are configured by the platform administrator"})
 	}
@@ -182,7 +179,6 @@ func (s *LLMService) createToken(actor *model.User, scope string, owner int64, i
 		RPM:             input.RPM,
 		DailyLimit:      input.DailyLimit,
 		Free:            input.Free,
-		Trial:           input.Trial,
 		AllowedModels:   encodeAllowedModels(input.AllowedModels),
 		RoutingStrategy: input.RoutingStrategy,
 		Status:          model.TokenStatusActive,
@@ -191,22 +187,12 @@ func (s *LLMService) createToken(actor *model.User, scope string, owner int64, i
 		expires := time.Now().Add(time.Duration(input.ExpiresDays) * 24 * time.Hour)
 		token.ExpiresAt = &expires
 	}
-	err = s.db.Transaction(func(tx *gorm.DB) error {
-		if input.Trial {
-			if err := tx.Model(&model.APIToken{}).
-				Where("scope = ? AND trial = ?", model.ResourceScopePlatform, true).
-				Update("trial", false).Error; err != nil {
-				return err
-			}
-		}
-		return tx.Create(&token).Error
-	})
-	if err != nil {
+	if err := s.db.Create(&token).Error; err != nil {
 		return nil, err
 	}
 	s.audit.Record(actor, s.orgPtr(scope, owner), "token.create", "token", itoa(token.ID), map[string]any{
 		"name": token.Name, "rpm": token.RPM, "daily_limit": token.DailyLimit,
-		"free": token.Free, "trial": token.Trial, "billing_user_id": token.BillingUserID,
+		"free": token.Free, "billing_user_id": token.BillingUserID,
 		"unit_id": token.UnitID, "routing_strategy": token.RoutingStrategy,
 	}, meta)
 	return &TokenCreatedView{Token: s.tokenView(&token), Key: raw}, nil
@@ -233,9 +219,6 @@ func (s *LLMService) updateToken(actor *model.User, scope string, owner, tokenID
 	if err != nil {
 		return nil, err
 	}
-	if input.Trial && scope != model.ResourceScopePlatform {
-		return nil, NewFieldError(400, "invalid_trial_token", "Only platform tokens can be the trial token", map[string]string{"trial": "Only platform tokens can be designated"})
-	}
 	if input.Free && scope != model.ResourceScopePlatform {
 		return nil, NewFieldError(400, "invalid_free_token", "Only platform tokens can be marked free", map[string]string{"free": "Free tokens are configured by the platform administrator"})
 	}
@@ -250,25 +233,15 @@ func (s *LLMService) updateToken(actor *model.User, scope string, owner, tokenID
 	if err != nil {
 		return nil, err
 	}
-	err = s.db.Transaction(func(tx *gorm.DB) error {
-		if input.Trial {
-			if err := tx.Model(&model.APIToken{}).
-				Where("scope = ? AND trial = ? AND id <> ?", model.ResourceScopePlatform, true, token.ID).
-				Update("trial", false).Error; err != nil {
-				return err
-			}
-		}
-		return tx.Model(&token).Updates(map[string]any{
-			"name":             input.Name,
-			"rpm":              input.RPM,
-			"daily_limit":      input.DailyLimit,
-			"free":             input.Free,
-			"trial":            input.Trial,
-			"billing_user_id":  billingUserID,
-			"allowed_models":   encodeAllowedModels(input.AllowedModels),
-			"routing_strategy": input.RoutingStrategy,
-		}).Error
-	})
+	err = s.db.Model(&token).Updates(map[string]any{
+		"name":             input.Name,
+		"rpm":              input.RPM,
+		"daily_limit":      input.DailyLimit,
+		"free":             input.Free,
+		"billing_user_id":  billingUserID,
+		"allowed_models":   encodeAllowedModels(input.AllowedModels),
+		"routing_strategy": input.RoutingStrategy,
+	}).Error
 	if err != nil {
 		return nil, err
 	}
@@ -276,13 +249,12 @@ func (s *LLMService) updateToken(actor *model.User, scope string, owner, tokenID
 	token.RPM = input.RPM
 	token.DailyLimit = input.DailyLimit
 	token.Free = input.Free
-	token.Trial = input.Trial
 	token.BillingUserID = billingUserID
 	token.AllowedModels = encodeAllowedModels(input.AllowedModels)
 	token.RoutingStrategy = input.RoutingStrategy
 	s.audit.Record(actor, s.orgPtr(scope, owner), "token.update", "token", itoa(token.ID), map[string]any{
 		"name": token.Name, "rpm": token.RPM, "daily_limit": token.DailyLimit,
-		"trial": token.Trial, "billing_user_id": token.BillingUserID,
+		"billing_user_id":  token.BillingUserID,
 		"routing_strategy": token.RoutingStrategy,
 	}, meta)
 	view := s.tokenView(&token)
@@ -445,11 +417,6 @@ func normalizeTokenInput(input TokenInput) (TokenInput, error) {
 		allowed = append(allowed, name)
 	}
 	input.AllowedModels = allowed
-	if input.Trial {
-		// The trial token only provides rate and quota policy for the trial
-		// page; every model the visitor can see remains callable.
-		input.AllowedModels = nil
-	}
 	return input, nil
 }
 
@@ -474,7 +441,6 @@ func tokenView(token *model.APIToken) TokenView {
 		RPM:             token.RPM,
 		DailyLimit:      token.DailyLimit,
 		Free:            token.Free,
-		Trial:           token.Trial,
 		AllowedModels:   decodeAllowedModels(token.AllowedModels),
 		RoutingStrategy: strategy,
 		Status:          token.Status,
@@ -531,6 +497,12 @@ func (s *LLMService) ResolveToken(raw string) (*model.APIToken, error) {
 	if token.Status != model.TokenStatusActive {
 		return nil, ErrInvalidToken
 	}
+	if token.Trial {
+		// Legacy trial keys were retired when trial limits moved to the
+		// operations settings. Rejecting them keeps a previously issued key
+		// from bypassing the trial's sign-in and quota rules.
+		return nil, ErrInvalidToken
+	}
 	if token.ExpiresAt != nil && token.ExpiresAt.Before(time.Now()) {
 		return nil, ErrInvalidToken
 	}
@@ -583,99 +555,6 @@ func (s *LLMService) ResolveUserToken(userID, tokenID int64) (*model.APIToken, e
 	}
 	if token.ExpiresAt != nil && token.ExpiresAt.Before(time.Now()) {
 		return nil, ErrInvalidToken
-	}
-	return &token, nil
-}
-
-// TrialTokenView returns the active trial token metadata without its secret.
-// It returns nil when no trial token is designated.
-func (s *LLMService) TrialTokenView() (*TokenView, error) {
-	token, err := s.OptionalTrialToken()
-	if err != nil {
-		return nil, err
-	}
-	if token == nil {
-		return nil, nil
-	}
-	view := s.tokenView(token)
-	return &view, nil
-}
-
-// GenerateTrialToken replaces the platform trial key with a fresh one. The raw
-// key is returned exactly once; earlier trial keys are revoked so a leaked key
-// stops working immediately.
-func (s *LLMService) GenerateTrialToken(actor *model.User, rpm, dailyLimit int, meta RequestMeta) (*TokenCreatedView, error) {
-	if actor == nil || !actor.IsStaff() {
-		return nil, ErrForbidden
-	}
-	input, err := normalizeTokenInput(TokenInput{
-		Name:       "Trial key",
-		RPM:        rpm,
-		DailyLimit: dailyLimit,
-		Free:       true,
-		Trial:      true,
-	})
-	if err != nil {
-		return nil, err
-	}
-	raw := tokenKeyPrefix + mustRandomToken(tokenKeyBytes)
-	token := model.APIToken{
-		Scope:           model.ResourceScopePlatform,
-		UserID:          actor.ID,
-		Name:            input.Name,
-		KeyHash:         security.SHA256Hex(raw),
-		KeyPrefix:       raw[:tokenDisplayKeyPrefix],
-		RPM:             input.RPM,
-		DailyLimit:      input.DailyLimit,
-		Free:            true,
-		Trial:           true,
-		RoutingStrategy: input.RoutingStrategy,
-		Status:          model.TokenStatusActive,
-	}
-	err = s.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.APIToken{}).
-			Where("scope = ? AND trial = ? AND status = ?", model.ResourceScopePlatform, true, model.TokenStatusActive).
-			Updates(map[string]any{"status": model.TokenStatusRevoked, "trial": false}).Error; err != nil {
-			return err
-		}
-		return tx.Create(&token).Error
-	})
-	if err != nil {
-		return nil, err
-	}
-	s.audit.Record(actor, nil, "token.create", "token", itoa(token.ID), map[string]any{
-		"name": token.Name, "rpm": token.RPM, "daily_limit": token.DailyLimit, "trial": true,
-	}, meta)
-	return &TokenCreatedView{Token: tokenView(&token), Key: raw}, nil
-}
-
-// TrialToken returns the active platform token that governs free trial calls.
-func (s *LLMService) TrialToken() (*model.APIToken, error) {
-	token, err := s.OptionalTrialToken()
-	if err != nil {
-		return nil, err
-	}
-	if token == nil {
-		return nil, ErrTrialUnavailable
-	}
-	return token, nil
-}
-
-// OptionalTrialToken returns the designated trial token, or nil when the
-// administrator has not configured one. The public trial then falls back to
-// the built-in rate limits while still using administrator channels.
-func (s *LLMService) OptionalTrialToken() (*model.APIToken, error) {
-	var token model.APIToken
-	err := s.db.Where("scope = ? AND trial = ? AND status = ?", model.TokenScopePlatform, true, model.TokenStatusActive).
-		Order("id DESC").First(&token).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	if token.ExpiresAt != nil && token.ExpiresAt.Before(time.Now()) {
-		return nil, ErrTrialUnavailable
 	}
 	return &token, nil
 }

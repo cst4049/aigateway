@@ -16,14 +16,14 @@ import (
 )
 
 var (
-	ErrInvalidToken      = NewError(401, "invalid_token", "The API token is invalid or has been revoked")
-	ErrTokenQuota        = NewError(429, "token_quota_exceeded", "This token has reached its daily request limit")
-	ErrTrialUnavailable  = NewError(503, "trial_unavailable", "Free trial is not available right now")
-	ErrTrialQuota        = NewError(429, "trial_quota_exceeded", "Today's free trial quota has been reached. Try again tomorrow.")
-	ErrUpstream          = NewError(502, "upstream_error", "The model provider did not return a usable response")
-	ErrChannelCredential = NewError(502, "channel_credential_invalid", "The model provider credentials are unavailable. Contact the platform administrator.")
-	ErrModelUnavailable  = NewError(404, "model_not_found", "This model is not available")
-	ErrInsufficientQuota = NewError(402, "insufficient_quota", "The account does not have enough balance for this request")
+	ErrInvalidToken       = NewError(401, "invalid_token", "The API token is invalid or has been revoked")
+	ErrTokenQuota         = NewError(429, "token_quota_exceeded", "This token has reached its daily request limit")
+	ErrTrialQuota         = NewError(429, "trial_quota_exceeded", "Today's free trial quota has been reached. Try again tomorrow.")
+	ErrTrialLoginRequired = NewError(401, "trial_login_required", "Sign in to use the free trial")
+	ErrUpstream           = NewError(502, "upstream_error", "The model provider did not return a usable response")
+	ErrChannelCredential  = NewError(502, "channel_credential_invalid", "The model provider credentials are unavailable. Contact the platform administrator.")
+	ErrModelUnavailable   = NewError(404, "model_not_found", "This model is not available")
+	ErrInsufficientQuota  = NewError(402, "insufficient_quota", "The account does not have enough balance for this request")
 	// ErrInsufficientOrgQuota reports that an allowance cannot be assigned
 	// because the organization wallet cannot cover the total member
 	// allowances.
@@ -192,7 +192,6 @@ type TokenView struct {
 	RPM             int        `json:"rpm"`
 	DailyLimit      int        `json:"daily_limit"`
 	Free            bool       `json:"free"`
-	Trial           bool       `json:"trial"`
 	AllowedModels   []string   `json:"allowed_models"`
 	RoutingStrategy string     `json:"routing_strategy"`
 	Status          string     `json:"status"`
@@ -266,7 +265,6 @@ type TokenInput struct {
 	RPM             int
 	DailyLimit      int
 	Free            bool
-	Trial           bool
 	AllowedModels   []string
 	RoutingStrategy string
 	ExpiresDays     int

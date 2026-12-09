@@ -78,13 +78,3 @@ export function AdminAnnouncementSettingsPage() {
     />
   )
 }
-
-export function AdminOpsSettingsPage() {
-  return (
-    <AdminPlaceholderPage
-      title="System settings"
-      description="Operations-level defaults for organizations, recharge and announcements."
-      planned={['Operations defaults', 'Recharge and quota rules', 'Announcement delivery defaults']}
-    />
-  )
-}

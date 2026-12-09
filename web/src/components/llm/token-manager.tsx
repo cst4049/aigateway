@@ -18,7 +18,6 @@ const tokenSchema = z.object({
   rpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-6000 requests per minute').max(6000, 'Use 0-6000 requests per minute'),
   daily_limit: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000 requests per day').max(1000000, 'Use 0-1000000 requests per day'),
   free: z.boolean(),
-  trial: z.boolean(),
   expires_days: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-365 days').max(365, 'Use 0-365 days'),
   allowed_models: z.array(z.string()),
   routing_strategy: z.enum(['priority', 'price', 'latency', 'stability', 'throughput', 'auto', 'round_robin']),
@@ -52,7 +51,6 @@ const emptyToken: TokenValues = {
   rpm: 0,
   daily_limit: 0,
   free: false,
-  trial: false,
   expires_days: 0,
   allowed_models: [],
   routing_strategy: 'auto',
@@ -101,7 +99,6 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
         rpm: values.rpm,
         daily_limit: values.daily_limit,
         free: values.free,
-        trial: props.platform ? values.trial : false,
         allowed_models: values.allowed_models,
         routing_strategy: values.routing_strategy,
         expires_days: values.expires_days,
@@ -172,7 +169,6 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
       rpm: token.rpm,
       daily_limit: token.daily_limit,
       free: token.free,
-      trial: token.trial,
       expires_days: 0,
       allowed_models: token.allowed_models,
       routing_strategy: token.routing_strategy,
@@ -191,7 +187,6 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
 
   const submit = form.handleSubmit((values) => save.mutate(values))
   const allowed = form.watch('allowed_models')
-  const trialToken = form.watch('trial')
   const options = [
     ...(catalog.data ?? [])
       .filter((option) => {
@@ -214,7 +209,7 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
       <PageHeader
         title={t('API tokens')}
         description={props.platform
-          ? t('Create sk- tokens for the platform. Mark one token as the trial token to set the limits used by the model trial page.')
+          ? t('Create sk- tokens for the platform. Call /v1/chat/completions with a Bearer token; limits are enforced per token.')
           : props.personal
             ? t('Create personal sk- tokens. Requests to your own models are free; platform models are charged to your wallet.')
             : t('Create sk- tokens for this organization. Call /v1/chat/completions with a Bearer token; limits are enforced per token.')}
@@ -257,7 +252,6 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
                       <p className="font-medium">{token.name}</p>
                       <p className="font-mono text-xs text-muted-foreground">{token.key_prefix}…</p>
                       <span className="mt-1 flex flex-wrap gap-1">
-                        {token.trial ? <Badge tone="accent">{t('Trial token')}</Badge> : null}
                         {token.free ? <Badge tone="success">{t('Free')}</Badge> : null}
                       </span>
                       {props.orgId ? (
@@ -366,53 +360,36 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
               ))}
             </Select>
           </Field>
-          {props.platform ? (
-            <div className="rounded-xl border p-4">
-              <label className="flex items-center gap-2 text-sm font-medium">
-                <input type="checkbox" className="size-4 rounded border" {...form.register('trial')} />
-                {t('Use as trial token')}
-              </label>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {t('The model trial page uses this token’s rate limit, daily limit and free setting. Only one token can be the trial token; selecting a new one replaces the previous choice. Trial calls can use every model visible to the visitor.')}
-              </p>
-            </div>
-          ) : null}
-          {trialToken ? (
-            <p className="rounded-xl border border-dashed p-4 text-xs text-muted-foreground">
-              {t('Allowed model selection does not apply to the trial token.')}
-            </p>
-          ) : (
-            <div>
-              <p className="mb-1.5 text-sm font-medium">{t('Allowed models')}</p>
-              <p className="mb-2 text-xs text-muted-foreground">{t('Leave all unselected to allow every model available to this token.')}</p>
-              {catalog.isPending || catalogRoutes.isPending ? (
-                <div className="flex justify-center py-4"><Spinner /></div>
-              ) : options.length === 0 ? (
-                <p className="text-xs text-muted-foreground">{t('No models available yet')}</p>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  {options.map((option) => {
-                    const selected = allowed.includes(option.name)
-                    return (
-                      <button
-                        key={option.key}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() => toggleAllowedModel(option.name)}
-                        className={cn(
-                          'rounded-full border px-3 py-1 text-xs transition-colors',
-                          selected ? 'border-primary bg-accent font-medium text-accent-foreground' : 'text-muted-foreground hover:bg-muted',
-                        )}
-                      >
-                        {option.display_name}
-                        {option.route ? <span className="ml-1 opacity-60">· {t('Smart route')}</span> : null}
-                      </button>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-          )}
+          <div>
+            <p className="mb-1.5 text-sm font-medium">{t('Allowed models')}</p>
+            <p className="mb-2 text-xs text-muted-foreground">{t('Leave all unselected to allow every model available to this token.')}</p>
+            {catalog.isPending || catalogRoutes.isPending ? (
+              <div className="flex justify-center py-4"><Spinner /></div>
+            ) : options.length === 0 ? (
+              <p className="text-xs text-muted-foreground">{t('No models available yet')}</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {options.map((option) => {
+                  const selected = allowed.includes(option.name)
+                  return (
+                    <button
+                      key={option.key}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => toggleAllowedModel(option.name)}
+                      className={cn(
+                        'rounded-full border px-3 py-1 text-xs transition-colors',
+                        selected ? 'border-primary bg-accent font-medium text-accent-foreground' : 'text-muted-foreground hover:bg-muted',
+                      )}
+                    >
+                      {option.display_name}
+                      {option.route ? <span className="ml-1 opacity-60">· {t('Smart route')}</span> : null}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>
         </form>
       </Modal>
 

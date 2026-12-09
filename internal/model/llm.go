@@ -120,8 +120,9 @@ type Channel struct {
 	// Model.OutputPrice.
 	PurchaseDiscount float64 `json:"purchase_discount" gorm:"not null;default:1"`
 	SaleMultiplier   float64 `json:"sale_multiplier" gorm:"not null;default:1"`
-	// TrialEnabled and TrialRPM are retained only so existing databases keep
-	// their columns; trial limits now come from the platform trial token.
+	// TrialEnabled and TrialRPM are legacy columns scheduled for removal.
+	// Application code must never read or write them; they stay here only until
+	// the database migration drops the NOT NULL columns.
 	TrialEnabled bool      `json:"-" gorm:"not null"`
 	TrialRPM     int       `json:"-" gorm:"not null"`
 	CreatedBy    int64     `json:"created_by" gorm:"not null"`
@@ -166,10 +167,13 @@ type Model struct {
 	Currency      string  `json:"currency" gorm:"size:8;not null"`
 	ContextLength int     `json:"context_length" gorm:"not null;default:0"`
 	MaxOutput     int     `json:"max_output" gorm:"not null;default:0"`
-	// Visibility and TrialEnabled are retained only so existing databases keep
-	// their columns. Catalog access is now decided by scope alone.
-	Visibility   string    `json:"-" gorm:"size:16;not null"`
-	Status       string    `json:"status" gorm:"size:16;not null"`
+	// Visibility is retained only so existing databases keep the column.
+	// Catalog access is now decided by scope alone.
+	Visibility string `json:"-" gorm:"size:16;not null"`
+	Status     string `json:"status" gorm:"size:16;not null"`
+	// TrialEnabled is a legacy column scheduled for removal. Application code
+	// must never read or write it; it stays here only until the database
+	// migration drops the NOT NULL column.
 	TrialEnabled bool      `json:"-" gorm:"not null"`
 	CreatedBy    int64     `json:"created_by" gorm:"not null"`
 	CreatedAt    time.Time `json:"created_at"`
@@ -257,9 +261,9 @@ type APIToken struct {
 	// BillingUserID selects the organization member whose quota pays for
 	// calls made with an organization token. Zero falls back to the creator.
 	BillingUserID int64 `json:"billing_user_id" gorm:"not null;default:0"`
-	// Trial marks the platform token whose limits govern the public trial page.
-	// At most one platform token is designated at a time.
-	Trial         bool   `json:"trial" gorm:"not null;default:false"`
+	// Trial is retained only so existing databases keep their column. Trial
+	// limits now come from the operations settings, so no token carries it.
+	Trial         bool   `json:"-" gorm:"not null;default:false"`
 	AllowedModels string `json:"allowed_models" gorm:"size:2000"`
 	// RoutingStrategy picks the channel when several serve the model. Price
 	// compares channel purchase prices, latency favors the fastest recent

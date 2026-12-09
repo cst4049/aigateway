@@ -558,34 +558,19 @@ func TestLLMPlatformChannelsAndTokens(t *testing.T) {
 	require.Zero(t, deletedCount)
 
 	platformToken, err := e.llm.CreateToken(e.platformAdmin, 0, service.TokenInput{
-		Name: "Platform trial", RPM: 2, DailyLimit: 3, Free: true, Trial: true,
+		Name: "Platform free", RPM: 2, DailyLimit: 3, Free: true,
 	}, testMeta)
 	require.NoError(t, err)
 	require.True(t, platformToken.Token.Free)
-	require.True(t, platformToken.Token.Trial)
 
-	trialToken, err := e.llm.TrialToken()
-	require.NoError(t, err)
-	require.Equal(t, platformToken.Token.ID, trialToken.ID)
+	// Legacy trial keys are inert: trial access now comes from the public
+	// trial page, which enforces the sign-in rule from the operations settings.
+	require.NoError(t, e.db.Model(&model.APIToken{}).Where("id = ?", platformToken.Token.ID).Update("trial", true).Error)
+	_, err = e.llm.ResolveToken(platformToken.Key)
+	requireCode(t, err, "invalid_token")
 
-	_, err = e.llm.CreateToken(owner, orgA.ID, service.TokenInput{Name: "Org trial", Trial: true}, testMeta)
-	requireCode(t, err, "invalid_trial_token")
-
-	secondTrial, err := e.llm.CreateToken(e.platformAdmin, 0, service.TokenInput{Name: "Second trial", Trial: true, RPM: 10}, testMeta)
-	require.NoError(t, err)
-	trialToken, err = e.llm.TrialToken()
-	require.NoError(t, err)
-	require.Equal(t, secondTrial.Token.ID, trialToken.ID, "designating a new trial token replaces the previous one")
-	formerTrial, err := e.llm.ResolveToken(platformToken.Key)
-	require.NoError(t, err)
-	require.False(t, formerTrial.Trial)
-
-	require.NoError(t, e.llm.DeleteToken(e.platformAdmin, 0, secondTrial.Token.ID, testMeta))
-	optionalTrial, err := e.llm.OptionalTrialToken()
-	require.NoError(t, err)
-	require.Nil(t, optionalTrial, "no designated token means the public trial uses built-in limits")
-	_, err = e.llm.TrialToken()
-	requireCode(t, err, "trial_unavailable")
+	_, err = e.llm.CreateToken(owner, orgA.ID, service.TokenInput{Name: "Org free", Free: true}, testMeta)
+	requireCode(t, err, "invalid_free_token")
 
 	result, err := e.llm.Chat(context.Background(), channel, item, []service.ChatMessage{{Role: "user", Content: "ping"}}, 64)
 	require.NoError(t, err)
@@ -2835,24 +2820,23 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	}, testMeta)
 	requireCode(t, err, "invalid_max_orgs")
 
-	// Trial key rotation revokes the old key and applies the current limits.
-	first, err := e.llm.GenerateTrialToken(e.platformAdmin, e.settings.TrialRPM(), e.settings.TrialDailyLimit(), testMeta)
+	// Operations administrators share the operations settings page.
+	operator := e.register(t, "statsoperator")
+	require.NoError(t, e.admin.SetUserRole(e.platformAdmin, operator.ID, model.RoleOpsAdmin, testMeta))
+	require.False(t, e.settings.TrialRequireLogin(), "anonymous trial is allowed by default")
+	staffView, err := e.settings.Update(e.platformAdmin, service.SettingsInput{
+		DefaultMaxOrgs: 5, TrialDailyLimit: 50, TrialRPM: 60, TrialRequireLogin: true,
+	}, testMeta)
 	require.NoError(t, err)
-	require.True(t, first.Token.Trial)
-	require.True(t, first.Token.Free)
-	require.Equal(t, 60, first.Token.RPM)
-	require.Equal(t, 50, first.Token.DailyLimit)
-	require.NotEmpty(t, first.Key)
-	second, err := e.llm.GenerateTrialToken(e.platformAdmin, e.settings.TrialRPM(), e.settings.TrialDailyLimit(), testMeta)
+	require.True(t, staffView.TrialRequireLogin)
+	require.True(t, e.settings.TrialRequireLogin())
+	opsView, err := e.settings.Update(operator, service.SettingsInput{
+		DefaultMaxOrgs: 5, TrialDailyLimit: 40, TrialRPM: 30, TrialRequireLogin: false,
+	}, testMeta)
 	require.NoError(t, err)
-	require.NotEqual(t, first.Token.ID, second.Token.ID)
-	var oldToken model.APIToken
-	require.NoError(t, e.db.First(&oldToken, first.Token.ID).Error)
-	require.Equal(t, model.TokenStatusRevoked, oldToken.Status)
-	trialView, err := e.llm.TrialTokenView()
-	require.NoError(t, err)
-	require.NotNil(t, trialView)
-	require.Equal(t, second.Token.ID, trialView.ID)
+	require.False(t, opsView.TrialRequireLogin)
+	require.Equal(t, 40, e.settings.TrialDailyLimit())
+	require.False(t, e.settings.TrialRequireLogin())
 
 	_, err = e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
 		Name: "stats-channel", Provider: "openai", BaseURL: "https://upstream.example/v1",

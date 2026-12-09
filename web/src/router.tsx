@@ -42,13 +42,13 @@ import { AdminRoutesPage } from '@/routes/admin/routes'
 import { AdminBrandingPage } from '@/routes/admin/branding'
 import { AdminPermissionsPage } from '@/routes/admin/permissions'
 import { AdminSettingsPage } from '@/routes/admin/settings'
+import { AdminOpsSettingsPage } from '@/routes/admin/ops-settings'
 import { AdminTokensPage } from '@/routes/admin/tokens'
 import { AdminUsagePage } from '@/routes/admin/usage'
 import {
   AdminAnnouncementSettingsPage,
   AdminModelComparisonPage,
   AdminMonitorPage,
-  AdminOpsSettingsPage,
   AdminSystemAlertsPage,
 } from '@/routes/admin/placeholder'
 

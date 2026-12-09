@@ -22,8 +22,9 @@ import (
 
 func (a *App) handlePublicSession(c *gin.Context) {
 	user := currentUser(c)
+	trialRequireLogin := a.settings.TrialRequireLogin()
 	if user == nil {
-		respond(c, http.StatusOK, gin.H{"authenticated": false, "memberships": []any{}})
+		respond(c, http.StatusOK, gin.H{"authenticated": false, "memberships": []any{}, "trial_require_login": trialRequireLogin})
 		return
 	}
 	memberships, err := a.auth.Memberships(user.ID)
@@ -32,10 +33,11 @@ func (a *App) handlePublicSession(c *gin.Context) {
 		return
 	}
 	respond(c, http.StatusOK, gin.H{
-		"authenticated": true,
-		"user":          toUserView(user),
-		"memberships":   memberships,
-		"csrf_token":    security.DeriveCSRF(a.cfg.CSRFSecret, sessionToken(c)),
+		"authenticated":       true,
+		"user":                toUserView(user),
+		"memberships":         memberships,
+		"csrf_token":          security.DeriveCSRF(a.cfg.CSRFSecret, sessionToken(c)),
+		"trial_require_login": trialRequireLogin,
 	})
 }
 
@@ -89,6 +91,10 @@ func (a *App) handleTrialChat(c *gin.Context) {
 		return
 	}
 	user := currentUser(c)
+	if user == nil && a.settings.TrialRequireLogin() {
+		fail(c, service.ErrTrialLoginRequired)
+		return
+	}
 	var items []model.Model
 	var item *model.Model
 	var channel *model.Channel
@@ -109,50 +115,35 @@ func (a *App) handleTrialChat(c *gin.Context) {
 		channel = resolvedChannel
 		items = []model.Model{*resolvedItem}
 	}
-	token, err := a.llm.OptionalTrialToken()
-	if err != nil {
-		fail(c, err)
-		return
-	}
+	// Trial limits come from the operations settings; no trial key is needed.
+	// Signed-in visitors are limited per account, guests per client address.
 	if user != nil {
 		if !a.requireCSRF(c) {
 			return
 		}
-		if !a.limiter.Allow("chat:user:"+strconv.FormatInt(user.ID, 10), a.cfg.ChatRPM, time.Minute) {
+		key := strconv.FormatInt(user.ID, 10)
+		if !a.limiter.Allow("trial:rpm:user:"+key, a.settings.TrialRPM(), time.Minute) {
 			fail(c, service.ErrRateLimited)
+			return
+		}
+		if !a.limiter.Allow("trial:day:user:"+key, a.settings.TrialDailyLimit(), 24*time.Hour) {
+			fail(c, service.ErrTrialQuota)
 			return
 		}
 	} else {
-		if !a.limiter.Allow("trial:day:"+c.ClientIP(), a.settings.TrialDailyLimit(), 24*time.Hour) {
+		clientIP := c.ClientIP()
+		if !a.limiter.Allow("trial:rpm:"+clientIP, a.settings.TrialRPM(), time.Minute) {
 			fail(c, service.ErrRateLimited)
 			return
 		}
-	}
-	if token != nil {
-		if !a.limiter.Allow("trial:token:"+strconv.FormatInt(token.ID, 10), token.RPM, time.Minute) {
-			fail(c, service.ErrRateLimited)
+		if !a.limiter.Allow("trial:day:"+clientIP, a.settings.TrialDailyLimit(), 24*time.Hour) {
+			fail(c, service.ErrTrialQuota)
 			return
 		}
-		if err := a.llm.ConsumeToken(token.ID); err != nil {
-			if err == service.ErrTokenQuota {
-				err = service.ErrTrialQuota
-			}
-			fail(c, err)
-			return
-		}
-	} else if user != nil {
-		if !a.limiter.Allow("trial:day:user:"+strconv.FormatInt(user.ID, 10), a.settings.TrialDailyLimit(), 24*time.Hour) {
-			fail(c, service.ErrRateLimited)
-			return
-		}
-	} else if !a.limiter.Allow("trial:rpm:"+c.ClientIP(), a.settings.TrialRPM(), time.Minute) {
-		fail(c, service.ErrRateLimited)
-		return
 	}
 	var result *service.ChatResult
+	var err error
 	if req.RouteID > 0 {
-		// The trial token authorizes the call but does not narrow a route to
-		// models it may have been granted for gateway traffic.
 		result, _, _, _, err = a.llm.ChatCandidates(c.Request.Context(), nil, items, req.Messages, req.MaxTokens)
 	} else {
 		result, err = a.llm.Chat(c.Request.Context(), channel, item, req.Messages, req.MaxTokens)
@@ -941,7 +932,6 @@ type tokenRequest struct {
 	RPM             int      `json:"rpm"`
 	DailyLimit      int      `json:"daily_limit"`
 	Free            bool     `json:"free"`
-	Trial           bool     `json:"trial"`
 	AllowedModels   []string `json:"allowed_models"`
 	RoutingStrategy string   `json:"routing_strategy"`
 	ExpiresDays     int      `json:"expires_days"`
@@ -956,7 +946,6 @@ func (req tokenRequest) input() service.TokenInput {
 		RPM:             req.RPM,
 		DailyLimit:      req.DailyLimit,
 		Free:            req.Free,
-		Trial:           req.Trial,
 		AllowedModels:   req.AllowedModels,
 		RoutingStrategy: req.RoutingStrategy,
 		ExpiresDays:     req.ExpiresDays,

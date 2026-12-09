@@ -333,7 +333,6 @@ export interface APIToken {
   rpm: number
   daily_limit: number
   free: boolean
-  trial: boolean
   allowed_models: string[]
   routing_strategy: 'priority' | 'price' | 'latency' | 'stability' | 'throughput' | 'auto' | 'round_robin'
   status: 'active' | 'disabled' | 'revoked'
@@ -353,6 +352,7 @@ export interface PublicSession {
   user?: User
   memberships: Membership[]
   csrf_token?: string
+  trial_require_login?: boolean
 }
 
 export interface ChatMessage {
@@ -562,8 +562,8 @@ export interface Settings {
   default_max_orgs: number
   trial_daily_limit: number
   trial_rpm: number
+  trial_require_login: boolean
   store_request_payloads: boolean
-  trial_token?: APIToken
 }
 
 export interface Branding {

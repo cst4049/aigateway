@@ -87,7 +87,7 @@ const groupIcons: Record<string, ReactNode> = {
   'Model management': <Boxes className="size-4" />,
   'Operations management': <ClipboardList className="size-4" />,
   'System settings': <Settings2 className="size-4" />,
-  'Operations settings': <Settings2 className="size-4" />,
+  'Platform settings': <Settings2 className="size-4" />,
 }
 
 const personalNav: NavSection[] = [
