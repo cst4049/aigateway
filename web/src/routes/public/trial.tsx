@@ -29,7 +29,7 @@ export function ModelTrialPage(props: { modelId: number }) {
           icon={<Boxes className="size-6" />}
           title={t('This model is not available')}
           description={t('It may have been disabled, or you may need to sign in with an account that has access.')}
-          action={<Button variant="outline" size="sm" asChild><Link to="/">{t('Back to model plaza')}</Link></Button>}
+          action={<Button variant="outline" size="sm" asChild><Link to="/models">{t('Back to model plaza')}</Link></Button>}
         />
       </Card>
     )
@@ -37,7 +37,7 @@ export function ModelTrialPage(props: { modelId: number }) {
 
   return (
     <div>
-      <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground">
+      <Link to="/models" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground">
         <ArrowLeft className="size-4" aria-hidden="true" />
         {t('Back to model plaza')}
       </Link>

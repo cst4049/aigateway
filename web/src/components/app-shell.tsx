@@ -44,8 +44,8 @@ import {
   type MenuKey,
 } from '@/lib/menus'
 import { AccountMenu } from '@/components/account-menu'
+import { AppTopBar } from '@/components/top-bar'
 import { BrandLogo } from '@/components/brand'
-import { HeaderControls } from '@/components/header-controls'
 import { Badge, Button, Select } from '@/components/ui'
 
 interface NavItem {
@@ -180,7 +180,6 @@ export function AppShell(props: AppShellProps) {
           : []),
       ]
     : []
-  const homeTo = mode === 'admin' ? adminHome : currentOrg ? orgBase! : '/dashboard'
 
   useEffect(() => {
     setMenuOpen(false)
@@ -202,20 +201,60 @@ export function AppShell(props: AppShellProps) {
   const viewValue = isStaff ? 'admin' : mode === 'admin' ? 'admin' : currentOrg ? `org:${currentOrg.organization_id}` : 'personal'
 
   return (
-    <div className="min-h-screen lg:grid lg:grid-cols-[260px_minmax(0,1fr)]">
+    <div className="min-h-screen">
+      <AppTopBar
+        leading={
+          <button
+            type="button"
+            className="rounded-lg p-2 text-muted-foreground hover:bg-muted lg:hidden"
+            aria-label={t('Open menu')}
+            onClick={() => setMenuOpen(true)}
+          >
+            <Menu className="size-5" aria-hidden="true" />
+          </button>
+        }
+        actions={
+          <>
+            {!isStaff ? (
+              <>
+                <div className="hidden items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1.5 md:flex" title={t('Available balance')}>
+                  <Wallet className="size-4 text-muted-foreground" aria-hidden="true" />
+                  <span className="text-sm font-medium">{formatMicros(user.balance_micros, i18n.language)}</span>
+                </div>
+                {canOpen(MenuKeys.personalWallet) ? (
+                  <Button
+                    size="sm"
+                    onClick={() => void navigate({ to: '/personal/wallet' })}
+                    aria-label={t('Recharge')}
+                    title={t('Recharge')}
+                  >
+                    <CreditCard className="size-4" aria-hidden="true" />
+                    <span className="hidden sm:inline">{t('Recharge')}</span>
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+
+            {!isStaff && canOpen(MenuKeys.personalAlerts) ? <AlertBell /> : null}
+          </>
+        }
+        account={<AccountMenu user={user} memberships={props.session.memberships} currentOrgId={currentOrgId} />}
+      />
+
+      <div className="lg:grid lg:grid-cols-[260px_minmax(0,1fr)] lg:min-h-[calc(100vh-4rem)]">
       <aside
         className={cn(
-          'fixed inset-y-0 left-0 z-40 flex w-[260px] flex-col bg-sidebar text-sidebar-foreground transition-transform lg:static lg:translate-x-0',
+          'fixed inset-y-0 left-0 z-40 flex w-[260px] flex-col bg-card text-foreground transition-transform lg:static lg:translate-x-0',
           menuOpen ? 'translate-x-0' : '-translate-x-full',
         )}
       >
-        <div className="flex h-16 items-center justify-between border-b border-white/10 px-5">
-          <Link to={homeTo as never} className="flex items-center gap-2.5 text-white">
-            <BrandLogo boxClassName="bg-indigo-500/20 text-indigo-300" nameClassName="text-white" />
+        <div className="flex h-16 items-center justify-between border-b border-border px-5 lg:hidden">
+          <Link to="/" aria-label={t('Home')} title={t('Home')} className="flex items-center gap-2.5 text-foreground">
+            <BrandLogo boxClassName="bg-indigo-500/15 text-indigo-600 dark:text-indigo-300" nameClassName="text-foreground" />
           </Link>
           <button
             type="button"
-            className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 lg:hidden"
+            className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted lg:hidden"
             aria-label={t('Close menu')}
             onClick={() => setMenuOpen(false)}
           >
@@ -224,15 +263,15 @@ export function AppShell(props: AppShellProps) {
         </div>
 
         {!isStaff ? (
-          <div className="border-b border-white/10 px-3 py-3">
+          <div className="border-b border-border px-3 py-3">
             <div className="mb-2 flex items-center justify-between gap-2 px-1">
-              <span className="text-[11px] font-semibold uppercase tracking-widest text-slate-500">{t('Current view')}</span>
-              <span className="rounded-full bg-white/5 px-2 py-0.5 text-[10px] uppercase tracking-wide text-slate-400">
+              <span className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{t('Current view')}</span>
+              <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
                 {t(mode === 'org' ? 'Organization' : 'Personal')}
               </span>
             </div>
             <Select
-              className="h-9 border-white/10 bg-white/5 text-sm text-slate-200"
+              className="h-9 text-sm"
               aria-label={t('Switch view')}
               value={viewValue}
               onChange={(event) => switchView(event.target.value)}
@@ -274,49 +313,11 @@ export function AppShell(props: AppShellProps) {
         />
       ) : null}
 
-      <div className="flex min-h-screen min-w-0 flex-col">
-        <header className="sticky top-0 z-20 flex h-16 items-center gap-2 border-b bg-background/85 px-4 backdrop-blur lg:px-8">
-          <button
-            type="button"
-            className="rounded-lg p-2 text-muted-foreground hover:bg-muted lg:hidden"
-            aria-label={t('Open menu')}
-            onClick={() => setMenuOpen(true)}
-          >
-            <Menu className="size-5" aria-hidden="true" />
-          </button>
-
-          <div className="min-w-0 flex-1" />
-
-          {!isStaff ? (
-            <>
-              <div className="hidden items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1.5 md:flex" title={t('Available balance')}>
-                <Wallet className="size-4 text-muted-foreground" aria-hidden="true" />
-                <span className="text-sm font-medium">{formatMicros(user.balance_micros, i18n.language)}</span>
-              </div>
-              {canOpen(MenuKeys.personalWallet) ? (
-                <Button
-                  size="sm"
-                  onClick={() => void navigate({ to: '/personal/wallet' })}
-                  aria-label={t('Recharge')}
-                  title={t('Recharge')}
-                >
-                  <CreditCard className="size-4" aria-hidden="true" />
-                  <span className="hidden sm:inline">{t('Recharge')}</span>
-                </Button>
-              ) : null}
-            </>
-          ) : null}
-
-          {!isStaff && canOpen(MenuKeys.personalAlerts) ? <AlertBell /> : null}
-          <HeaderControls />
-          <AccountMenu user={user} memberships={props.session.memberships} currentOrgId={currentOrgId} />
-        </header>
-
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 lg:px-8">
-          <PasswordExpiryBanner expired={props.session.password_expired} />
-          <AnnouncementBanner />
-          {props.children}
-        </main>
+      <main className="mx-auto w-full max-w-7xl min-w-0 px-4 py-6 lg:px-8">
+        <PasswordExpiryBanner expired={props.session.password_expired} />
+        <AnnouncementBanner />
+        {props.children}
+      </main>
       </div>
     </div>
   )
@@ -488,20 +489,20 @@ function SidebarMenuGroup(props: {
         onClick={() => setOpen((current) => !current)}
         className={cn(
           'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
-          active ? 'bg-sidebar-active font-medium text-white' : 'text-sidebar-foreground hover:bg-sidebar-active/70 hover:text-white',
+          active ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground',
         )}
       >
-        <span className={cn(active ? 'text-indigo-300' : 'text-slate-500')}>
+        <span className={cn(active ? 'text-foreground' : 'text-muted-foreground')}>
           {groupIcons[props.entry.label] ?? <Settings2 className="size-4" />}
         </span>
         <span className="flex-1 truncate text-left">{t(props.entry.label)}</span>
         <ChevronDown
-          className={cn('size-4 text-slate-500 transition-transform', open ? 'rotate-0' : '-rotate-90')}
+          className={cn('size-4 text-muted-foreground transition-transform', open ? 'rotate-0' : '-rotate-90')}
           aria-hidden="true"
         />
       </button>
       {open ? (
-        <div className="ml-4 mt-1 space-y-1 border-l border-white/10 pl-2">
+        <div className="ml-4 mt-1 space-y-1 border-l border-border pl-2">
           {items.map((item) => (
             <SidebarLink
               key={item.key}
@@ -522,7 +523,7 @@ function SidebarGroup(props: { title: string; children: ReactNode }) {
   return (
     <div>
       <div className="flex items-center justify-between gap-2 px-3">
-        <p className="text-[11px] font-semibold uppercase tracking-widest text-slate-500">{props.title}</p>
+        <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{props.title}</p>
       </div>
       <div className="mt-2 space-y-1">{props.children}</div>
     </div>
@@ -568,12 +569,12 @@ function SidebarLink(props: { to: string; label: string; icon: ReactNode; active
       className={cn(
         'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
         props.nested && 'px-2.5 py-1.5 text-[13px]',
-        props.active ? 'bg-sidebar-active font-medium text-white' : 'text-sidebar-foreground hover:bg-sidebar-active/70 hover:text-white',
+        props.active ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground',
       )}
     >
-      <span className={cn(props.active ? 'text-indigo-300' : 'text-slate-500')}>{props.icon}</span>
+      <span className={cn(props.active ? 'text-foreground' : 'text-muted-foreground')}>{props.icon}</span>
       <span className="flex-1 truncate">{props.label}</span>
-      {props.active ? <ChevronRight className="size-3.5 text-slate-500" aria-hidden="true" /> : null}
+      {props.active ? <ChevronRight className="size-3.5 text-muted-foreground" aria-hidden="true" /> : null}
     </Link>
   )
 }

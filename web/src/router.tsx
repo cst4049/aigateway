@@ -10,7 +10,9 @@ import { AppShell } from '@/components/app-shell'
 import { PublicShell } from '@/components/public-shell'
 import { LoginPage, RegisterPage, ChangePasswordPage } from '@/routes/auth'
 import { MFASetupPage } from '@/routes/mfa-setup'
+import { HomePage } from '@/routes/public/landing'
 import { ModelPlazaPage } from '@/routes/public/home'
+import { DocsPage } from '@/routes/public/docs'
 import { ModelTrialPage } from '@/routes/public/trial'
 import { RouteTrialPage } from '@/routes/public/route-trial'
 import { PublicModelComparisonPage } from '@/routes/public/compare'
@@ -116,7 +118,19 @@ const publicLayoutRoute = createRoute({
 const homeRoute = createRoute({
   getParentRoute: () => publicLayoutRoute,
   path: '/',
+  component: HomePage,
+})
+
+const modelPlazaRoute = createRoute({
+  getParentRoute: () => publicLayoutRoute,
+  path: '/models',
   component: ModelPlazaPage,
+})
+
+const docsRoute = createRoute({
+  getParentRoute: () => publicLayoutRoute,
+  path: '/docs',
+  component: DocsPage,
 })
 
 const modelTrialRoute = createRoute({
@@ -486,7 +500,7 @@ const adminUsageRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   loginRoute,
   registerRoute,
-  publicLayoutRoute.addChildren([homeRoute, modelTrialRoute, routeTrialRoute, publicCompareRoute]),
+  publicLayoutRoute.addChildren([homeRoute, modelPlazaRoute, docsRoute, modelTrialRoute, routeTrialRoute, publicCompareRoute]),
   sessionLayoutRoute.addChildren([
     changePasswordRoute,
     mfaSetupRoute,
