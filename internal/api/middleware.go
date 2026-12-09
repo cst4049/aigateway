@@ -178,6 +178,20 @@ func (a *App) requirePasswordChanged() gin.HandlerFunc {
 	}
 }
 
+// requireMFAEnrolled keeps an account that must use two-factor authentication
+// inside the session-level endpoints until enrollment is complete. The
+// enrollment endpoints live outside this guard so they stay reachable.
+func (a *App) requireMFAEnrolled() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		user := currentUser(c)
+		if user != nil && !user.MFAEnabled && a.settings.MFARequiredForRole(user.Role) {
+			fail(c, service.ErrMFAEnrollmentNeeded)
+			return
+		}
+		c.Next()
+	}
+}
+
 func (a *App) requireStaff() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		user := currentUser(c)
@@ -212,6 +226,10 @@ var adminMenuPaths = []struct {
 	{"/admin/audit", service.MenuAdminAudit},
 	{"/admin/usage", service.MenuAdminUsage},
 	{"/admin/settings", service.MenuAdminSettings},
+	{"/admin/login-security", service.MenuAdminSettings},
+	{"/admin/password-policy", service.MenuAdminSettings},
+	{"/admin/registration-settings", service.MenuAdminSettings},
+	{"/admin/license", service.MenuAdminSettings},
 	{"/admin/ops-settings", service.MenuAdminOpsSettings},
 	{"/admin/announcement-settings", service.MenuAdminAnnouncementSettings},
 	{"/admin/monitor", service.MenuAdminMonitor},
@@ -281,7 +299,7 @@ func sameOrigin(origin string, request *http.Request) bool {
 func (a *App) setSessionCookie(c *gin.Context, raw string, expires time.Time) {
 	maxAge := int(time.Until(expires).Seconds())
 	if maxAge <= 0 {
-		maxAge = int(a.cfg.SessionAbsoluteTTL.Seconds())
+		maxAge = int(a.settings.SessionAbsoluteTTL().Seconds())
 	}
 	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(sessionCookie, raw, maxAge, "/", "", a.cfg.CookieSecure, true)

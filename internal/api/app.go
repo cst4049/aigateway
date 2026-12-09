@@ -19,6 +19,8 @@ type App struct {
 	admin         *service.AdminService
 	audit         *service.AuditService
 	settings      *service.SettingsService
+	notify        *service.NotificationService
+	license       *service.LicenseService
 	llm           *service.LLMService
 	announcements *service.AnnouncementService
 	alerts        *service.AlertService
@@ -28,16 +30,20 @@ type App struct {
 
 func New(cfg config.Config, db *gorm.DB) *App {
 	audit := service.NewAuditService(db)
-	settings := service.NewSettingsService(db, audit, cfg.MaxOrgsPerUser, cfg.TrialDailyLimit, cfg.ChatRPM, cfg.StoreRequestPayloads)
+	notify := service.NewNotificationService(db, audit, cfg.EncryptionKey)
+	settings := service.NewSettingsService(db, audit, cfg.MaxOrgsPerUser, cfg.TrialDailyLimit, cfg.ChatRPM, cfg.StoreRequestPayloads, cfg.SessionIdleTTL, cfg.SessionAbsoluteTTL)
+	license := service.NewLicenseService(db, audit, cfg.EncryptionKey, cfg.LicensePublicKey, cfg.LicensePrivateKey)
 	orgs := service.NewOrgService(db, audit, settings)
 	app := &App{
 		cfg:           cfg,
-		auth:          service.NewAuthService(db, cfg, audit),
+		auth:          service.NewAuthService(db, cfg, audit, settings, notify),
 		orgs:          orgs,
 		applications:  service.NewApplicationService(db, audit, settings),
-		admin:         service.NewAdminService(db, audit, settings),
+		admin:         service.NewAdminService(db, audit, settings, notify),
 		audit:         audit,
 		settings:      settings,
+		notify:        notify,
+		license:       license,
 		llm:           service.NewLLMService(db, audit, orgs, settings, cfg.EncryptionKey, cfg.ChatTimeout, cfg.USDToCNYRate),
 		announcements: service.NewAnnouncementService(db, audit),
 		alerts:        service.NewAlertService(db),

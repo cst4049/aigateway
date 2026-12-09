@@ -315,6 +315,7 @@ export function AppShell(props: AppShellProps) {
         </header>
 
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 lg:px-8">
+          <PasswordExpiryBanner expired={props.session.password_expired} />
           <AnnouncementBanner />
           {props.children}
         </main>
@@ -350,6 +351,34 @@ function AlertBell() {
         </span>
       ) : null}
     </Button>
+  )
+}
+
+function PasswordExpiryBanner(props: { expired: boolean }) {
+  const { t } = useTranslation()
+  const [dismissed, setDismissed] = useState(false)
+  if (!props.expired || dismissed) {
+    return null
+  }
+  return (
+    <div role="status" className="mb-6 flex items-start gap-3 rounded-xl border border-amber-300/60 bg-amber-50/60 px-4 py-3 text-sm">
+      <KeyRound className="mt-0.5 size-4 shrink-0 text-amber-700" aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <p className="font-medium text-amber-900">{t('Your password is due for a change')}</p>
+        <p className="mt-1 text-amber-800">
+          {t('The platform recommends changing your password periodically. You can continue using the console; this is only a reminder.')}{' '}
+          <Link to="/profile" className="font-medium underline underline-offset-2">{t('Change password')}</Link>
+        </p>
+      </div>
+      <button
+        type="button"
+        aria-label={t('Dismiss')}
+        className="rounded-md p-1 text-amber-700 hover:bg-amber-500/10"
+        onClick={() => setDismissed(true)}
+      >
+        <X className="size-4" aria-hidden="true" />
+      </button>
+    </div>
   )
 }
 

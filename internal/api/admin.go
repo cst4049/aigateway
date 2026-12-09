@@ -89,17 +89,15 @@ func (a *App) handleAdminResetPassword(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var req struct {
-		NewPassword string `json:"new_password"`
-	}
-	if !bindJSON(c, &req) {
-		return
-	}
-	if err := a.admin.ResetPassword(currentUser(c), userID, req.NewPassword, requestMeta(c)); err != nil {
+	temporary, emailSent, err := a.admin.ResetPassword(currentUser(c), userID, requestMeta(c))
+	if err != nil {
 		fail(c, err)
 		return
 	}
-	respond(c, http.StatusOK, gin.H{"ok": true})
+	// The temporary password is shown to the administrator exactly once and
+	// must not be cached by the browser or an intermediary.
+	c.Header("Cache-Control", "no-store")
+	respond(c, http.StatusOK, gin.H{"temporary_password": temporary, "email_sent": emailSent})
 }
 
 func (a *App) handleAdminListOrganizations(c *gin.Context) {

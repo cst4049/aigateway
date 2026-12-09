@@ -42,7 +42,10 @@ func main() {
 	if err := db.Migrate(gdb); err != nil {
 		log.Fatalf("migrate: %v", err)
 	}
-	auth := service.NewAuthService(gdb, cfg, service.NewAuditService(gdb))
+	audit := service.NewAuditService(gdb)
+	notify := service.NewNotificationService(gdb, audit, cfg.EncryptionKey)
+	settings := service.NewSettingsService(gdb, audit, cfg.MaxOrgsPerUser, cfg.TrialDailyLimit, cfg.ChatRPM, cfg.StoreRequestPayloads, cfg.SessionIdleTTL, cfg.SessionAbsoluteTTL)
+	auth := service.NewAuthService(gdb, cfg, audit, settings, notify)
 	if err := auth.EnsureBootstrapAdmin(); err != nil {
 		log.Fatalf("bootstrap admin: %v", err)
 	}

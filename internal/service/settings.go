@@ -6,9 +6,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"org-portal/internal/model"
+	"org-portal/internal/security"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -24,6 +26,36 @@ const (
 	// completions may contain sensitive user content.
 	settingStoreRequestPayloads = "store_request_payloads"
 
+	// Login security settings. Session lifetimes are stored in minutes and
+	// hours so administrators can tune them without a restart; both are
+	// enforced by the auth service on every request.
+	settingSessionIdleMinutes   = "session_idle_minutes"
+	settingSessionAbsoluteHours = "session_absolute_hours"
+	settingMFAPolicy            = "mfa_policy"
+	// settingCaptchaRequired turns on the graphical captcha on the sign-in
+	// form. It is the lightweight sign-in verification option offered next to
+	// leaving the extra check off.
+	settingCaptchaRequired = "login_captcha_required"
+
+	// Password policy settings. Character-class requirements are off by
+	// default; the expiry value is advisory and never blocks sign-in.
+	settingPasswordMinLength     = "password_min_length"
+	settingPasswordRequireLetter = "password_require_letter"
+	settingPasswordRequireDigit  = "password_require_digit"
+	settingPasswordRequireSymbol = "password_require_symbol"
+	settingPasswordAllowChinese  = "password_allow_chinese"
+	settingPasswordExpiryDays    = "password_expiry_days"
+
+	// Public email self-registration is off by default. It requires a working
+	// SMTP configuration before it can be enabled.
+	settingRegistrationEmailEnabled = "registration_email_enabled"
+
+	// MFAPolicyOptional lets accounts enroll at will. The required policies
+	// make enrollment mandatory for staff accounts or for every account.
+	MFAPolicyOptional      = "optional"
+	MFAPolicyRequiredStaff = "required_staff"
+	MFAPolicyRequiredAll   = "required_all"
+
 	settingBrandingNameZh    = "branding_name_zh"
 	settingBrandingNameEn    = "branding_name_en"
 	settingBrandingLogo      = "branding_logo_url"
@@ -32,6 +64,15 @@ const (
 	maxSettingsOrgs       = 100
 	maxSettingsDailyLimit = 1000000
 	maxSettingsTrialRPM   = 6000
+
+	minSettingsSessionIdleMinutes   = 5
+	maxSettingsSessionIdleMinutes   = 10080
+	minSettingsSessionAbsoluteHours = 1
+	maxSettingsSessionAbsoluteHours = 8760
+
+	minSettingsPasswordLength    = 8
+	maxSettingsPasswordLength    = 128
+	maxSettingsPasswordExpiryDay = 3650
 
 	maxBrandingNameRunes      = 64
 	maxBrandingCopyrightRunes = 200
@@ -54,6 +95,52 @@ type SettingsInput struct {
 	TrialRPM             int
 	TrialRequireLogin    bool
 	StoreRequestPayloads bool
+}
+
+// SecurityView is the login-security configuration shared by the settings
+// editor and the auth service.
+type SecurityView struct {
+	SessionIdleMinutes   int    `json:"session_idle_minutes"`
+	SessionAbsoluteHours int    `json:"session_absolute_hours"`
+	MFAPolicy            string `json:"mfa_policy"`
+	CaptchaRequired      bool   `json:"captcha_required"`
+}
+
+type SecurityInput struct {
+	SessionIdleMinutes   int
+	SessionAbsoluteHours int
+	MFAPolicy            string
+	CaptchaRequired      bool
+}
+
+// PasswordView is the administrator-editable password policy. ExpiryDays is
+// advisory: an account past the interval is prompted but never blocked.
+type PasswordView struct {
+	MinLength     int  `json:"min_length"`
+	RequireLetter bool `json:"require_letter"`
+	RequireDigit  bool `json:"require_digit"`
+	RequireSymbol bool `json:"require_symbol"`
+	AllowChinese  bool `json:"allow_chinese"`
+	ExpiryDays    int  `json:"expiry_days"`
+}
+
+type PasswordInput struct {
+	MinLength     int
+	RequireLetter bool
+	RequireDigit  bool
+	RequireSymbol bool
+	AllowChinese  bool
+	ExpiryDays    int
+}
+
+// RegistrationView covers the public sign-up options shown under System
+// settings. Only email self-registration is supported today.
+type RegistrationView struct {
+	EmailSelfRegistration bool `json:"email_self_registration"`
+}
+
+type RegistrationInput struct {
+	EmailSelfRegistration bool
 }
 
 // BrandingView is the administrator-editable platform identity shown on the
@@ -81,11 +168,14 @@ type SettingsService struct {
 	audit    *AuditService
 	mu       sync.RWMutex
 	values   SettingsView
+	security SecurityView
+	password PasswordView
+	register RegistrationView
 	branding BrandingView
 	menus    map[string][]string
 }
 
-func NewSettingsService(db *gorm.DB, audit *AuditService, maxOrgs, trialDailyLimit, trialRPM int, storeRequestPayloads bool) *SettingsService {
+func NewSettingsService(db *gorm.DB, audit *AuditService, maxOrgs, trialDailyLimit, trialRPM int, storeRequestPayloads bool, sessionIdle, sessionAbsolute time.Duration) *SettingsService {
 	if maxOrgs < 1 {
 		maxOrgs = 3
 	}
@@ -94,6 +184,17 @@ func NewSettingsService(db *gorm.DB, audit *AuditService, maxOrgs, trialDailyLim
 	}
 	if trialRPM < 1 {
 		trialRPM = 30
+	}
+	idleMinutes := int(sessionIdle / time.Minute)
+	if idleMinutes < minSettingsSessionIdleMinutes {
+		idleMinutes = 24 * 60
+	}
+	absoluteHours := int(sessionAbsolute / time.Hour)
+	if absoluteHours < minSettingsSessionAbsoluteHours {
+		absoluteHours = 168
+	}
+	if idleMinutes > absoluteHours*60 {
+		idleMinutes = absoluteHours * 60
 	}
 	service := &SettingsService{
 		db:    db,
@@ -104,6 +205,19 @@ func NewSettingsService(db *gorm.DB, audit *AuditService, maxOrgs, trialDailyLim
 			TrialRPM:             trialRPM,
 			TrialRequireLogin:    false,
 			StoreRequestPayloads: storeRequestPayloads,
+		},
+		security: SecurityView{
+			SessionIdleMinutes:   idleMinutes,
+			SessionAbsoluteHours: absoluteHours,
+			MFAPolicy:            MFAPolicyOptional,
+			CaptchaRequired:      false,
+		},
+		password: PasswordView{
+			MinLength:    minSettingsPasswordLength,
+			AllowChinese: true,
+		},
+		register: RegistrationView{
+			EmailSelfRegistration: false,
 		},
 		branding: BrandingView{
 			PlatformNameZh: "组织门户",
@@ -127,6 +241,9 @@ func NewSettingsService(db *gorm.DB, audit *AuditService, maxOrgs, trialDailyLim
 	}
 	for _, row := range rows {
 		service.apply(row.Key, row.Value, storedMenuVersion)
+	}
+	if service.security.SessionIdleMinutes > service.security.SessionAbsoluteHours*60 {
+		service.security.SessionIdleMinutes = service.security.SessionAbsoluteHours * 60
 	}
 	return service
 }
@@ -179,6 +296,36 @@ func (s *SettingsService) apply(key, value string, roleMenuVersion int) {
 		}
 		s.values.TrialRequireLogin = parsed
 		return
+	case settingMFAPolicy:
+		policy := strings.TrimSpace(value)
+		if !validMFAPolicy(policy) {
+			log.Printf("ignore invalid system setting %s=%q", key, value)
+			return
+		}
+		s.security.MFAPolicy = policy
+		return
+	case settingPasswordRequireLetter, settingPasswordRequireDigit, settingPasswordRequireSymbol,
+		settingPasswordAllowChinese, settingRegistrationEmailEnabled, settingCaptchaRequired:
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			log.Printf("ignore invalid system setting %s=%q", key, value)
+			return
+		}
+		switch key {
+		case settingPasswordRequireLetter:
+			s.password.RequireLetter = parsed
+		case settingPasswordRequireDigit:
+			s.password.RequireDigit = parsed
+		case settingPasswordRequireSymbol:
+			s.password.RequireSymbol = parsed
+		case settingPasswordAllowChinese:
+			s.password.AllowChinese = parsed
+		case settingRegistrationEmailEnabled:
+			s.register.EmailSelfRegistration = parsed
+		case settingCaptchaRequired:
+			s.security.CaptchaRequired = parsed
+		}
+		return
 	}
 	parsed, err := strconv.Atoi(value)
 	if err != nil {
@@ -197,6 +344,22 @@ func (s *SettingsService) apply(key, value string, roleMenuVersion int) {
 	case settingTrialRPM:
 		if parsed >= 1 && parsed <= maxSettingsTrialRPM {
 			s.values.TrialRPM = parsed
+		}
+	case settingSessionIdleMinutes:
+		if parsed >= minSettingsSessionIdleMinutes && parsed <= maxSettingsSessionIdleMinutes {
+			s.security.SessionIdleMinutes = parsed
+		}
+	case settingSessionAbsoluteHours:
+		if parsed >= minSettingsSessionAbsoluteHours && parsed <= maxSettingsSessionAbsoluteHours {
+			s.security.SessionAbsoluteHours = parsed
+		}
+	case settingPasswordMinLength:
+		if parsed >= minSettingsPasswordLength && parsed <= maxSettingsPasswordLength {
+			s.password.MinLength = parsed
+		}
+	case settingPasswordExpiryDays:
+		if parsed >= 0 && parsed <= maxSettingsPasswordExpiryDay {
+			s.password.ExpiryDays = parsed
 		}
 	}
 }
@@ -225,6 +388,105 @@ func (s *SettingsService) TrialRequireLogin() bool {
 
 func (s *SettingsService) StoreRequestPayloads() bool {
 	return s.View().StoreRequestPayloads
+}
+
+// Security returns the login-security configuration. The returned value is a
+// copy safe for concurrent readers.
+func (s *SettingsService) Security() SecurityView {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.security
+}
+
+func (s *SettingsService) SessionIdleTTL() time.Duration {
+	return time.Duration(s.Security().SessionIdleMinutes) * time.Minute
+}
+
+func (s *SettingsService) SessionAbsoluteTTL() time.Duration {
+	return time.Duration(s.Security().SessionAbsoluteHours) * time.Hour
+}
+
+func (s *SettingsService) MFAPolicy() string {
+	return s.Security().MFAPolicy
+}
+
+func (s *SettingsService) CaptchaRequired() bool {
+	return s.Security().CaptchaRequired
+}
+
+// MFARequiredForRole reports whether the current policy makes two-factor
+// authentication mandatory for the given platform role.
+func (s *SettingsService) MFARequiredForRole(role string) bool {
+	switch s.MFAPolicy() {
+	case MFAPolicyRequiredAll:
+		return true
+	case MFAPolicyRequiredStaff:
+		return model.IsStaffRole(role)
+	default:
+		return false
+	}
+}
+
+func validMFAPolicy(policy string) bool {
+	switch policy {
+	case MFAPolicyOptional, MFAPolicyRequiredStaff, MFAPolicyRequiredAll:
+		return true
+	default:
+		return false
+	}
+}
+
+// Password returns the current password policy.
+func (s *SettingsService) Password() PasswordView {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.password
+}
+
+func (s *SettingsService) PasswordPolicy() security.PasswordPolicy {
+	view := s.Password()
+	return security.PasswordPolicy{
+		MinLength:     view.MinLength,
+		RequireLetter: view.RequireLetter,
+		RequireDigit:  view.RequireDigit,
+		RequireSymbol: view.RequireSymbol,
+		AllowChinese:  view.AllowChinese,
+	}
+}
+
+func (s *SettingsService) PasswordExpiryDays() int {
+	return s.Password().ExpiryDays
+}
+
+// PasswordExpired reports whether the account is past the advisory rotation
+// interval. It never blocks access: accounts without a recorded change time
+// (created before rotation tracking) are treated as not expired.
+func (s *SettingsService) PasswordExpired(user *model.User) bool {
+	days := s.PasswordExpiryDays()
+	if days <= 0 || user == nil || user.PasswordChangedAt == nil {
+		return false
+	}
+	return time.Now().After(user.PasswordChangedAt.AddDate(0, 0, days))
+}
+
+func (s *SettingsService) PasswordExpiresAt(user *model.User) *time.Time {
+	days := s.PasswordExpiryDays()
+	if days <= 0 || user == nil || user.PasswordChangedAt == nil {
+		return nil
+	}
+	expires := user.PasswordChangedAt.AddDate(0, 0, days)
+	return &expires
+}
+
+// Registration returns the public sign-up configuration.
+func (s *SettingsService) Registration() RegistrationView {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.register
+}
+
+func (s *SettingsService) EmailSelfRegistration() bool {
+	return s.Registration().EmailSelfRegistration
 }
 
 // Branding returns the current platform identity. It is safe for unauthenticated
@@ -284,6 +546,134 @@ func (s *SettingsService) Update(actor *model.User, input SettingsInput, meta Re
 		"trial_rpm":              view.TrialRPM,
 		"trial_require_login":    view.TrialRequireLogin,
 		"store_request_payloads": view.StoreRequestPayloads,
+	}, meta)
+	return &view, nil
+}
+
+// UpdateSecurity validates and persists the login-security settings. Only the
+// platform administrator may change them, even if the settings menu was
+// delegated to another role.
+func (s *SettingsService) UpdateSecurity(actor *model.User, input SecurityInput, meta RequestMeta) (*SecurityView, error) {
+	if actor == nil || !actor.IsAdmin() {
+		return nil, ErrForbidden
+	}
+	if input.SessionIdleMinutes < minSettingsSessionIdleMinutes || input.SessionIdleMinutes > maxSettingsSessionIdleMinutes {
+		return nil, NewFieldError(400, "invalid_session_idle", "Idle session timeout must be between 5 minutes and 7 days", map[string]string{"session_idle_minutes": "Use 5-10080 minutes"})
+	}
+	if input.SessionAbsoluteHours < minSettingsSessionAbsoluteHours || input.SessionAbsoluteHours > maxSettingsSessionAbsoluteHours {
+		return nil, NewFieldError(400, "invalid_session_absolute", "Absolute session lifetime must be between 1 hour and 365 days", map[string]string{"session_absolute_hours": "Use 1-8760 hours"})
+	}
+	if input.SessionIdleMinutes > input.SessionAbsoluteHours*60 {
+		return nil, NewFieldError(400, "invalid_session_idle", "The idle timeout cannot be longer than the absolute session lifetime", map[string]string{"session_idle_minutes": "Must not exceed the absolute lifetime"})
+	}
+	policy := strings.TrimSpace(input.MFAPolicy)
+	if !validMFAPolicy(policy) {
+		return nil, NewFieldError(400, "invalid_mfa_policy", "Choose a supported multi-factor policy", map[string]string{"mfa_policy": "Choose a supported policy"})
+	}
+	view := SecurityView{
+		SessionIdleMinutes:   input.SessionIdleMinutes,
+		SessionAbsoluteHours: input.SessionAbsoluteHours,
+		MFAPolicy:            policy,
+		CaptchaRequired:      input.CaptchaRequired,
+	}
+	rows := []model.SystemSetting{
+		{Key: settingSessionIdleMinutes, Value: strconv.Itoa(view.SessionIdleMinutes)},
+		{Key: settingSessionAbsoluteHours, Value: strconv.Itoa(view.SessionAbsoluteHours)},
+		{Key: settingMFAPolicy, Value: view.MFAPolicy},
+		{Key: settingCaptchaRequired, Value: strconv.FormatBool(view.CaptchaRequired)},
+	}
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		for _, row := range rows {
+			if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&row).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.security = view
+	s.mu.Unlock()
+	s.audit.Record(actor, nil, "settings.security_update", "settings", "login_security", map[string]any{
+		"session_idle_minutes":   view.SessionIdleMinutes,
+		"session_absolute_hours": view.SessionAbsoluteHours,
+		"mfa_policy":             view.MFAPolicy,
+		"captcha_required":       view.CaptchaRequired,
+	}, meta)
+	return &view, nil
+}
+
+// UpdatePassword validates and persists the password policy. Only the platform
+// administrator may change it. The rotation interval is advisory and is never
+// used to block a sign-in.
+func (s *SettingsService) UpdatePassword(actor *model.User, input PasswordInput, meta RequestMeta) (*PasswordView, error) {
+	if actor == nil || !actor.IsAdmin() {
+		return nil, ErrForbidden
+	}
+	if input.MinLength < minSettingsPasswordLength || input.MinLength > maxSettingsPasswordLength {
+		return nil, NewFieldError(400, "invalid_password_length", "Minimum password length must be between 8 and 128 characters", map[string]string{"min_length": "Use 8-128 characters"})
+	}
+	if input.ExpiryDays < 0 || input.ExpiryDays > maxSettingsPasswordExpiryDay {
+		return nil, NewFieldError(400, "invalid_password_expiry", "Password rotation interval must be between 0 and 3650 days", map[string]string{"expiry_days": "Use 0-3650 days"})
+	}
+	view := PasswordView{
+		MinLength:     input.MinLength,
+		RequireLetter: input.RequireLetter,
+		RequireDigit:  input.RequireDigit,
+		RequireSymbol: input.RequireSymbol,
+		AllowChinese:  input.AllowChinese,
+		ExpiryDays:    input.ExpiryDays,
+	}
+	rows := []model.SystemSetting{
+		{Key: settingPasswordMinLength, Value: strconv.Itoa(view.MinLength)},
+		{Key: settingPasswordRequireLetter, Value: strconv.FormatBool(view.RequireLetter)},
+		{Key: settingPasswordRequireDigit, Value: strconv.FormatBool(view.RequireDigit)},
+		{Key: settingPasswordRequireSymbol, Value: strconv.FormatBool(view.RequireSymbol)},
+		{Key: settingPasswordAllowChinese, Value: strconv.FormatBool(view.AllowChinese)},
+		{Key: settingPasswordExpiryDays, Value: strconv.Itoa(view.ExpiryDays)},
+	}
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		for _, row := range rows {
+			if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&row).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.password = view
+	s.mu.Unlock()
+	s.audit.Record(actor, nil, "settings.password_update", "settings", "password_policy", map[string]any{
+		"min_length":     view.MinLength,
+		"require_letter": view.RequireLetter,
+		"require_digit":  view.RequireDigit,
+		"require_symbol": view.RequireSymbol,
+		"allow_chinese":  view.AllowChinese,
+		"expiry_days":    view.ExpiryDays,
+	}, meta)
+	return &view, nil
+}
+
+// UpdateRegistration persists the public registration options. Enabling email
+// self-registration is also checked against the SMTP configuration by the API
+// so users are never shown a sign-up form that cannot send a code.
+func (s *SettingsService) UpdateRegistration(actor *model.User, input RegistrationInput, meta RequestMeta) (*RegistrationView, error) {
+	if actor == nil || !actor.IsAdmin() {
+		return nil, ErrForbidden
+	}
+	view := RegistrationView{EmailSelfRegistration: input.EmailSelfRegistration}
+	row := model.SystemSetting{Key: settingRegistrationEmailEnabled, Value: strconv.FormatBool(view.EmailSelfRegistration)}
+	if err := s.db.Clauses(clause.OnConflict{UpdateAll: true}).Create(&row).Error; err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.register = view
+	s.mu.Unlock()
+	s.audit.Record(actor, nil, "settings.registration_update", "settings", "registration", map[string]any{
+		"email_self_registration": view.EmailSelfRegistration,
 	}, meta)
 	return &view, nil
 }

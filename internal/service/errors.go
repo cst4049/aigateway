@@ -39,6 +39,22 @@ var (
 	ErrLastOwner            = NewError(400, "last_owner", "Transfer ownership before leaving or removing the owner")
 	ErrRateLimited          = NewError(429, "rate_limited", "Too many requests. Please try again later")
 	ErrPayloadUnavailable   = NewError(404, "payload_not_found", "Input and output were not recorded for this call")
+	ErrMFAEnrollmentNeeded  = NewError(403, "mfa_enrollment_required", "Two-factor authentication must be enabled before continuing")
+	ErrInvalidMFACode       = NewError(400, "invalid_mfa_code", "The verification code is invalid or has expired")
+	ErrMFAChallengeExpired  = NewError(401, "mfa_challenge_expired", "The sign-in verification expired. Sign in again.")
+	ErrMFAAlreadyEnabled    = NewError(409, "mfa_already_enabled", "Two-factor authentication is already enabled")
+	ErrMFANotEnabled        = NewError(400, "mfa_not_enabled", "Two-factor authentication is not enabled")
+	ErrMFARequiredByPolicy  = NewError(400, "mfa_required_by_policy", "Two-factor authentication is required for your account")
+	ErrInvalidCaptcha       = NewError(400, "invalid_captcha", "The captcha is incorrect or has expired")
+	ErrCaptchaRequired      = NewError(400, "captcha_required", "Complete the graphical captcha to sign in")
+
+	ErrRegistrationDisabled      = NewError(403, "registration_disabled", "Self-registration is not enabled")
+	ErrInvalidEmailCode          = NewError(400, "invalid_email_code", "The email verification code is invalid or has expired")
+	ErrEmailNotConfigured        = NewError(503, "email_not_configured", "Email delivery is not configured")
+	ErrNotificationNotConfigured = NewError(400, "notification_not_configured", "This notification channel is not configured")
+	ErrNotificationSendFailed    = NewError(502, "notification_send_failed", "The notification could not be delivered. Check the configuration and try again")
+	ErrInvalidNotificationTarget = NewError(400, "invalid_notification_target", "Enter a valid email address for the test message")
+
 	// ErrAdminPersonal blocks platform administrators from using the personal
 	// workspace: wallets, personal API keys, organization membership and
 	// organization applications are reserved for regular user accounts.

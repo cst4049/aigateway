@@ -2,6 +2,8 @@ package service
 
 import (
 	"errors"
+	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -16,10 +18,24 @@ type AdminService struct {
 	db       *gorm.DB
 	audit    *AuditService
 	settings *SettingsService
+	mailer   Mailer
 }
 
-func NewAdminService(db *gorm.DB, audit *AuditService, settings *SettingsService) *AdminService {
-	return &AdminService{db: db, audit: audit, settings: settings}
+func NewAdminService(db *gorm.DB, audit *AuditService, settings *SettingsService, mailer Mailer) *AdminService {
+	return &AdminService{db: db, audit: audit, settings: settings, mailer: mailer}
+}
+
+func (s *AdminService) platformName() string {
+	if s.settings != nil {
+		branding := s.settings.Branding()
+		if name := strings.TrimSpace(branding.PlatformNameZh); name != "" {
+			return name
+		}
+		if name := strings.TrimSpace(branding.PlatformNameEn); name != "" {
+			return name
+		}
+	}
+	return "Org Portal"
 }
 
 func (s *AdminService) ListUsers(actor *model.User, search string, page, pageSize int) ([]AdminUserView, int64, error) {
@@ -93,13 +109,14 @@ func (s *AdminService) CreateUser(actor *model.User, username, displayName, emai
 	if err := ValidateEmail(emailValue); err != nil {
 		return nil, err
 	}
-	if err := security.ValidatePassword(password); err != nil {
+	if err := security.ValidatePasswordWithPolicy(password, s.policy()); err != nil {
 		return nil, NewFieldError(400, "invalid_password", err.Error(), map[string]string{"password": err.Error()})
 	}
 	hash, err := security.HashPassword(password)
 	if err != nil {
 		return nil, err
 	}
+	now := time.Now()
 	user := model.User{
 		Username:           username,
 		PasswordHash:       hash,
@@ -109,6 +126,7 @@ func (s *AdminService) CreateUser(actor *model.User, username, displayName, emai
 		Status:             model.UserStatusActive,
 		MustChangePassword: true,
 		AuthVersion:        1,
+		PasswordChangedAt:  &now,
 	}
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		if err := uniqueUserCheck(tx, username, emailValue, 0); err != nil {
@@ -279,22 +297,38 @@ func (s *AdminService) SetUserRole(actor *model.User, userID int64, role string,
 	})
 }
 
-func (s *AdminService) ResetPassword(actor *model.User, userID int64, newPassword string, meta RequestMeta) error {
+func (s *AdminService) policy() security.PasswordPolicy {
+	if s.settings != nil {
+		return s.settings.PasswordPolicy()
+	}
+	return security.DefaultPasswordPolicy()
+}
+
+// ResetPassword generates a random temporary password, forces a change at the
+// next sign-in, revokes existing sessions and sends the temporary password to
+// the account's email when SMTP is configured. The plaintext password is
+// returned exactly once to the administrator and is never stored or audited.
+func (s *AdminService) ResetPassword(actor *model.User, userID int64, meta RequestMeta) (string, bool, error) {
 	if !actor.IsStaff() {
-		return ErrForbidden
+		return "", false, ErrForbidden
 	}
 	if actor.ID == userID {
-		return NewError(400, "cannot_modify_self", "Use the change password page for your own account")
+		return "", false, NewError(400, "cannot_modify_self", "Use the change password page for your own account")
 	}
-	if err := security.ValidatePassword(newPassword); err != nil {
-		return NewFieldError(400, "invalid_password", err.Error(), map[string]string{"new_password": err.Error()})
+	length := s.policy().MinLength
+	if length < 16 {
+		length = 16
 	}
-	hash, err := security.HashPassword(newPassword)
+	temporary, err := security.GenerateTemporaryPassword(length)
 	if err != nil {
-		return err
+		return "", false, err
 	}
-	return s.db.Transaction(func(tx *gorm.DB) error {
-		var target model.User
+	hash, err := security.HashPassword(temporary)
+	if err != nil {
+		return "", false, err
+	}
+	var target model.User
+	err = s.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&target, userID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrNotFound
@@ -304,21 +338,35 @@ func (s *AdminService) ResetPassword(actor *model.User, userID int64, newPasswor
 		if !actor.CanManageUser(&target) {
 			return ErrForbidden
 		}
+		now := time.Now()
 		if err := tx.Model(&target).Updates(map[string]any{
 			"password_hash":        hash,
 			"must_change_password": true,
+			"password_changed_at":  now,
 			"auth_version":         gorm.Expr("auth_version + 1"),
 		}).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&model.Session{}).
+		return tx.Model(&model.Session{}).
 			Where("user_id = ? AND revoked_at IS NULL", userID).
-			Update("revoked_at", time.Now()).Error; err != nil {
-			return err
-		}
-		s.audit.Record(actor, nil, "admin.user_reset_password", "user", itoa(userID), nil, meta)
-		return nil
+			Update("revoked_at", now).Error
 	})
+	if err != nil {
+		return "", false, err
+	}
+	emailSent := false
+	if target.Email != nil && strings.TrimSpace(*target.Email) != "" && s.mailer != nil && s.mailer.SMTPConfigured() {
+		platform := s.platformName()
+		subject := platform + " 密码重置"
+		body := fmt.Sprintf("您好 %s，\n\n管理员已重置您的账号密码。\n\n临时密码：%s\n\n请在下次登录后立即修改密码。此邮件请勿转发。\n\n-- %s", target.DisplayName, temporary, platform)
+		if err := s.mailer.SendMail(strings.TrimSpace(*target.Email), subject, body); err != nil {
+			log.Printf("send password reset email for user %d: %v", target.ID, err)
+		} else {
+			emailSent = true
+		}
+	}
+	s.audit.Record(actor, nil, "admin.user_reset_password", "user", itoa(userID), map[string]any{"email_sent": emailSent}, meta)
+	return temporary, emailSent, nil
 }
 
 func (s *AdminService) ListOrganizations(actor *model.User, search, status string, page, pageSize int) ([]AdminOrgView, int64, error) {

@@ -15,6 +15,7 @@ export interface User {
   must_change_password: boolean
   created_at: string
   last_login_at?: string
+  password_changed_at?: string
 }
 
 export interface Membership {
@@ -33,7 +34,20 @@ export interface SessionResponse {
   max_orgs: number
   menu_permissions: string[]
   org_menu_permissions: string[]
+  mfa_required: boolean
+  mfa_enrolled: boolean
+  password_expired: boolean
 }
+
+// The password step returns either a completed session or a short-lived
+// challenge that must be finished with an authenticator or recovery code.
+export interface MFAChallengeResponse {
+  mfa_required: true
+  challenge_token: string
+  expires_in: number
+}
+
+export type LoginResponse = SessionResponse | MFAChallengeResponse
 
 export interface SessionInfo {
   id: string
@@ -571,4 +585,106 @@ export interface Branding {
   platform_name_en: string
   logo_url: string
   copyright: string
+}
+
+export type MFAPolicy = 'optional' | 'required_staff' | 'required_all'
+
+export interface SecuritySettings {
+  session_idle_minutes: number
+  session_absolute_hours: number
+  mfa_policy: MFAPolicy
+  captcha_required: boolean
+}
+
+export interface PasswordPolicySettings {
+  min_length: number
+  require_letter: boolean
+  require_digit: boolean
+  require_symbol: boolean
+  allow_chinese: boolean
+  expiry_days: number
+}
+
+export interface RegistrationSettings {
+  email_self_registration: boolean
+  smtp_configured: boolean
+}
+
+export interface AuthConfig {
+  registration_enabled: boolean
+  registration_smtp_configured: boolean
+  captcha_required: boolean
+}
+
+export interface CaptchaChallenge {
+  captcha_id: string
+  image: string
+  expires_in: number
+}
+
+export interface EmailNotificationSettings {
+  configured: boolean
+  host: string
+  port: number
+  username: string
+  from_address: string
+  from_name: string
+  tls_mode: 'starttls' | 'ssl' | 'none'
+  password_set: boolean
+}
+
+export interface NotificationSettings {
+  wecom_configured: boolean
+  dingtalk_configured: boolean
+  email: EmailNotificationSettings
+}
+
+export type NotificationChannel = 'wecom' | 'dingtalk' | 'email'
+
+export interface PasswordResetResult {
+  temporary_password: string
+  email_sent: boolean
+}
+
+export type LicenseStatus =
+  | 'active'
+  | 'expired'
+  | 'not_yet_valid'
+  | 'invalid'
+  | 'platform_mismatch'
+  | 'clock_rollback'
+
+export interface LicenseInfo {
+  license_id: string
+  platform_code: string
+  customer: string
+  issued_at: string
+  not_before: string
+  expires_at: string
+  features: string[]
+  max_users: number
+  status: LicenseStatus
+  message?: string
+}
+
+export interface LicenseState {
+  platform_code: string
+  public_key: string
+  key_id: string
+  issuing_enabled: boolean
+  license: LicenseInfo | null
+  document?: string
+  last_seen_at?: string
+  clock_tampered: boolean
+  server_time: string
+  expires_in_days: number
+}
+
+export interface MFASetupResponse {
+  secret: string
+  otpauth_url: string
+}
+
+export interface MFAEnableResponse {
+  recovery_codes: string[]
 }

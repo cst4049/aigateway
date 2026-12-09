@@ -1,11 +1,12 @@
 import { queryOptions, useQuery } from '@tanstack/react-query'
 import { api, setCSRFToken } from './api'
-import type { Branding, PublicSession, SessionResponse } from './types'
+import type { AuthConfig, Branding, PublicSession, SessionResponse } from './types'
 
 export const queryKeys = {
   session: ['session'] as const,
   publicSession: ['public', 'session'] as const,
   branding: ['public', 'branding'] as const,
+  authConfig: ['public', 'auth-config'] as const,
   catalog: ['public', 'models'] as const,
   catalogRoutes: ['public', 'routes'] as const,
   catalogModel: (modelId: number) => ['public', 'models', modelId] as const,
@@ -29,6 +30,11 @@ export const queryKeys = {
   adminUsage: (model: string, page: number) => ['admin', 'usage', model, page] as const,
   adminUsagePayload: (usageId: number) => ['admin', 'usage', usageId, 'payload'] as const,
   settings: ['admin', 'settings'] as const,
+  securitySettings: ['admin', 'security'] as const,
+  passwordPolicy: ['admin', 'password-policy'] as const,
+  registrationSettings: ['admin', 'registration-settings'] as const,
+  notificationSettings: ['admin', 'notification-settings'] as const,
+  license: ['admin', 'license'] as const,
   menuPermissions: ['admin', 'permissions'] as const,
   orgQuota: (orgId: number) => ['org', orgId, 'quota'] as const,
   memberships: ['memberships'] as const,
@@ -86,6 +92,16 @@ export function useBranding() {
     queryKey: queryKeys.branding,
     queryFn: () => api<Branding>('/public/branding'),
     staleTime: 5 * 60_000,
+  })
+}
+
+// Auth config tells the sign-in and registration pages which optional
+// challenges and entry points to render. It contains no secrets.
+export function useAuthConfig() {
+  return useQuery({
+    queryKey: queryKeys.authConfig,
+    queryFn: () => api<AuthConfig>('/public/auth-config'),
+    staleTime: 30_000,
   })
 }
 

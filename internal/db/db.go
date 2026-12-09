@@ -111,6 +111,9 @@ func Migrate(gdb *gorm.DB) error {
 	if err := gdb.AutoMigrate(
 		&model.User{},
 		&model.Session{},
+		&model.MFAChallenge{},
+		&model.CaptchaChallenge{},
+		&model.EmailVerificationCode{},
 		&model.Organization{},
 		&model.OrganizationMember{},
 		&model.OrganizationUnit{},

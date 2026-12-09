@@ -6,9 +6,12 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -58,17 +61,152 @@ func VerifyDummy(password string) {
 	_, _ = VerifyPassword(dummyHash, password)
 }
 
-func ValidatePassword(password string) error {
-	if len(password) < 8 {
-		return errors.New("Password must be at least 8 characters")
+// PasswordPolicy describes the administrator-configurable password rules.
+// Character-class requirements are off by default so existing deployments keep
+// their behaviour until the policy is enabled.
+type PasswordPolicy struct {
+	MinLength     int
+	RequireLetter bool
+	RequireDigit  bool
+	RequireSymbol bool
+	AllowChinese  bool
+}
+
+func DefaultPasswordPolicy() PasswordPolicy {
+	return PasswordPolicy{MinLength: 8, AllowChinese: true}
+}
+
+func (p PasswordPolicy) normalized() PasswordPolicy {
+	if p.MinLength < 8 {
+		p.MinLength = 8
 	}
-	if len(password) > 128 {
+	if p.MinLength > 128 {
+		p.MinLength = 128
+	}
+	return p
+}
+
+// ValidatePasswordWithPolicy checks length and character-class rules. Length is
+// counted in Unicode code points so a Chinese password is measured the way a
+// person reads it, not by its byte size.
+func ValidatePasswordWithPolicy(password string, policy PasswordPolicy) error {
+	policy = policy.normalized()
+	if !utf8.ValidString(password) {
+		return errors.New("Password contains invalid characters")
+	}
+	length := utf8.RuneCountInString(password)
+	if length < policy.MinLength {
+		return fmt.Errorf("Password must be at least %d characters", policy.MinLength)
+	}
+	if length > 128 {
 		return errors.New("Password must be at most 128 characters")
 	}
 	if strings.TrimSpace(password) == "" {
 		return errors.New("Password cannot be empty")
 	}
+	hasLetter, hasDigit, hasSymbol := false, false, false
+	for _, r := range password {
+		if unicode.IsControl(r) {
+			return errors.New("Password cannot contain control characters")
+		}
+		if !policy.AllowChinese && unicode.Is(unicode.Han, r) {
+			return errors.New("Chinese characters are not allowed in passwords")
+		}
+		switch {
+		case unicode.IsLetter(r):
+			hasLetter = true
+		case unicode.IsDigit(r):
+			hasDigit = true
+		case unicode.IsPunct(r) || unicode.IsSymbol(r):
+			hasSymbol = true
+		}
+	}
+	if policy.RequireLetter && !hasLetter {
+		return errors.New("Password must include at least one letter")
+	}
+	if policy.RequireDigit && !hasDigit {
+		return errors.New("Password must include at least one number")
+	}
+	if policy.RequireSymbol && !hasSymbol {
+		return errors.New("Password must include at least one symbol")
+	}
 	return nil
+}
+
+func ValidatePassword(password string) error {
+	return ValidatePasswordWithPolicy(password, DefaultPasswordPolicy())
+}
+
+const (
+	tempPasswordUpper  = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+	tempPasswordLower  = "abcdefghijkmnopqrstuvwxyz"
+	tempPasswordDigits = "23456789"
+	tempPasswordSymbol = "!@#$%^&*-_=+"
+)
+
+// GenerateTemporaryPassword creates a cryptographically random password that
+// satisfies every supported class requirement. The caller shows it once and
+// must never persist the plaintext.
+func GenerateTemporaryPassword(length int) (string, error) {
+	if length < 12 {
+		length = 12
+	}
+	if length > 128 {
+		length = 128
+	}
+	sets := []string{tempPasswordUpper, tempPasswordLower, tempPasswordDigits, tempPasswordSymbol}
+	all := strings.Join(sets, "")
+	chars := make([]byte, 0, length)
+	for _, set := range sets {
+		index, err := randomIndex(len(set))
+		if err != nil {
+			return "", err
+		}
+		chars = append(chars, set[index])
+	}
+	for len(chars) < length {
+		index, err := randomIndex(len(all))
+		if err != nil {
+			return "", err
+		}
+		chars = append(chars, all[index])
+	}
+	for i := len(chars) - 1; i > 0; i-- {
+		j, err := randomIndex(i + 1)
+		if err != nil {
+			return "", err
+		}
+		chars[i], chars[j] = chars[j], chars[i]
+	}
+	return string(chars), nil
+}
+
+func randomIndex(limit int) (int, error) {
+	if limit <= 0 {
+		return 0, errors.New("invalid random range")
+	}
+	value, err := rand.Int(rand.Reader, big.NewInt(int64(limit)))
+	if err != nil {
+		return 0, err
+	}
+	return int(value.Int64()), nil
+}
+
+// RandomDigits returns a cryptographically random numeric code with the given
+// number of digits, preserving leading zeros.
+func RandomDigits(length int) (string, error) {
+	if length < 4 || length > 12 {
+		return "", errors.New("invalid numeric code length")
+	}
+	digits := make([]byte, length)
+	for i := range digits {
+		value, err := randomIndex(10)
+		if err != nil {
+			return "", err
+		}
+		digits[i] = byte('0' + value)
+	}
+	return string(digits), nil
 }
 
 func parseHash(encoded string) (uint32, uint32, uint8, []byte, []byte, error) {

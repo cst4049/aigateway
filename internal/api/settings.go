@@ -41,6 +41,108 @@ func (a *App) handleUpdateOpsSettings(c *gin.Context) {
 	respond(c, http.StatusOK, view)
 }
 
+// handleGetSecuritySettings returns the login-security configuration shown in
+// the System settings page.
+func (a *App) handleGetSecuritySettings(c *gin.Context) {
+	respond(c, http.StatusOK, a.settings.Security())
+}
+
+type securitySettingsRequest struct {
+	SessionIdleMinutes   int    `json:"session_idle_minutes"`
+	SessionAbsoluteHours int    `json:"session_absolute_hours"`
+	MFAPolicy            string `json:"mfa_policy"`
+	CaptchaRequired      bool   `json:"captcha_required"`
+}
+
+func (a *App) handleUpdateSecuritySettings(c *gin.Context) {
+	var req securitySettingsRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	view, err := a.settings.UpdateSecurity(currentUser(c), service.SecurityInput{
+		SessionIdleMinutes:   req.SessionIdleMinutes,
+		SessionAbsoluteHours: req.SessionAbsoluteHours,
+		MFAPolicy:            req.MFAPolicy,
+		CaptchaRequired:      req.CaptchaRequired,
+	}, requestMeta(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
+// handleGetPasswordPolicy returns the password rules edited under System
+// settings.
+func (a *App) handleGetPasswordPolicy(c *gin.Context) {
+	respond(c, http.StatusOK, a.settings.Password())
+}
+
+type passwordPolicyRequest struct {
+	MinLength     int  `json:"min_length"`
+	RequireLetter bool `json:"require_letter"`
+	RequireDigit  bool `json:"require_digit"`
+	RequireSymbol bool `json:"require_symbol"`
+	AllowChinese  bool `json:"allow_chinese"`
+	ExpiryDays    int  `json:"expiry_days"`
+}
+
+func (a *App) handleUpdatePasswordPolicy(c *gin.Context) {
+	var req passwordPolicyRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	view, err := a.settings.UpdatePassword(currentUser(c), service.PasswordInput{
+		MinLength:     req.MinLength,
+		RequireLetter: req.RequireLetter,
+		RequireDigit:  req.RequireDigit,
+		RequireSymbol: req.RequireSymbol,
+		AllowChinese:  req.AllowChinese,
+		ExpiryDays:    req.ExpiryDays,
+	}, requestMeta(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
+// handleGetRegistrationSettings returns the public sign-up configuration and
+// whether email delivery is ready.
+func (a *App) handleGetRegistrationSettings(c *gin.Context) {
+	view := a.settings.Registration()
+	respond(c, http.StatusOK, gin.H{
+		"email_self_registration": view.EmailSelfRegistration,
+		"smtp_configured":         a.notify.SMTPConfigured(),
+	})
+}
+
+type registrationSettingsRequest struct {
+	EmailSelfRegistration bool `json:"email_self_registration"`
+}
+
+func (a *App) handleUpdateRegistrationSettings(c *gin.Context) {
+	var req registrationSettingsRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	if req.EmailSelfRegistration && !a.notify.SMTPConfigured() {
+		fail(c, service.ErrEmailNotConfigured)
+		return
+	}
+	view, err := a.settings.UpdateRegistration(currentUser(c), service.RegistrationInput{
+		EmailSelfRegistration: req.EmailSelfRegistration,
+	}, requestMeta(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, gin.H{
+		"email_self_registration": view.EmailSelfRegistration,
+		"smtp_configured":         a.notify.SMTPConfigured(),
+	})
+}
+
 // handleBranding returns the administrator-published platform identity. The
 // same payload serves the public site and the admin editor.
 func (a *App) handleBranding(c *gin.Context) {

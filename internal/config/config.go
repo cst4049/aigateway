@@ -37,6 +37,11 @@ type Config struct {
 	USDToCNYRate         float64
 	ModelProbeEnabled    bool
 	ModelProbeInterval   time.Duration
+	// License keys are optional base64-encoded Ed25519 keys. When supplied, the
+	// public key verifies imported licenses and the private key issues them. When
+	// absent, the server generates and stores a keypair in the settings table.
+	LicensePublicKey  string
+	LicensePrivateKey string
 }
 
 func Load() (Config, error) {
@@ -112,6 +117,9 @@ func Load() (Config, error) {
 	for _, origin := range splitList(env("ORG_PORTAL_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")) {
 		cfg.AllowedOrigins[strings.TrimRight(origin, "/")] = struct{}{}
 	}
+
+	cfg.LicensePublicKey = strings.TrimSpace(os.Getenv("ORG_PORTAL_LICENSE_PUBLIC_KEY"))
+	cfg.LicensePrivateKey = strings.TrimSpace(os.Getenv("ORG_PORTAL_LICENSE_PRIVATE_KEY"))
 
 	return cfg, nil
 }

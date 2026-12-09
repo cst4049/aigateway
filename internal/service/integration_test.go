@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +29,35 @@ import (
 
 var testMeta = service.RequestMeta{IP: "127.0.0.1", UserAgent: "org-portal-tests"}
 
+type sentMail struct {
+	to      string
+	subject string
+	body    string
+}
+
+// recordingMailer captures outgoing mail so tests can assert on delivery
+// without a live SMTP server.
+type recordingMailer struct {
+	mu         sync.Mutex
+	configured bool
+	sent       []sentMail
+}
+
+func (m *recordingMailer) SMTPConfigured() bool { return m.configured }
+
+func (m *recordingMailer) SendMail(to, subject, body string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sent = append(m.sent, sentMail{to: to, subject: subject, body: body})
+	return nil
+}
+
+func (m *recordingMailer) messages() []sentMail {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]sentMail(nil), m.sent...)
+}
+
 type env struct {
 	db            *gorm.DB
 	auth          *service.AuthService
@@ -38,6 +68,8 @@ type env struct {
 	settings      *service.SettingsService
 	llm           *service.LLMService
 	announcements *service.AnnouncementService
+	notify        *service.NotificationService
+	mailer        *recordingMailer
 	platformAdmin *model.User
 	config        config.Config
 }
@@ -71,7 +103,10 @@ func setupEnv(t *testing.T) *env {
 		SessionAbsoluteTTL: 7 * 24 * time.Hour,
 	}
 	audit := service.NewAuditService(gdb)
-	auth := service.NewAuthService(gdb, cfg, audit)
+	settings := service.NewSettingsService(gdb, audit, cfg.MaxOrgsPerUser, cfg.TrialDailyLimit, cfg.ChatRPM, false, cfg.SessionIdleTTL, cfg.SessionAbsoluteTTL)
+	notify := service.NewNotificationService(gdb, audit, []byte("test-encryption-key-32bytes!"))
+	mailer := &recordingMailer{}
+	auth := service.NewAuthService(gdb, cfg, audit, settings, mailer)
 	if err := auth.EnsureBootstrapAdmin(); err != nil {
 		t.Fatalf("bootstrap admin: %v", err)
 	}
@@ -79,18 +114,19 @@ func setupEnv(t *testing.T) *env {
 	if err := gdb.Where("username = ?", "admin").First(&platformAdmin).Error; err != nil {
 		t.Fatalf("load platform admin: %v", err)
 	}
-	settings := service.NewSettingsService(gdb, audit, cfg.MaxOrgsPerUser, cfg.TrialDailyLimit, cfg.ChatRPM, false)
 	orgs := service.NewOrgService(gdb, audit, settings)
 	return &env{
 		db:            gdb,
 		auth:          auth,
 		orgs:          orgs,
-		admin:         service.NewAdminService(gdb, audit, settings),
+		admin:         service.NewAdminService(gdb, audit, settings, mailer),
 		apps:          service.NewApplicationService(gdb, audit, settings),
 		audit:         audit,
 		settings:      settings,
 		llm:           service.NewLLMService(gdb, audit, orgs, settings, []byte("test-secret"), 10*time.Second, 7.2),
 		announcements: service.NewAnnouncementService(gdb, audit),
+		notify:        notify,
+		mailer:        mailer,
 		platformAdmin: &platformAdmin,
 		config:        cfg,
 	}
@@ -247,13 +283,16 @@ func TestLoginSessionRotationAndRevocation(t *testing.T) {
 	user := e.register(t, "sessionuser")
 
 	requireCode(t, func() error {
-		_, err := e.auth.Login("sessionuser", "wrong-password", testMeta)
+		_, _, err := e.auth.Login("sessionuser", "wrong-password", testMeta)
 		return err
 	}(), "invalid_credentials")
 
-	loggedIn, err := e.auth.Login("sessionuser", "Password123!", testMeta)
+	loggedIn, challenge, err := e.auth.Login("sessionuser", "Password123!", testMeta)
 	if err != nil {
 		t.Fatalf("login: %v", err)
+	}
+	if challenge != "" {
+		t.Fatalf("unexpected MFA challenge for an account without MFA")
 	}
 	raw, _, err := e.auth.CreateSession(loggedIn, testMeta)
 	if err != nil {
@@ -288,6 +327,119 @@ func TestLoginSessionRotationAndRevocation(t *testing.T) {
 	}
 }
 
+func TestMFALoginEnrollmentReplayAndRecoveryCodes(t *testing.T) {
+	e := setupEnv(t)
+	user := e.register(t, "mfauser")
+
+	secret, otpauth, err := e.auth.BeginMFAEnrollment(user, "Password123!", testMeta)
+	require.NoError(t, err)
+	require.Contains(t, otpauth, "otpauth://totp/")
+	require.NotEmpty(t, secret)
+
+	// A wrong code must not activate MFA.
+	_, err = e.auth.ConfirmMFAEnrollment(user, "000000", "current-session", testMeta)
+	requireCode(t, err, "invalid_mfa_code")
+
+	enrollCode, err := security.TOTPCode(secret, time.Now())
+	require.NoError(t, err)
+	recoveryCodes, err := e.auth.ConfirmMFAEnrollment(user, enrollCode, "current-session", testMeta)
+	require.NoError(t, err)
+	require.Len(t, recoveryCodes, security.RecoveryCodeCount)
+
+	// The password step now returns a challenge and no account session.
+	_, challenge, err := e.auth.Login("mfauser", "Password123!", testMeta)
+	require.NoError(t, err)
+	require.NotEmpty(t, challenge)
+
+	// The enrollment code is already consumed for its time step.
+	_, err = e.auth.CompleteMFAChallenge(challenge, enrollCode, testMeta)
+	requireCode(t, err, "invalid_mfa_code")
+
+	// A code from the next step completes the sign-in and yields a session.
+	nextCode, err := security.TOTPCode(secret, time.Now().Add(30*time.Second))
+	require.NoError(t, err)
+	loggedIn, err := e.auth.CompleteMFAChallenge(challenge, nextCode, testMeta)
+	require.NoError(t, err)
+	raw, _, err := e.auth.CreateSession(loggedIn, testMeta)
+	require.NoError(t, err)
+	_, _, err = e.auth.ResolveSession(raw)
+	require.NoError(t, err)
+
+	// The same challenge is single use, and the same TOTP step cannot replay.
+	_, err = e.auth.CompleteMFAChallenge(challenge, nextCode, testMeta)
+	requireCode(t, err, "mfa_challenge_expired")
+	_, replayChallenge, err := e.auth.Login("mfauser", "Password123!", testMeta)
+	require.NoError(t, err)
+	require.NotEmpty(t, replayChallenge)
+	_, err = e.auth.CompleteMFAChallenge(replayChallenge, nextCode, testMeta)
+	requireCode(t, err, "invalid_mfa_code")
+
+	// A recovery code signs in once and is then removed.
+	_, recoveryChallenge, err := e.auth.Login("mfauser", "Password123!", testMeta)
+	require.NoError(t, err)
+	_, err = e.auth.CompleteMFAChallenge(recoveryChallenge, recoveryCodes[0], testMeta)
+	require.NoError(t, err)
+	_, reusedChallenge, err := e.auth.Login("mfauser", "Password123!", testMeta)
+	require.NoError(t, err)
+	_, err = e.auth.CompleteMFAChallenge(reusedChallenge, recoveryCodes[0], testMeta)
+	requireCode(t, err, "invalid_mfa_code")
+
+	var auditEntry model.AuditLog
+	require.NoError(t, e.db.Where("action = ? AND target_id = ?", "auth.mfa_enabled", fmt.Sprintf("%d", user.ID)).First(&auditEntry).Error)
+	require.NotContains(t, auditEntry.Metadata, secret)
+	require.NotContains(t, auditEntry.Metadata, recoveryCodes[0])
+}
+
+func TestLoginSecuritySettingsChangeSessionsAndPolicy(t *testing.T) {
+	e := setupEnv(t)
+	user := e.register(t, "securityuser")
+	raw, _, err := e.auth.CreateSession(user, testMeta)
+	require.NoError(t, err)
+
+	requireCode(t, func() error {
+		_, err := e.settings.UpdateSecurity(user, service.SecurityInput{
+			SessionIdleMinutes:   30,
+			SessionAbsoluteHours: 2,
+			MFAPolicy:            service.MFAPolicyOptional,
+		}, testMeta)
+		return err
+	}(), "forbidden")
+
+	view, err := e.settings.UpdateSecurity(e.platformAdmin, service.SecurityInput{
+		SessionIdleMinutes:   60,
+		SessionAbsoluteHours: 24,
+		MFAPolicy:            service.MFAPolicyRequiredStaff,
+	}, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, 60, view.SessionIdleMinutes)
+	require.Equal(t, 24, view.SessionAbsoluteHours)
+	require.Equal(t, time.Hour, e.settings.SessionIdleTTL())
+	require.Equal(t, 24*time.Hour, e.settings.SessionAbsoluteTTL())
+	require.True(t, e.settings.MFARequiredForRole(model.RoleAdmin))
+	require.False(t, e.settings.MFARequiredForRole(model.RoleNormal))
+
+	// A shortened absolute lifetime retires a session created under the old
+	// setting even though its stored expiry is still in the future.
+	require.NoError(t, e.db.Model(&model.Session{}).Where("user_id = ?", user.ID).
+		Updates(map[string]any{"created_at": time.Now().Add(-25 * time.Hour), "last_seen_at": time.Now()}).Error)
+	_, _, err = e.auth.ResolveSession(raw)
+	requireCode(t, err, "session_expired")
+
+	raw, _, err = e.auth.CreateSession(user, testMeta)
+	require.NoError(t, err)
+	require.NoError(t, e.db.Model(&model.Session{}).Where("user_id = ?", user.ID).
+		Update("last_seen_at", time.Now().Add(-61*time.Minute)).Error)
+	_, _, err = e.auth.ResolveSession(raw)
+	requireCode(t, err, "session_expired")
+
+	_, err = e.settings.UpdateSecurity(e.platformAdmin, service.SecurityInput{
+		SessionIdleMinutes:   90,
+		SessionAbsoluteHours: 1,
+		MFAPolicy:            service.MFAPolicyOptional,
+	}, testMeta)
+	requireCode(t, err, "invalid_session_idle")
+}
+
 func memberRole(member *model.OrganizationMember) any {
 	if member == nil {
 		return nil
@@ -315,8 +467,9 @@ func TestAdminCreateUser(t *testing.T) {
 		require.True(t, view.MustChangePassword)
 		require.Zero(t, view.OrganizationCount)
 
-		created, err := e.auth.Login("newuser", "InitPass123!", testMeta)
+		created, challenge, err := e.auth.Login("newuser", "InitPass123!", testMeta)
 		require.NoError(t, err)
+		require.Empty(t, challenge)
 		require.True(t, created.MustChangePassword, "admin-created accounts must change password on first login")
 
 		var entry model.AuditLog
@@ -1920,7 +2073,7 @@ func TestUsagePayloadStorageAndAccess(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, view.StoreRequestPayloads)
 	require.True(t, e.llm.RequestPayloadStorageEnabled())
-	reloaded := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false)
+	reloaded := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour)
 	require.True(t, reloaded.StoreRequestPayloads())
 
 	require.NoError(t, e.llm.SaveUsagePayload("req_payload_1", `{"model":"payload-model"}`, `{"content":"hello"}`, true))
@@ -2707,7 +2860,7 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	require.Equal(t, 50, e.settings.TrialDailyLimit())
 	require.Equal(t, 60, e.settings.TrialRPM())
 
-	reloaded := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false)
+	reloaded := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour)
 	require.Equal(t, int64(5), reloaded.MaxOrgs())
 	require.Equal(t, 50, reloaded.TrialDailyLimit())
 
@@ -2723,7 +2876,7 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "联通算力", branding.PlatformNameZh)
 	require.Equal(t, "https://cdn.example.com/logo.png", branding.LogoURL)
-	require.Equal(t, branding.PlatformNameEn, service.NewSettingsService(e.db, e.audit, 3, 100, 30, false).Branding().PlatformNameEn)
+	require.Equal(t, branding.PlatformNameEn, service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour).Branding().PlatformNameEn)
 	_, err = e.settings.UpdateBranding(alice, service.BrandingInput{PlatformNameEn: "Nope"}, testMeta)
 	requireCode(t, err, "forbidden")
 	_, err = e.settings.UpdateBranding(e.platformAdmin, service.BrandingInput{}, testMeta)
@@ -2760,7 +2913,7 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	require.False(t, e.settings.MenuAllowed(model.RoleOpsAdmin, service.MenuAdminChannels))
 	require.True(t, e.settings.MenuAllowed(model.RoleAdmin, service.MenuAdminUsers), "the administrator is never locked out by the matrix")
 
-	reloadedPermissions := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false)
+	reloadedPermissions := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour)
 	require.Equal(t, matrix[service.MenuRoleNormal], reloadedPermissions.MenuPermissionsForRole(model.RoleNormal))
 	require.Equal(t, matrix[service.MenuRoleOpsAdmin], reloadedPermissions.MenuPermissionsForRole(model.RoleOpsAdmin))
 	require.Equal(t, matrix[service.MenuRoleOrgAdmin], reloadedPermissions.OrgMenuPermissions())
@@ -2771,7 +2924,7 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	// A matrix stored before the new operations menus existed keeps its chosen
 	// entries and gains the newly introduced defaults once.
 	require.NoError(t, e.db.Where("key = ?", "role_menu_permissions_version").Delete(&model.SystemSetting{}).Error)
-	migratedPermissions := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false)
+	migratedPermissions := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour)
 	migratedOpsMenus := migratedPermissions.MenuPermissionsForRole(model.RoleOpsAdmin)
 	require.Contains(t, migratedOpsMenus, service.MenuAdminUsage, "existing choices are preserved")
 	require.Contains(t, migratedOpsMenus, service.MenuAdminOpsSettings)
@@ -2823,6 +2976,8 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	// Operations administrators share the operations settings page.
 	operator := e.register(t, "statsoperator")
 	require.NoError(t, e.admin.SetUserRole(e.platformAdmin, operator.ID, model.RoleOpsAdmin, testMeta))
+	require.NoError(t, e.db.First(operator, operator.ID).Error)
+	require.Equal(t, model.RoleOpsAdmin, operator.Role)
 	require.False(t, e.settings.TrialRequireLogin(), "anonymous trial is allowed by default")
 	staffView, err := e.settings.Update(e.platformAdmin, service.SettingsInput{
 		DefaultMaxOrgs: 5, TrialDailyLimit: 50, TrialRPM: 60, TrialRequireLogin: true,
@@ -2965,7 +3120,7 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(4), adminOverview.Calls)
 	require.Equal(t, int64(5000), adminOverview.CostMicros)
-	require.Equal(t, int64(4), adminOverview.UserCount)
+	require.Equal(t, int64(5), adminOverview.UserCount)
 	require.Equal(t, int64(1), adminOverview.OrgCount)
 	require.Equal(t, int64(1), adminOverview.ChannelCount)
 	require.Equal(t, int64(1), adminOverview.ModelCount)

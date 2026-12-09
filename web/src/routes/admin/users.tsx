@@ -9,12 +9,13 @@ import { api, apiList } from '@/lib/api'
 import { buildQuery, queryKeys, useSession } from '@/lib/queries'
 import { formatDate, formatDateTime, formatMicros } from '@/lib/format'
 import { notifyError, notifySuccess } from '@/lib/notify'
-import type { AdminUser, Membership, PlatformRole } from '@/lib/types'
+import type { AdminUser, Membership, PasswordResetResult, PlatformRole } from '@/lib/types'
 import { canManageUser, platformRoleLabel, platformRoleTone } from '@/lib/roles'
 import {
   Badge,
   Button,
   Card,
+  CopyButton,
   EmptyState,
   Field,
   Input,
@@ -55,7 +56,7 @@ export function AdminUsersPage() {
   const [appliedSearch, setAppliedSearch] = useState('')
   const [page, setPage] = useState(1)
   const [resetting, setResetting] = useState<AdminUser | null>(null)
-  const [newPassword, setNewPassword] = useState('')
+  const [resetResult, setResetResult] = useState<PasswordResetResult | null>(null)
   const [detail, setDetail] = useState<AdminUser | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
 
@@ -101,12 +102,11 @@ export function AdminUsersPage() {
   })
 
   const resetPassword = useMutation({
-    mutationFn: (input: { userId: number; password: string }) =>
-      api<{ ok: boolean }>(`/admin/users/${input.userId}/reset-password`, { method: 'POST', body: { new_password: input.password } }),
-    onSuccess: () => {
+    mutationFn: (userId: number) =>
+      api<PasswordResetResult>(`/admin/users/${userId}/reset-password`, { method: 'POST' }),
+    onSuccess: (result) => {
+      setResetResult(result)
       notifySuccess(t('Password reset'))
-      setResetting(null)
-      setNewPassword('')
       invalidate()
     },
     onError: (error) => notifyError(error),
@@ -226,7 +226,7 @@ export function AdminUsersPage() {
                               >
                                 {user.status === 1 ? t('Disable') : t('Enable')}
                               </Button>
-                              <Button variant="ghost" size="sm" onClick={() => { setResetting(user); setNewPassword('') }}>
+                              <Button variant="ghost" size="sm" onClick={() => { setResetting(user); setResetResult(null) }}>
                                 <KeyRound className="size-4" aria-hidden="true" />
                                 <span className="hidden sm:inline">{t('Reset password')}</span>
                               </Button>
@@ -310,25 +310,51 @@ export function AdminUsersPage() {
       <Modal
         open={Boolean(resetting)}
         title={resetting ? t('Reset password for {{name}}', { name: resetting.display_name }) : t('Reset password')}
-        description={t('The user must change it on the next sign in.')}
-        onClose={() => setResetting(null)}
+        description={
+          resetResult
+            ? t('The temporary password is shown once. Share it securely or let the user read it from their email.')
+            : t('A random temporary password is generated and the user must change it on the next sign in.')
+        }
+        onClose={() => { setResetting(null); setResetResult(null) }}
         footer={
-          <>
-            <Button variant="outline" onClick={() => setResetting(null)}>{t('Cancel')}</Button>
-            <Button
-              variant="danger"
-              disabled={newPassword.length < 8}
-              loading={resetPassword.isPending}
-              onClick={() => resetting && resetPassword.mutate({ userId: resetting.id, password: newPassword })}
-            >
-              {t('Reset password')}
-            </Button>
-          </>
+          resetResult ? (
+            <Button onClick={() => { setResetting(null); setResetResult(null) }}>{t('Close')}</Button>
+          ) : (
+            <>
+              <Button variant="outline" onClick={() => setResetting(null)}>{t('Cancel')}</Button>
+              <Button
+                variant="danger"
+                loading={resetPassword.isPending}
+                onClick={() => resetting && resetPassword.mutate(resetting.id)}
+              >
+                <KeyRound className="size-4" aria-hidden="true" />
+                {t('Generate temporary password')}
+              </Button>
+            </>
+          )
         }
       >
-        <Field label={t('Temporary password')} htmlFor="reset-password" hint={t('At least 8 characters.')}>
-          <Input id="reset-password" type="text" value={newPassword} autoComplete="off" onChange={(event) => setNewPassword(event.target.value)} />
-        </Field>
+        {resetResult ? (
+          <div className="space-y-4">
+            <div className="rounded-lg border bg-muted/30 p-3">
+              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{t('Temporary password')}</p>
+              <p className="mt-1 break-all font-mono text-lg font-semibold">{resetResult.temporary_password}</p>
+              <div className="mt-2"><CopyButton value={resetResult.temporary_password} label={t('Copy password')} /></div>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              {resetResult.email_sent
+                ? t('The temporary password was also sent to the account email address.')
+                : t('No email was sent. The account has no email address or email delivery is not configured. Share the password securely.')}
+            </p>
+            <p className="rounded-lg border border-amber-300/60 bg-amber-50/60 p-3 text-xs text-amber-800">
+              {t('This password cannot be viewed again after this dialog closes.')}
+            </p>
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            {t('The platform generates a random password, revokes the account sessions and requires a password change at the next sign-in.')}
+          </p>
+        )}
       </Modal>
 
       <Modal

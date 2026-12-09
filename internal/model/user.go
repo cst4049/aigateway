@@ -28,6 +28,20 @@ type User struct {
 	CreatedAt          time.Time  `json:"created_at"`
 	UpdatedAt          time.Time  `json:"updated_at"`
 	LastLoginAt        *time.Time `json:"last_login_at,omitempty"`
+	// PasswordChangedAt starts the advisory password-rotation interval. It is
+	// nil for accounts created before rotation tracking existed, so those
+	// accounts are never reported as expired until they next change it.
+	PasswordChangedAt *time.Time `json:"password_changed_at,omitempty"`
+	// MFAEnabled reports whether TOTP two-factor authentication is active for
+	// this account. MFASecret is the sealed TOTP secret; it is written while
+	// enrollment is pending and cleared when MFA is disabled. Recovery hashes
+	// hold the SHA-256 hashes of unused single-use recovery codes, one per line.
+	MFAEnabled        bool   `json:"-" gorm:"not null;default:false"`
+	MFASecret         string `json:"-" gorm:"type:text;not null;default:''"`
+	MFARecoveryHashes string `json:"-" gorm:"type:text;not null;default:''"`
+	// MFALastUsedStep is the last accepted TOTP time step, so a code cannot be
+	// replayed within its validity window.
+	MFALastUsedStep int64 `json:"-" gorm:"not null;default:0"`
 }
 
 func (User) TableName() string {
