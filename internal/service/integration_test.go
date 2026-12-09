@@ -167,8 +167,6 @@ func linkModels(t *testing.T, e *env, channel *service.ChannelView, modelIDs ...
 		Provider:         channel.Provider,
 		BaseURL:          channel.BaseURL,
 		Status:           channel.Status,
-		Priority:         channel.Priority,
-		Weight:           channel.Weight,
 		ProbeEnabled:     &enabled,
 		PurchaseDiscount: channel.PurchaseDiscount,
 		SaleMultiplier:   channel.SaleMultiplier,
@@ -759,12 +757,12 @@ func TestModelChannelLinksAndUniqueness(t *testing.T) {
 
 	primary, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
 		Name: "primary", DisplayName: "Primary upstream", Provider: "openai", BaseURL: upstream.URL,
-		APIKey: "sk-primary", Status: "active", Priority: 10, Weight: 5,
+		APIKey: "sk-primary", Status: "active",
 	}, testMeta)
 	require.NoError(t, err)
 	backup, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
 		Name: "backup", DisplayName: "Backup upstream", Provider: "openai", BaseURL: upstream.URL,
-		APIKey: "sk-backup", Status: "active", Priority: 0, Weight: 100,
+		APIKey: "sk-backup", Status: "active",
 	}, testMeta)
 	require.NoError(t, err)
 
@@ -796,8 +794,7 @@ func TestModelChannelLinksAndUniqueness(t *testing.T) {
 
 	_, err = e.llm.UpdateChannel(e.platformAdmin, primary.ID, service.ChannelInput{
 		Name: primary.Name, DisplayName: primary.DisplayName, Provider: primary.Provider,
-		BaseURL: primary.BaseURL, Status: primary.Status, Priority: primary.Priority,
-		Weight: primary.Weight, Models: []int64{999999},
+		BaseURL: primary.BaseURL, Status: primary.Status, Models: []int64{999999},
 	}, testMeta)
 	requireCode(t, err, "invalid_channel_model")
 
@@ -848,8 +845,7 @@ func TestModelChannelLinksAndUniqueness(t *testing.T) {
 	// Clearing a channel's model list only removes that serving relation.
 	cleared, err := e.llm.UpdateChannel(e.platformAdmin, backup.ID, service.ChannelInput{
 		Name: backup.Name, DisplayName: backup.DisplayName, Provider: backup.Provider,
-		BaseURL: backup.BaseURL, Status: backup.Status, Priority: backup.Priority,
-		Weight: backup.Weight, Models: []int64{},
+		BaseURL: backup.BaseURL, Status: backup.Status, Models: []int64{},
 	}, testMeta)
 	require.NoError(t, err)
 	require.Zero(t, cleared.ModelCount)
@@ -1172,10 +1168,10 @@ func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	require.Equal(t, int64(9*service.MicrosPerCNY), storedOrg.BalanceMicros)
 }
 
-// A token chooses which channel serves a model: the priority strategy favors
-// the highest channel priority, the price strategy the lowest upstream
-// purchase discount.
-func TestTokenRoutingStrategySelectsChannel(t *testing.T) {
+// Model scheduling picks the channel that serves a model: the per-model policy
+// overrides the operations default, and each strategy orders the channels
+// serving the model.
+func TestModelSchedulingSelectsChannel(t *testing.T) {
 	e := setupEnv(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1190,40 +1186,51 @@ func TestTokenRoutingStrategySelectsChannel(t *testing.T) {
 	require.NoError(t, err)
 	preferred, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
 		Name: "Preferred", Provider: "openai", BaseURL: upstream.URL, APIKey: "sk-preferred",
-		Status: "active", Priority: 10, Weight: 5, PurchaseDiscount: 1,
+		Status: "active", PurchaseDiscount: 1,
 		Models: []int64{item.ID},
 	}, testMeta)
 	require.NoError(t, err)
 	cheaper, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
 		Name: "Cheaper", Provider: "openai", BaseURL: upstream.URL, APIKey: "sk-cheaper",
-		Status: "active", Priority: 0, Weight: 1, PurchaseDiscount: 0.6,
+		Status: "active", PurchaseDiscount: 0.6,
 		Models: []int64{item.ID},
 	}, testMeta)
 	require.NoError(t, err)
 
-	platformToken := func(strategy string) *model.APIToken {
-		return &model.APIToken{
-			Scope: model.ResourceScopePlatform, UserID: e.platformAdmin.ID,
-			Status: model.TokenStatusActive, RoutingStrategy: strategy,
-		}
+	token := &model.APIToken{
+		Scope: model.ResourceScopePlatform, UserID: e.platformAdmin.ID,
+		Status: model.TokenStatusActive,
 	}
-	_, channel, err := e.llm.ResolveTokenModel(platformToken(model.TokenRoutingPriority), "routing-model")
-	require.NoError(t, err)
-	require.Equal(t, preferred.ID, channel.ID, "priority favors the highest channel priority")
+	schedule := func(strategy string, channels []service.SchedulingChannelInput) {
+		t.Helper()
+		_, err := e.llm.UpdateModelScheduling(e.platformAdmin, item.ID, service.ModelSchedulingInput{
+			Strategy: strategy, Channels: channels,
+		}, testMeta)
+		require.NoError(t, err)
+	}
+	resolve := func() *model.Channel {
+		t.Helper()
+		_, channel, err := e.llm.ResolveTokenModel(token, "routing-model")
+		require.NoError(t, err)
+		return channel
+	}
 
-	_, channel, err = e.llm.ResolveTokenModel(platformToken(model.TokenRoutingPrice), "routing-model")
-	require.NoError(t, err)
-	require.Equal(t, cheaper.ID, channel.ID, "price favors the lowest purchase discount")
+	// Without a policy the operations default (auto) applies. Without probes
+	// every channel scores the same, so the link priority tie-break keeps the
+	// first-created channel.
+	require.Equal(t, preferred.ID, resolve().ID, "the default strategy is used without a policy")
 
-	// A token without a strategy defaults to auto; without observations the
-	// priority order breaks the tie.
-	_, channel, err = e.llm.ResolveTokenModel(platformToken(""), "routing-model")
-	require.NoError(t, err)
-	require.Equal(t, preferred.ID, channel.ID)
+	schedule(model.ModelRoutingPriority, []service.SchedulingChannelInput{
+		{ChannelID: preferred.ID, Priority: 10, Weight: 5},
+		{ChannelID: cheaper.ID, Priority: 0, Weight: 1},
+	})
+	require.Equal(t, preferred.ID, resolve().ID, "priority favors the highest channel priority")
 
-	// Recent health and traffic feed the latency, stability, throughput and
-	// auto strategies. Preferred is slower and stable; cheaper is fast but
-	// failing.
+	schedule(model.ModelRoutingCost, nil)
+	require.Equal(t, cheaper.ID, resolve().ID, "cost favors the lowest effective purchase price")
+
+	// Recent health feeds the stability and auto strategies. Preferred is
+	// stable; cheaper is failing.
 	now := time.Now()
 	probes := []model.ModelProbe{
 		{ModelID: item.ID, ChannelID: preferred.ID, MeasuredAt: now.Add(-30 * time.Minute), LatencyMS: 500, Success: true},
@@ -1232,46 +1239,86 @@ func TestTokenRoutingStrategySelectsChannel(t *testing.T) {
 	for i := range probes {
 		require.NoError(t, e.db.Create(&probes[i]).Error)
 	}
-	usageRows := []model.UsageLog{
-		{ModelID: item.ID, ModelName: item.Name, ChannelID: preferred.ID, PromptTokens: 9000, CompletionTokens: 1000, LatencyMillis: 1000, Status: "success", CreatedAt: now},
-		{ModelID: item.ID, ModelName: item.Name, ChannelID: cheaper.ID, PromptTokens: 5, CompletionTokens: 5, LatencyMillis: 10000, Status: "success", CreatedAt: now},
-	}
-	for i := range usageRows {
-		require.NoError(t, e.db.Create(&usageRows[i]).Error)
-	}
+	schedule(model.ModelRoutingStability, nil)
+	require.Equal(t, preferred.ID, resolve().ID, "stability favors the highest success rate")
 
-	_, channel, err = e.llm.ResolveTokenModel(platformToken(model.TokenRoutingLatency), "routing-model")
-	require.NoError(t, err)
-	require.Equal(t, cheaper.ID, channel.ID, "latency favors the fastest recent response")
-
-	_, channel, err = e.llm.ResolveTokenModel(platformToken(model.TokenRoutingStability), "routing-model")
-	require.NoError(t, err)
-	require.Equal(t, preferred.ID, channel.ID, "stability favors the highest success rate")
-
-	_, channel, err = e.llm.ResolveTokenModel(platformToken(model.TokenRoutingThroughput), "routing-model")
-	require.NoError(t, err)
-	require.Equal(t, preferred.ID, channel.ID, "throughput favors the most tokens per second")
-
-	_, channel, err = e.llm.ResolveTokenModel(platformToken(model.TokenRoutingAuto), "routing-model")
-	require.NoError(t, err)
-	require.Equal(t, preferred.ID, channel.ID, "auto balances latency, load and success rate")
-
+	schedule(model.ModelRoutingRoundRobin, nil)
 	seen := map[int64]bool{}
 	for range 40 {
-		_, channel, err = e.llm.ResolveTokenModel(platformToken(model.TokenRoutingRoundRobin), "routing-model")
-		require.NoError(t, err)
-		seen[channel.ID] = true
+		seen[resolve().ID] = true
 	}
 	require.True(t, seen[preferred.ID] && seen[cheaper.ID], "round robin spreads calls across channels")
 
-	created, err := e.llm.CreateToken(e.platformAdmin, 0, service.TokenInput{Name: "Price key", RoutingStrategy: "PRICE"}, testMeta)
+	// Every strategy only considers the checked channels, so an unchecked
+	// channel never receives traffic.
+	schedule(model.ModelRoutingRoundRobin, []service.SchedulingChannelInput{
+		{ChannelID: preferred.ID, Priority: 0, Weight: 1},
+	})
+	for range 6 {
+		require.Equal(t, preferred.ID, resolve().ID, "unchecked channels are excluded from scheduling")
+	}
+	_, err = e.llm.UpdateModelScheduling(e.platformAdmin, item.ID, service.ModelSchedulingInput{
+		Strategy: model.ModelRoutingRoundRobin,
+		Channels: []service.SchedulingChannelInput{},
+	}, testMeta)
+	requireCode(t, err, "scheduling_channel_required")
+
+	schedule(model.ModelRoutingWeight, []service.SchedulingChannelInput{
+		{ChannelID: preferred.ID, Priority: 0, Weight: 1},
+		{ChannelID: cheaper.ID, Priority: 0, Weight: 1000},
+	})
+	cheaperPicks := 0
+	for range 40 {
+		if resolve().ID == cheaper.ID {
+			cheaperPicks++
+		}
+	}
+	require.Greater(t, cheaperPicks, 20, "weight picks channels in proportion to their weight")
+
+	// A disabled policy keeps its configuration but routes automatically
+	// across every channel until it is enabled again.
+	disabled := false
+	_, err = e.llm.UpdateModelScheduling(e.platformAdmin, item.ID, service.ModelSchedulingInput{
+		Strategy: model.ModelRoutingCost,
+		Enabled:  &disabled,
+		Channels: []service.SchedulingChannelInput{{ChannelID: cheaper.ID, Priority: 0, Weight: 100}},
+	}, testMeta)
 	require.NoError(t, err)
-	require.Equal(t, model.TokenRoutingPrice, created.Token.RoutingStrategy)
-	defaulted, err := e.llm.CreateToken(e.platformAdmin, 0, service.TokenInput{Name: "Default key"}, testMeta)
+	require.Equal(t, preferred.ID, resolve().ID, "a disabled policy routes automatically across all channels")
+
+	enabled := true
+	updated, err := e.llm.UpdateModelScheduling(e.platformAdmin, item.ID, service.ModelSchedulingInput{
+		Strategy: model.ModelRoutingCost,
+		Enabled:  &enabled,
+		Channels: []service.SchedulingChannelInput{{ChannelID: cheaper.ID, Priority: 0, Weight: 100}},
+	}, testMeta)
 	require.NoError(t, err)
-	require.Equal(t, model.TokenRoutingAuto, defaulted.Token.RoutingStrategy, "a new key defaults to automatic routing")
-	_, err = e.llm.CreateToken(e.platformAdmin, 0, service.TokenInput{Name: "Bad key", RoutingStrategy: "cheapest"}, testMeta)
+	require.True(t, updated.Enabled)
+	require.Equal(t, cheaper.ID, resolve().ID, "re-enabling a policy applies it again")
+
+	_, err = e.llm.UpdateModelScheduling(e.platformAdmin, item.ID, service.ModelSchedulingInput{Strategy: model.ModelRoutingAuto}, testMeta)
 	requireCode(t, err, "invalid_routing_strategy")
+	_, err = e.llm.UpdateModelScheduling(e.platformAdmin, item.ID, service.ModelSchedulingInput{Strategy: "cheapest"}, testMeta)
+	requireCode(t, err, "invalid_routing_strategy")
+	_, err = e.llm.UpdateModelScheduling(e.platformAdmin, item.ID, service.ModelSchedulingInput{
+		Strategy: model.ModelRoutingPriority,
+		Channels: []service.SchedulingChannelInput{{ChannelID: 999999, Priority: 1, Weight: 1}},
+	}, testMeta)
+	requireCode(t, err, "invalid_scheduling_channel")
+
+	// Deleting the configuration resets the channel order; without a policy the
+	// gateway routes automatically across all channels.
+	view, err := e.llm.DeleteModelScheduling(e.platformAdmin, item.ID, testMeta)
+	require.NoError(t, err)
+	require.False(t, view.HasPolicy)
+	require.False(t, view.Enabled)
+	require.Equal(t, model.ModelRoutingAuto, view.Strategy)
+	for _, channel := range view.Channels {
+		require.Zero(t, channel.Priority)
+		require.Equal(t, 100, channel.Weight)
+		require.True(t, channel.Scheduled)
+	}
+	require.Equal(t, preferred.ID, resolve().ID, "models without a policy route automatically across all channels")
 }
 
 // A smart route resolves an administrator-defined alias into ordered target
@@ -1419,6 +1466,117 @@ func TestSmartRouteFallsBackAcrossTargets(t *testing.T) {
 	require.True(t, service.IsRetryableUpstreamError(&service.Error{
 		Status: http.StatusBadGateway, Code: "upstream_empty", UpstreamStatus: http.StatusOK,
 	}), "an empty provider answer is worth trying on another model")
+}
+
+// A smart route orders its target models by the configured strategy. The
+// strategy only reorders models; channel routing stays with the per-model
+// scheduling policies.
+func TestSmartRouteStrategies(t *testing.T) {
+	e := setupEnv(t)
+	dear, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "strategy-dear", DisplayName: "Strategy Dear",
+		InputPrice: 3, OutputPrice: 3, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	mid, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "strategy-mid", DisplayName: "Strategy Mid",
+		InputPrice: 2, OutputPrice: 2, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	cheap, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "strategy-cheap", DisplayName: "Strategy Cheap",
+		InputPrice: 1, OutputPrice: 1, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+
+	// The configured order is dear, mid, cheap. The legacy weighted key is
+	// still accepted and stored under its new name.
+	route, err := e.llm.CreateSmartRoute(e.platformAdmin, service.SmartRouteInput{
+		Name: "multi-route", DisplayName: "Multi Route",
+		Strategy: model.SmartRouteStrategyWeighted, Status: "active",
+		Targets: []service.SmartRouteTargetInput{
+			{ModelID: dear.ID, Priority: 0, Weight: 1},
+			{ModelID: mid.ID, Priority: 1, Weight: 1},
+			{ModelID: cheap.ID, Priority: 2, Weight: 1000},
+		},
+	}, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, model.SmartRouteStrategyWeight, route.Strategy, "the legacy weighted key is stored as weight")
+
+	update := func(strategy string, weights map[int64]int) {
+		t.Helper()
+		_, err := e.llm.UpdateSmartRoute(e.platformAdmin, route.ID, service.SmartRouteInput{
+			Name: "multi-route", DisplayName: "Multi Route", Strategy: strategy, Status: "active",
+			Targets: []service.SmartRouteTargetInput{
+				{ModelID: dear.ID, Priority: 0, Weight: weights[dear.ID]},
+				{ModelID: mid.ID, Priority: 1, Weight: weights[mid.ID]},
+				{ModelID: cheap.ID, Priority: 2, Weight: weights[cheap.ID]},
+			},
+		}, testMeta)
+		require.NoError(t, err)
+	}
+	weights := map[int64]int{dear.ID: 1, mid.ID: 1, cheap.ID: 1000}
+
+	token := &model.APIToken{
+		Scope: model.ResourceScopePlatform, UserID: e.platformAdmin.ID,
+		Status: model.TokenStatusActive, AllowedModels: `["multi-route"]`,
+	}
+	resolve := func() []int64 {
+		t.Helper()
+		items, name, err := e.llm.ResolveTokenModels(token, "multi-route")
+		require.NoError(t, err)
+		require.Equal(t, "multi-route", name)
+		ids := make([]int64, 0, len(items))
+		for _, item := range items {
+			ids = append(ids, item.ID)
+		}
+		return ids
+	}
+
+	update(model.SmartRouteStrategyPriority, weights)
+	require.Equal(t, []int64{dear.ID, mid.ID, cheap.ID}, resolve(), "priority keeps the configured order")
+
+	update(model.SmartRouteStrategyCost, weights)
+	require.Equal(t, []int64{cheap.ID, mid.ID, dear.ID}, resolve(), "lowest cost first orders by input plus output price")
+
+	// Dear answered both probes, mid failed its probe, and cheap has no probes
+	// and therefore scores the 0.5 default.
+	now := time.Now()
+	probes := []model.ModelProbe{
+		{ModelID: dear.ID, ChannelID: 0, MeasuredAt: now.Add(-20 * time.Minute), LatencyMS: 100, Success: true},
+		{ModelID: dear.ID, ChannelID: 0, MeasuredAt: now.Add(-10 * time.Minute), LatencyMS: 120, Success: true},
+		{ModelID: mid.ID, ChannelID: 0, MeasuredAt: now.Add(-10 * time.Minute), LatencyMS: 500, Success: false},
+	}
+	for i := range probes {
+		require.NoError(t, e.db.Create(&probes[i]).Error)
+	}
+	update(model.SmartRouteStrategyStability, weights)
+	require.Equal(t, []int64{dear.ID, cheap.ID, mid.ID}, resolve(),
+		"most stable first uses the last hour of probes and defaults to 0.5")
+
+	update(model.SmartRouteStrategyWeight, weights)
+	weightedFirsts := make(map[int64]int, 3)
+	for range 30 {
+		weightedFirsts[resolve()[0]]++
+	}
+	require.GreaterOrEqual(t, weightedFirsts[cheap.ID], 25, "weighted picks the heavy target first")
+
+	update(model.SmartRouteStrategyRoundRobin, weights)
+	rotatedFirsts := make([]int64, 0, 9)
+	for range 9 {
+		rotatedFirsts = append(rotatedFirsts, resolve()[0])
+	}
+	require.Equal(t, []int64{
+		dear.ID, mid.ID, cheap.ID,
+		dear.ID, mid.ID, cheap.ID,
+		dear.ID, mid.ID, cheap.ID,
+	}, rotatedFirsts, "round robin rotates through the configured order")
+
+	_, err = e.llm.UpdateSmartRoute(e.platformAdmin, route.ID, service.SmartRouteInput{
+		Name: "multi-route", DisplayName: "Multi Route", Strategy: "cheapest", Status: "active",
+		Targets: []service.SmartRouteTargetInput{{ModelID: dear.ID, Weight: 100}},
+	}, testMeta)
+	requireCode(t, err, "invalid_smart_route_strategy")
 }
 
 // A member allowance is a hard cap and the only way to spend the organization

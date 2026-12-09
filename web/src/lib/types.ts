@@ -192,8 +192,6 @@ export interface Channel {
   base_url: string
   api_key_suffix: string
   status: ResourceStatus
-  priority: number
-  weight: number
   probe_enabled: boolean
   model_count: number
   models: ChannelModel[]
@@ -210,6 +208,7 @@ export interface ModelChannel {
   ratio: number
   status: ResourceStatus
   priority: number
+  weight: number
 }
 
 export interface ModelSeries {
@@ -266,7 +265,28 @@ export interface CatalogModel {
   organization_name?: string
 }
 
-export type SmartRouteStrategy = 'priority' | 'weighted'
+export type SmartRouteStrategy = 'priority' | 'round_robin' | 'weight' | 'cost' | 'stability'
+export type ModelRoutingStrategy = 'auto' | 'priority' | 'round_robin' | 'weight' | 'cost' | 'stability'
+
+export interface SchedulingChannel {
+  channel_id: number
+  channel_name: string
+  channel_display_name: string
+  channel_status: ResourceStatus
+  scheduled: boolean
+  priority: number
+  weight: number
+}
+
+export interface ModelScheduling {
+  model_id: number
+  model_name: string
+  model_display_name: string
+  strategy: ModelRoutingStrategy
+  has_policy: boolean
+  enabled: boolean
+  channels: SchedulingChannel[]
+}
 
 export interface SmartRouteTarget {
   model_id: number
@@ -348,7 +368,6 @@ export interface APIToken {
   daily_limit: number
   free: boolean
   allowed_models: string[]
-  routing_strategy: 'priority' | 'price' | 'latency' | 'stability' | 'throughput' | 'auto' | 'round_robin'
   status: 'active' | 'disabled' | 'revoked'
   expires_at?: string
   last_used_at?: string

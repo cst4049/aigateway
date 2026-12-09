@@ -96,8 +96,6 @@ func (a *App) handleTrialChat(c *gin.Context) {
 		return
 	}
 	var items []model.Model
-	var item *model.Model
-	var channel *model.Channel
 	if req.RouteID > 0 {
 		resolved, _, err := a.llm.TrialRoute(nil, req.RouteID)
 		if err != nil {
@@ -106,13 +104,11 @@ func (a *App) handleTrialChat(c *gin.Context) {
 		}
 		items = resolved
 	} else {
-		_, resolvedItem, resolvedChannel, err := a.llm.CatalogModel(req.ModelID)
+		_, resolvedItem, _, err := a.llm.CatalogModel(req.ModelID)
 		if err != nil {
 			fail(c, err)
 			return
 		}
-		item = resolvedItem
-		channel = resolvedChannel
 		items = []model.Model{*resolvedItem}
 	}
 	// Trial limits come from the operations settings; no trial key is needed.
@@ -142,12 +138,9 @@ func (a *App) handleTrialChat(c *gin.Context) {
 		}
 	}
 	var result *service.ChatResult
-	var err error
-	if req.RouteID > 0 {
-		result, _, _, _, err = a.llm.ChatCandidates(c.Request.Context(), nil, items, req.Messages, req.MaxTokens)
-	} else {
-		result, err = a.llm.Chat(c.Request.Context(), channel, item, req.Messages, req.MaxTokens)
-	}
+	// ChatCandidates also fails over across the channels serving one model,
+	// so a trial keeps working when the first upstream is unavailable.
+	result, _, _, _, err := a.llm.ChatCandidates(c.Request.Context(), nil, items, req.Messages, req.MaxTokens)
 	if err != nil {
 		fail(c, err)
 		return
@@ -585,8 +578,6 @@ type channelRequest struct {
 	BaseURL          string  `json:"base_url"`
 	APIKey           string  `json:"api_key"`
 	Status           string  `json:"status"`
-	Priority         int     `json:"priority"`
-	Weight           int     `json:"weight"`
 	ProbeEnabled     *bool   `json:"probe_enabled"`
 	PurchaseDiscount float64 `json:"purchase_discount"`
 	SaleMultiplier   float64 `json:"sale_multiplier"`
@@ -602,8 +593,6 @@ func (req channelRequest) input() service.ChannelInput {
 		BaseURL:          req.BaseURL,
 		APIKey:           req.APIKey,
 		Status:           req.Status,
-		Priority:         req.Priority,
-		Weight:           req.Weight,
 		ProbeEnabled:     req.ProbeEnabled,
 		PurchaseDiscount: req.PurchaseDiscount,
 		SaleMultiplier:   req.SaleMultiplier,
@@ -928,13 +917,12 @@ func (a *App) handleListTokens(c *gin.Context) {
 }
 
 type tokenRequest struct {
-	Name            string   `json:"name"`
-	RPM             int      `json:"rpm"`
-	DailyLimit      int      `json:"daily_limit"`
-	Free            bool     `json:"free"`
-	AllowedModels   []string `json:"allowed_models"`
-	RoutingStrategy string   `json:"routing_strategy"`
-	ExpiresDays     int      `json:"expires_days"`
+	Name          string   `json:"name"`
+	RPM           int      `json:"rpm"`
+	DailyLimit    int      `json:"daily_limit"`
+	Free          bool     `json:"free"`
+	AllowedModels []string `json:"allowed_models"`
+	ExpiresDays   int      `json:"expires_days"`
 	// BillingUserID is optional and kept for API compatibility. The console
 	// omits it so the token bills to the member who creates it.
 	BillingUserID int64 `json:"billing_user_id"`
@@ -942,14 +930,13 @@ type tokenRequest struct {
 
 func (req tokenRequest) input() service.TokenInput {
 	return service.TokenInput{
-		Name:            req.Name,
-		RPM:             req.RPM,
-		DailyLimit:      req.DailyLimit,
-		Free:            req.Free,
-		AllowedModels:   req.AllowedModels,
-		RoutingStrategy: req.RoutingStrategy,
-		ExpiresDays:     req.ExpiresDays,
-		BillingUserID:   req.BillingUserID,
+		Name:          req.Name,
+		RPM:           req.RPM,
+		DailyLimit:    req.DailyLimit,
+		Free:          req.Free,
+		AllowedModels: req.AllowedModels,
+		ExpiresDays:   req.ExpiresDays,
+		BillingUserID: req.BillingUserID,
 	}
 }
 
@@ -1207,7 +1194,6 @@ func (a *App) handleMyTrialChat(c *gin.Context) {
 		return
 	}
 	var items []model.Model
-	var item *model.Model
 	var channel *model.Channel
 	routeName := ""
 	if req.RouteID > 0 {
@@ -1232,7 +1218,6 @@ func (a *App) handleMyTrialChat(c *gin.Context) {
 			fail(c, resolveErr)
 			return
 		}
-		item = resolvedItem
 		channel = resolvedChannel
 		items = []model.Model{*resolvedItem}
 	}
@@ -1266,14 +1251,8 @@ func (a *App) handleMyTrialChat(c *gin.Context) {
 	var result *service.ChatResult
 	var served *model.Model
 	var usedChannel *model.Channel
-	attempts := 1
-	if req.RouteID > 0 {
-		result, served, usedChannel, attempts, err = a.llm.ChatCandidates(c.Request.Context(), token, items, req.Messages, req.MaxTokens)
-	} else {
-		result, err = a.llm.Chat(c.Request.Context(), channel, item, req.Messages, req.MaxTokens)
-		served = item
-		usedChannel = channel
-	}
+	var attempts int
+	result, served, usedChannel, attempts, err = a.llm.ChatCandidates(c.Request.Context(), token, items, req.Messages, req.MaxTokens)
 	if served == nil {
 		served = primary
 	}

@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"org-portal/internal/model"
 
@@ -67,18 +69,15 @@ func (s *LLMService) ResolveTokenModels(token *model.APIToken, name string) ([]m
 	return items, route.Name, nil
 }
 
-// routeModels loads the active target models of a route in call order. A
-// weighted route draws its first target by weight and keeps the configured
-// priority order for the rest.
+// routeModels loads the active target models of a route in call order. The
+// order follows the route strategy; a weighted route draws its first target by
+// weight and keeps the configured priority order for the rest.
 func (s *LLMService) routeModels(route *model.SmartRoute) ([]model.Model, error) {
 	ordered, targets, err := s.orderedRouteModels(route)
 	if err != nil {
 		return nil, err
 	}
-	if route.Strategy == model.SmartRouteStrategyWeighted {
-		return weightedRouteOrder(ordered, targets), nil
-	}
-	return ordered, nil
+	return s.orderRouteModels(route, ordered, targets)
 }
 
 // orderedRouteModels loads the active target models in the administrator's
@@ -154,6 +153,85 @@ func weightedRouteOrder(items []model.Model, targets []model.SmartRouteTarget) [
 	return ordered
 }
 
+// orderRouteModels returns the target models in call order for the route
+// strategy. The input is already in the configured priority order, which stays
+// the fallback order for every strategy.
+func (s *LLMService) orderRouteModels(route *model.SmartRoute, items []model.Model, targets []model.SmartRouteTarget) ([]model.Model, error) {
+	switch normalizeSmartRouteStrategy(route.Strategy) {
+	case model.SmartRouteStrategyRoundRobin:
+		// Targets take turns in the configured order; the counter rotates the
+		// start so every target is tried first in rotation.
+		start := int(s.nextRouteRoundRobin(route.ID) % uint64(len(items)))
+		rotated := make([]model.Model, 0, len(items))
+		rotated = append(rotated, items[start:]...)
+		rotated = append(rotated, items[:start]...)
+		return rotated, nil
+	case model.SmartRouteStrategyWeight:
+		return weightedRouteOrder(items, targets), nil
+	case model.SmartRouteStrategyCost:
+		cost := func(item model.Model) float64 { return item.InputPrice + item.OutputPrice }
+		slices.SortStableFunc(items, func(a, b model.Model) int {
+			return compareFloat(cost(a), cost(b))
+		})
+		return items, nil
+	case model.SmartRouteStrategyStability:
+		rates, err := s.routeSuccessRates(items)
+		if err != nil {
+			return nil, err
+		}
+		slices.SortStableFunc(items, func(a, b model.Model) int {
+			return compareFloat(1-rates[a.ID], 1-rates[b.ID])
+		})
+		return items, nil
+	default:
+		return items, nil
+	}
+}
+
+// routeSuccessRates aggregates the last hour of health probes per target
+// model. A model without probes scores 0.5, matching channel routing.
+func (s *LLMService) routeSuccessRates(items []model.Model) (map[int64]float64, error) {
+	rates := make(map[int64]float64, len(items))
+	ids := make([]int64, 0, len(items))
+	for _, item := range items {
+		rates[item.ID] = 0.5
+		ids = append(ids, item.ID)
+	}
+	since := time.Now().Add(-time.Hour)
+	type row struct {
+		ModelID   int64
+		Total     int64
+		Successes int64
+	}
+	var probes []row
+	if err := s.db.Model(&model.ModelProbe{}).
+		Select("model_id, COUNT(*) AS total, COUNT(*) FILTER (WHERE success) AS successes").
+		Where("model_id IN ? AND measured_at >= ?", ids, since).
+		Group("model_id").Scan(&probes).Error; err != nil {
+		return nil, err
+	}
+	for _, probe := range probes {
+		if probe.Total > 0 {
+			rates[probe.ModelID] = float64(probe.Successes) / float64(probe.Total)
+		}
+	}
+	return rates, nil
+}
+
+// nextRouteRoundRobin advances the per-route rotation counter.
+func (s *LLMService) nextRouteRoundRobin(routeID int64) uint64 {
+	value, _ := s.routeRoundRobin.LoadOrStore(routeID, new(atomic.Uint64))
+	return value.(*atomic.Uint64).Add(1) - 1
+}
+
+// normalizeSmartRouteStrategy maps the legacy weighted key to weight.
+func normalizeSmartRouteStrategy(strategy string) string {
+	if strategy == model.SmartRouteStrategyWeighted {
+		return model.SmartRouteStrategyWeight
+	}
+	return strategy
+}
+
 // tokenAllowsModel reports whether a token may call a model or route name. An
 // empty allowed-model list permits everything.
 func tokenAllowsModel(token *model.APIToken, nameKey string) bool {
@@ -170,17 +248,14 @@ func tokenAllowsModel(token *model.APIToken, nameKey string) bool {
 }
 
 // ChatRoute tries the candidate models in order and returns the first
-// successful non-streaming response. It selects a channel for each candidate
-// with the token's routing strategy; a nil token uses priority routing, which
-// is the unauthenticated trial path. A failure is only retried when another
-// model may plausibly answer; the returned attempt count feeds the call log.
+// successful non-streaming response. Within a model it tries every active
+// channel in the order the model's routing strategy resolves, so a retryable
+// upstream failure falls back to the next channel before the next model. A
+// failure is only retried when another upstream may plausibly answer; the
+// returned attempt count feeds the call log.
 func (s *LLMService) ChatRoute(ctx context.Context, token *model.APIToken, items []model.Model, req *dto.GeneralOpenAIRequest) (*ChatResult, *model.Model, *model.Channel, int, error) {
 	if req == nil || len(items) == 0 {
 		return nil, nil, nil, 0, ErrModelUnavailable
-	}
-	strategy := model.TokenRoutingPriority
-	if token != nil {
-		strategy = token.RoutingStrategy
 	}
 	attempts := 0
 	var lastErr error
@@ -189,23 +264,26 @@ func (s *LLMService) ChatRoute(ctx context.Context, token *model.APIToken, items
 	for i := range items {
 		candidate := &items[i]
 		lastItem = candidate
-		channel, err := s.SelectChannelForModel(candidate.ID, strategy)
+		channels, err := s.OrderChannelsForModel(candidate.ID)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		lastChannel = channel
-		attempts++
-		result, err := s.ChatWithRequest(ctx, channel, candidate, req)
-		if err == nil && result != nil && result.Response != nil {
-			return result, candidate, channel, attempts, nil
-		}
-		if err == nil {
-			err = ErrUpstream
-		}
-		lastErr = err
-		if !IsRetryableUpstreamError(err) {
-			break
+		for j := range channels {
+			channel := &channels[j]
+			lastChannel = channel
+			attempts++
+			result, err := s.ChatWithRequest(ctx, channel, candidate, req)
+			if err == nil && result != nil && result.Response != nil {
+				return result, candidate, channel, attempts, nil
+			}
+			if err == nil {
+				err = ErrUpstream
+			}
+			lastErr = err
+			if !IsRetryableUpstreamError(err) {
+				return nil, lastItem, lastChannel, attempts, lastErr
+			}
 		}
 	}
 	if lastErr == nil {
@@ -216,8 +294,8 @@ func (s *LLMService) ChatRoute(ctx context.Context, token *model.APIToken, items
 
 // ChatCandidates relays a plain conversation over ordered candidate models,
 // which is how the trial pages run a smart route. token may be nil for the
-// public trial; the routed call then uses priority channel selection and has no
-// billing side effects of its own.
+// public trial; the routed call then selects channels by the model's effective
+// routing strategy and has no billing side effects of its own.
 func (s *LLMService) ChatCandidates(ctx context.Context, token *model.APIToken, items []model.Model, messages []ChatMessage, requestedTokens int) (*ChatResult, *model.Model, *model.Channel, int, error) {
 	if len(items) == 0 {
 		return nil, nil, nil, 0, ErrModelUnavailable
@@ -230,7 +308,8 @@ func (s *LLMService) ChatCandidates(ctx context.Context, token *model.APIToken, 
 }
 
 // ChatRouteStream tries the candidate models in order and forwards the first
-// usable stream. Once any chunk has been handed to emit the response is
+// usable stream. Within a model it tries every active channel in the resolved
+// routing order. Once any chunk has been handed to emit the response is
 // committed, so a later failure is returned instead of falling back. An
 // attempt that already produced usage is also returned because it must be
 // settled, never retried.
@@ -251,24 +330,27 @@ func (s *LLMService) ChatRouteStream(ctx context.Context, token *model.APIToken,
 	for i := range items {
 		candidate := &items[i]
 		lastItem = candidate
-		channel, err := s.SelectChannelForModel(candidate.ID, token.RoutingStrategy)
+		channels, err := s.OrderChannelsForModel(candidate.ID)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		lastChannel = channel
-		attempts++
-		result, err := s.ChatStream(ctx, channel, candidate, req, committedEmit)
-		lastResult = result
-		if err == nil {
-			return result, candidate, channel, attempts, nil
-		}
-		lastErr = err
-		if result != nil && !result.Usage.Empty() {
-			return result, candidate, channel, attempts, err
-		}
-		if committed || !IsRetryableUpstreamError(err) {
-			break
+		for j := range channels {
+			channel := &channels[j]
+			lastChannel = channel
+			attempts++
+			result, err := s.ChatStream(ctx, channel, candidate, req, committedEmit)
+			lastResult = result
+			if err == nil {
+				return result, candidate, channel, attempts, nil
+			}
+			lastErr = err
+			if result != nil && !result.Usage.Empty() {
+				return result, candidate, channel, attempts, err
+			}
+			if committed || !IsRetryableUpstreamError(err) {
+				return lastResult, lastItem, lastChannel, attempts, lastErr
+			}
 		}
 	}
 	if lastErr == nil {
@@ -369,8 +451,8 @@ func (s *LLMService) CatalogRoute(routeID int64) (*CatalogRouteView, error) {
 // TrialRoute resolves an active smart route for a trial call. A token that
 // lists allowed models must be allowed the route alias explicitly; a nil token
 // is the unauthenticated public trial and skips that check. The returned
-// models are in call order, so a weighted route may start with a different
-// target on every call.
+// models are in call order for the route strategy, so a round robin or weighted
+// route may start with a different target on every call.
 func (s *LLMService) TrialRoute(token *model.APIToken, routeID int64) ([]model.Model, *CatalogRouteView, error) {
 	route, items, targets, view, err := s.loadRoute(routeID)
 	if err != nil {
@@ -379,8 +461,9 @@ func (s *LLMService) TrialRoute(token *model.APIToken, routeID int64) ([]model.M
 	if token != nil && !tokenAllowsModel(token, route.NameKey) {
 		return nil, nil, ErrModelUnavailable
 	}
-	if route.Strategy == model.SmartRouteStrategyWeighted {
-		items = weightedRouteOrder(items, targets)
+	items, err = s.orderRouteModels(route, items, targets)
+	if err != nil {
+		return nil, nil, err
 	}
 	return items, view, nil
 }
@@ -416,7 +499,7 @@ func catalogRouteView(route *model.SmartRoute, items []model.Model) *CatalogRout
 		Name:        route.Name,
 		DisplayName: route.DisplayName,
 		Description: route.Description,
-		Strategy:    route.Strategy,
+		Strategy:    normalizeSmartRouteStrategy(route.Strategy),
 		Targets:     targets,
 	}
 }
@@ -596,7 +679,7 @@ func (s *LLMService) smartRouteViews(routes []model.SmartRoute) ([]SmartRouteVie
 			Name:        route.Name,
 			DisplayName: route.DisplayName,
 			Description: route.Description,
-			Strategy:    route.Strategy,
+			Strategy:    normalizeSmartRouteStrategy(route.Strategy),
 			Status:      route.Status,
 			Targets:     items,
 			CreatedAt:   route.CreatedAt,
@@ -625,9 +708,10 @@ func (s *LLMService) normalizeSmartRouteInput(input SmartRouteInput) (SmartRoute
 	if input.Strategy == "" {
 		input.Strategy = model.SmartRouteStrategyPriority
 	}
+	input.Strategy = normalizeSmartRouteStrategy(input.Strategy)
 	if !model.IsSmartRouteStrategy(input.Strategy) {
 		return input, NewFieldError(400, "invalid_smart_route_strategy", "Choose a supported smart route strategy",
-			map[string]string{"strategy": "Choose priority or weighted"})
+			map[string]string{"strategy": "Choose a supported strategy"})
 	}
 	input.Status = normalizeStatus(input.Status)
 	if len(input.Targets) == 0 {

@@ -59,8 +59,6 @@ type ChannelView struct {
 	BaseURL          string             `json:"base_url"`
 	APIKeySuffix     string             `json:"api_key_suffix"`
 	Status           string             `json:"status"`
-	Priority         int                `json:"priority"`
-	Weight           int                `json:"weight"`
 	ProbeEnabled     bool               `json:"probe_enabled"`
 	ModelCount       int64              `json:"model_count"`
 	Models           []ChannelModelView `json:"models"`
@@ -79,7 +77,9 @@ type ChannelModelView struct {
 	Type        int    `json:"type"`
 }
 
-// ModelChannelView describes one channel that serves a catalog model.
+// ModelChannelView describes one channel that serves a catalog model. The
+// priority and weight belong to the model-channel relation and drive the
+// channel order for that model.
 type ModelChannelView struct {
 	ChannelID          int64   `json:"channel_id"`
 	ChannelName        string  `json:"channel_name"`
@@ -87,6 +87,7 @@ type ModelChannelView struct {
 	Ratio              float64 `json:"ratio"`
 	Status             string  `json:"status"`
 	Priority           int     `json:"priority"`
+	Weight             int     `json:"weight"`
 }
 
 type ModelView struct {
@@ -193,7 +194,6 @@ type TokenView struct {
 	DailyLimit      int        `json:"daily_limit"`
 	Free            bool       `json:"free"`
 	AllowedModels   []string   `json:"allowed_models"`
-	RoutingStrategy string     `json:"routing_strategy"`
 	Status          string     `json:"status"`
 	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
 	LastUsedAt      *time.Time `json:"last_used_at,omitempty"`
@@ -214,8 +214,6 @@ type ChannelInput struct {
 	BaseURL          string
 	APIKey           string
 	Status           string
-	Priority         int
-	Weight           int
 	ProbeEnabled     *bool
 	PurchaseDiscount float64
 	SaleMultiplier   float64
@@ -261,13 +259,12 @@ type SmartRouteTargetInput struct {
 }
 
 type TokenInput struct {
-	Name            string
-	RPM             int
-	DailyLimit      int
-	Free            bool
-	AllowedModels   []string
-	RoutingStrategy string
-	ExpiresDays     int
+	Name          string
+	RPM           int
+	DailyLimit    int
+	Free          bool
+	AllowedModels []string
+	ExpiresDays   int
 	// BillingUserID is optional. Organization tokens bill to this active member
 	// when set; zero means the creator pays. The console leaves it at zero.
 	BillingUserID int64
@@ -320,6 +317,13 @@ type LLMService struct {
 	// inflight counts the calls currently running on each channel so the auto
 	// routing strategy can prefer channels with spare capacity.
 	inflight sync.Map
+	// roundRobin stores the per-model rotation counter used by the round robin
+	// routing strategy.
+	roundRobin sync.Map
+	// routeRoundRobin stores the per-route rotation counter used by the round
+	// robin smart route strategy. It is separate from roundRobin so model and
+	// route IDs never share a counter.
+	routeRoundRobin sync.Map
 }
 
 func NewLLMService(db *gorm.DB, audit *AuditService, orgs *OrgService, settings *SettingsService, secret []byte, timeout time.Duration, usdToCNY float64) *LLMService {

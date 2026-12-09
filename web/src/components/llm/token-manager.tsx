@@ -10,7 +10,7 @@ import { queryKeys } from '@/lib/queries'
 import { formatDate } from '@/lib/format'
 import type { APIToken, CatalogModel, CatalogRoute, TokenCreated } from '@/lib/types'
 import { notifyError, notifySuccess } from '@/lib/notify'
-import { Badge, Button, Card, ConfirmDialog, CopyButton, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, statusTone } from '@/components/ui'
+import { Badge, Button, Card, ConfirmDialog, CopyButton, EmptyState, Field, Input, Modal, PageHeader, Spinner, statusTone } from '@/components/ui'
 import { cn } from '@/lib/utils'
 
 const tokenSchema = z.object({
@@ -20,25 +20,9 @@ const tokenSchema = z.object({
   free: z.boolean(),
   expires_days: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-365 days').max(365, 'Use 0-365 days'),
   allowed_models: z.array(z.string()),
-  routing_strategy: z.enum(['priority', 'price', 'latency', 'stability', 'throughput', 'auto', 'round_robin']),
 })
 
 type TokenValues = z.infer<typeof tokenSchema>
-
-// Routing strategies are shown in the order users are expected to pick them.
-const routingStrategies = [
-  { value: 'auto', label: 'Automatic (recommended)' },
-  { value: 'price', label: 'Lowest price first' },
-  { value: 'latency', label: 'Lowest latency first' },
-  { value: 'stability', label: 'Most stable first' },
-  { value: 'throughput', label: 'Highest throughput first' },
-  { value: 'round_robin', label: 'Round robin' },
-  { value: 'priority', label: 'Priority first' },
-] as const
-
-function routingStrategyLabel(strategy: string): string {
-  return routingStrategies.find((option) => option.value === strategy)?.label ?? 'Automatic (recommended)'
-}
 
 function tokenStatusLabel(status: APIToken['status']): string {
   if (status === 'disabled') return 'Disabled'
@@ -53,7 +37,6 @@ const emptyToken: TokenValues = {
   free: false,
   expires_days: 0,
   allowed_models: [],
-  routing_strategy: 'auto',
 }
 
 const number = (value: unknown) => (value === '' || value === null ? 0 : Number(value))
@@ -100,7 +83,6 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
         daily_limit: values.daily_limit,
         free: values.free,
         allowed_models: values.allowed_models,
-        routing_strategy: values.routing_strategy,
         expires_days: values.expires_days,
       }
       if (editing) {
@@ -171,7 +153,6 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
       free: token.free,
       expires_days: 0,
       allowed_models: token.allowed_models,
-      routing_strategy: token.routing_strategy,
     })
     setFormOpen(true)
   }
@@ -239,7 +220,6 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
                   <th className="px-5 py-3 font-medium">{t('Token')}</th>
                   <th className="px-5 py-3 font-medium">{t('Limits')}</th>
                   <th className="px-5 py-3 font-medium">{t('Allowed models')}</th>
-                  <th className="px-5 py-3 font-medium">{t('Routing')}</th>
                   <th className="px-5 py-3 font-medium">{t('Expires')}</th>
                   <th className="px-5 py-3 font-medium">{t('Status')}</th>
                   <th className="px-5 py-3 text-right font-medium">{t('Actions')}</th>
@@ -275,9 +255,6 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
                       ) : (
                         <span className="text-xs text-muted-foreground">{token.allowed_models.join(', ')}</span>
                       )}
-                    </td>
-                    <td className="px-5 py-3 text-xs text-muted-foreground">
-                      {t(routingStrategyLabel(token.routing_strategy))}
                     </td>
                     <td className="px-5 py-3 text-xs text-muted-foreground">
                       {token.expires_at ? formatDate(token.expires_at, i18n.language) : t('Never')}
@@ -353,13 +330,6 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
               <p className="mt-1 text-xs text-muted-foreground">{t('Marks requests made with this token as free of charge.')}</p>
             </div>
           ) : null}
-          <Field label={t('Channel routing')} htmlFor="token-routing" hint={t('Choose how the channel is picked when several channels serve the same model.')}>
-            <Select id="token-routing" {...form.register('routing_strategy')}>
-              {routingStrategies.map((option) => (
-                <option key={option.value} value={option.value}>{t(option.label)}</option>
-              ))}
-            </Select>
-          </Field>
           <div>
             <p className="mb-1.5 text-sm font-medium">{t('Allowed models')}</p>
             <p className="mb-2 text-xs text-muted-foreground">{t('Leave all unselected to allow every model available to this token.')}</p>

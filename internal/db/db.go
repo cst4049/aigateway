@@ -127,6 +127,7 @@ func Migrate(gdb *gorm.DB) error {
 		&model.ChannelModel{},
 		&model.SmartRoute{},
 		&model.SmartRouteTarget{},
+		&model.ModelRoutingPolicy{},
 		&model.APIToken{},
 		&model.ModelProbe{},
 		&model.QuotaAllocation{},

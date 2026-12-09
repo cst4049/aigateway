@@ -15,10 +15,9 @@ import (
 const settingRoleMenus = "role_menu_permissions"
 const settingRoleMenusVersion = "role_menu_permissions_version"
 
-// roleMenuVersion 2 introduced the operations settings, announcement settings
-// and system alert menus. Stored matrices from earlier releases are merged with
-// the new operations defaults once.
-const roleMenuVersion = 2
+// roleMenuVersion 3 introduced the smart scheduling menu. Stored matrices from
+// earlier releases are merged with the new operations defaults once.
+const roleMenuVersion = 3
 
 // legacyMenuAdminModelComparison was retired when model comparison moved to the
 // public trial. Stored permission matrices may still name it, so it is stripped
@@ -35,6 +34,7 @@ const (
 	MenuAdminModels               = "admin.models"
 	MenuAdminChannels             = "admin.channels"
 	MenuAdminRoutes               = "admin.routes"
+	MenuAdminScheduling           = "admin.scheduling"
 	MenuAdminOrganizations        = "admin.organizations"
 	MenuAdminUsers                = "admin.users"
 	MenuAdminRecharges            = "admin.recharges"
@@ -82,6 +82,7 @@ var adminMenuKeys = []string{
 	MenuAdminModels,
 	MenuAdminChannels,
 	MenuAdminRoutes,
+	MenuAdminScheduling,
 	MenuAdminOrganizations,
 	MenuAdminUsers,
 	MenuAdminRecharges,
@@ -104,6 +105,7 @@ var opsAdminMenuKeys = []string{
 	MenuAdminModels,
 	MenuAdminChannels,
 	MenuAdminRoutes,
+	MenuAdminScheduling,
 	MenuAdminOrganizations,
 	MenuAdminUsers,
 	MenuAdminRecharges,
@@ -302,6 +304,7 @@ func loadRoleMenus(value string, version int) map[string][]string {
 			MenuAdminAudit,
 			MenuAdminAnnouncementSettings,
 			MenuAdminSystemAlerts,
+			MenuAdminScheduling,
 		} {
 			if !slices.Contains(opsMenus, key) {
 				opsMenus = append(opsMenus, key)

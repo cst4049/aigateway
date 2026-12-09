@@ -6,6 +6,7 @@ import { ArrowRight, Boxes, Route as RouteIcon, Search, Sparkles, Wand2 } from '
 import { api } from '@/lib/api'
 import { queryKeys, usePublicSession } from '@/lib/queries'
 import { billingModeLabel, formatCompactNumber, formatPrice, modelTypeLabel } from '@/lib/format'
+import { smartRouteStrategyLabelKey } from '@/lib/routing'
 import type { CatalogModel, CatalogRoute } from '@/lib/types'
 import { Badge, Button, Card, EmptyState, Input, Spinner } from '@/components/ui'
 
@@ -175,7 +176,7 @@ function RouteCard(props: { route: CatalogRoute; signInRequired: boolean }) {
         </div>
 
         <div className="mt-3 flex flex-wrap items-center gap-1.5">
-          <Badge tone="neutral">{t(route.strategy === 'weighted' ? 'Weighted' : 'Priority')}</Badge>
+          <Badge tone="neutral">{t(smartRouteStrategyLabelKey[route.strategy])}</Badge>
           <Badge tone="neutral">{t('{{count}} target models', { count: route.targets.length })}</Badge>
         </div>
 

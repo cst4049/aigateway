@@ -221,6 +221,9 @@ func (s *LLMService) deleteModel(actor *model.User, scope string, owner, modelID
 		if err := tx.Where("model_id = ?", item.ID).Delete(&model.SmartRouteTarget{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("model_id = ?", item.ID).Delete(&model.ModelRoutingPolicy{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Delete(&item).Error; err != nil {
 			return err
 		}
@@ -270,10 +273,11 @@ func (s *LLMService) modelChannelViews(scope string, owner int64, modelIDs []int
 		Name        string
 		DisplayName string
 		Priority    int
+		Weight      int
 	}
 	var rows []row
 	query := s.db.Table("channel_models AS cm").
-		Select("cm.model_id, cm.channel_id, cm.ratio, cm.status, c.name, c.display_name, c.priority").
+		Select("cm.model_id, cm.channel_id, cm.ratio, cm.status, c.name, c.display_name, cm.priority, cm.weight").
 		Joins("JOIN channels AS c ON c.id = cm.channel_id").
 		Where("cm.model_id IN ?", modelIDs)
 	if scope == model.ResourceScopeUser {
@@ -281,7 +285,7 @@ func (s *LLMService) modelChannelViews(scope string, owner int64, modelIDs []int
 	} else {
 		query = query.Where("c.scope = ? AND c.organization_id = ?", scope, owner)
 	}
-	if err := query.Order("c.priority DESC, c.weight DESC, cm.ratio ASC, cm.id ASC").Scan(&rows).Error; err != nil {
+	if err := query.Order("cm.priority DESC, cm.weight DESC, cm.ratio ASC, cm.id ASC").Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	for _, item := range rows {
@@ -292,6 +296,7 @@ func (s *LLMService) modelChannelViews(scope string, owner int64, modelIDs []int
 			Ratio:              item.Ratio,
 			Status:             item.Status,
 			Priority:           item.Priority,
+			Weight:             item.Weight,
 		})
 	}
 	return views, nil

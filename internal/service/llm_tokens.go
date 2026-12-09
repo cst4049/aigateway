@@ -168,20 +168,19 @@ func (s *LLMService) createToken(actor *model.User, scope string, owner int64, i
 	}
 	raw := tokenKeyPrefix + mustRandomToken(tokenKeyBytes)
 	token := model.APIToken{
-		Scope:           scope,
-		OrganizationID:  organizationID,
-		UnitID:          unitID,
-		UserID:          actor.ID,
-		BillingUserID:   billingUserID,
-		Name:            input.Name,
-		KeyHash:         security.SHA256Hex(raw),
-		KeyPrefix:       raw[:tokenDisplayKeyPrefix],
-		RPM:             input.RPM,
-		DailyLimit:      input.DailyLimit,
-		Free:            input.Free,
-		AllowedModels:   encodeAllowedModels(input.AllowedModels),
-		RoutingStrategy: input.RoutingStrategy,
-		Status:          model.TokenStatusActive,
+		Scope:          scope,
+		OrganizationID: organizationID,
+		UnitID:         unitID,
+		UserID:         actor.ID,
+		BillingUserID:  billingUserID,
+		Name:           input.Name,
+		KeyHash:        security.SHA256Hex(raw),
+		KeyPrefix:      raw[:tokenDisplayKeyPrefix],
+		RPM:            input.RPM,
+		DailyLimit:     input.DailyLimit,
+		Free:           input.Free,
+		AllowedModels:  encodeAllowedModels(input.AllowedModels),
+		Status:         model.TokenStatusActive,
 	}
 	if input.ExpiresDays > 0 {
 		expires := time.Now().Add(time.Duration(input.ExpiresDays) * 24 * time.Hour)
@@ -193,7 +192,7 @@ func (s *LLMService) createToken(actor *model.User, scope string, owner int64, i
 	s.audit.Record(actor, s.orgPtr(scope, owner), "token.create", "token", itoa(token.ID), map[string]any{
 		"name": token.Name, "rpm": token.RPM, "daily_limit": token.DailyLimit,
 		"free": token.Free, "billing_user_id": token.BillingUserID,
-		"unit_id": token.UnitID, "routing_strategy": token.RoutingStrategy,
+		"unit_id": token.UnitID,
 	}, meta)
 	return &TokenCreatedView{Token: s.tokenView(&token), Key: raw}, nil
 }
@@ -234,13 +233,12 @@ func (s *LLMService) updateToken(actor *model.User, scope string, owner, tokenID
 		return nil, err
 	}
 	err = s.db.Model(&token).Updates(map[string]any{
-		"name":             input.Name,
-		"rpm":              input.RPM,
-		"daily_limit":      input.DailyLimit,
-		"free":             input.Free,
-		"billing_user_id":  billingUserID,
-		"allowed_models":   encodeAllowedModels(input.AllowedModels),
-		"routing_strategy": input.RoutingStrategy,
+		"name":            input.Name,
+		"rpm":             input.RPM,
+		"daily_limit":     input.DailyLimit,
+		"free":            input.Free,
+		"billing_user_id": billingUserID,
+		"allowed_models":  encodeAllowedModels(input.AllowedModels),
 	}).Error
 	if err != nil {
 		return nil, err
@@ -251,11 +249,9 @@ func (s *LLMService) updateToken(actor *model.User, scope string, owner, tokenID
 	token.Free = input.Free
 	token.BillingUserID = billingUserID
 	token.AllowedModels = encodeAllowedModels(input.AllowedModels)
-	token.RoutingStrategy = input.RoutingStrategy
 	s.audit.Record(actor, s.orgPtr(scope, owner), "token.update", "token", itoa(token.ID), map[string]any{
 		"name": token.Name, "rpm": token.RPM, "daily_limit": token.DailyLimit,
-		"billing_user_id":  token.BillingUserID,
-		"routing_strategy": token.RoutingStrategy,
+		"billing_user_id": token.BillingUserID,
 	}, meta)
 	view := s.tokenView(&token)
 	return &view, nil
@@ -390,13 +386,6 @@ func normalizeTokenInput(input TokenInput) (TokenInput, error) {
 	if input.BillingUserID < 0 {
 		return input, ErrInvalidBillingUser
 	}
-	input.RoutingStrategy = strings.ToLower(strings.TrimSpace(input.RoutingStrategy))
-	if input.RoutingStrategy == "" {
-		input.RoutingStrategy = model.TokenRoutingAuto
-	}
-	if !model.IsTokenRoutingStrategy(input.RoutingStrategy) {
-		return input, NewFieldError(400, "invalid_routing_strategy", "Choose a supported channel routing strategy", map[string]string{"routing_strategy": "Choose price, latency, stability, throughput, auto, round robin or priority"})
-	}
 	if len(input.AllowedModels) > maxAllowedModels {
 		return input, NewFieldError(400, "too_many_models", "At most 50 models can be allowed", map[string]string{"allowed_models": "Select at most 50 models"})
 	}
@@ -425,29 +414,24 @@ func tokenView(token *model.APIToken) TokenView {
 	if token.DailyUsedDate != time.Now().UTC().Format("2006-01-02") {
 		used = 0
 	}
-	strategy := token.RoutingStrategy
-	if strategy == "" {
-		strategy = model.TokenRoutingPriority
-	}
 	return TokenView{
-		ID:              token.ID,
-		Scope:           token.Scope,
-		OrganizationID:  token.OrganizationID,
-		UnitID:          token.UnitID,
-		UserID:          token.UserID,
-		BillingUserID:   token.BillingUserID,
-		Name:            token.Name,
-		KeyPrefix:       token.KeyPrefix,
-		RPM:             token.RPM,
-		DailyLimit:      token.DailyLimit,
-		Free:            token.Free,
-		AllowedModels:   decodeAllowedModels(token.AllowedModels),
-		RoutingStrategy: strategy,
-		Status:          token.Status,
-		ExpiresAt:       token.ExpiresAt,
-		LastUsedAt:      token.LastUsedAt,
-		DailyUsedCount:  used,
-		CreatedAt:       token.CreatedAt,
+		ID:             token.ID,
+		Scope:          token.Scope,
+		OrganizationID: token.OrganizationID,
+		UnitID:         token.UnitID,
+		UserID:         token.UserID,
+		BillingUserID:  token.BillingUserID,
+		Name:           token.Name,
+		KeyPrefix:      token.KeyPrefix,
+		RPM:            token.RPM,
+		DailyLimit:     token.DailyLimit,
+		Free:           token.Free,
+		AllowedModels:  decodeAllowedModels(token.AllowedModels),
+		Status:         token.Status,
+		ExpiresAt:      token.ExpiresAt,
+		LastUsedAt:     token.LastUsedAt,
+		DailyUsedCount: used,
+		CreatedAt:      token.CreatedAt,
 	}
 }
 
@@ -590,7 +574,7 @@ func (s *LLMService) ResolveTokenModel(token *model.APIToken, name string) (*mod
 			return nil, nil, ErrModelUnavailable
 		}
 	}
-	channel, err := s.SelectChannelForModel(item.ID, token.RoutingStrategy)
+	channel, err := s.SelectChannelForModel(item.ID)
 	if err != nil {
 		return nil, nil, err
 	}

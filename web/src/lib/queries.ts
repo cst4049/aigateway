@@ -15,6 +15,7 @@ export const queryKeys = {
   channels: (apiBase: string) => ['llm', 'channels', apiBase] as const,
   managedModels: (apiBase: string) => ['llm', 'models', apiBase] as const,
   smartRoutes: ['llm', 'routes'] as const,
+  scheduling: ['llm', 'scheduling'] as const,
   modelSeries: ['llm', 'series'] as const,
   tokens: (apiBase: string) => ['llm', 'tokens', apiBase] as const,
   wallet: ['me', 'wallet'] as const,

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { ArrowLeft, Boxes, ShieldCheck, Sparkles } from 'lucide-react'
 import { api } from '@/lib/api'
 import { queryKeys, usePublicSession } from '@/lib/queries'
+import { smartRouteStrategyLabelKey } from '@/lib/routing'
 import type { CatalogRoute, ChatReply } from '@/lib/types'
 import { Badge, Button, Card, CardBody, EmptyState, Spinner } from '@/components/ui'
 import { TrialChat, TrialSignInRequired } from '@/components/trial-chat'
@@ -71,7 +72,7 @@ function RouteSummary(props: { route: CatalogRoute }) {
           </div>
           <p className="mt-1 font-mono text-xs text-muted-foreground">{route.name}</p>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <Badge tone="neutral">{t(route.strategy === 'weighted' ? 'Weighted' : 'Priority')}</Badge>
+            <Badge tone="neutral">{t(smartRouteStrategyLabelKey[route.strategy])}</Badge>
             <Badge tone="neutral">{t('{{count}} target models', { count: route.targets.length })}</Badge>
           </div>
         </div>

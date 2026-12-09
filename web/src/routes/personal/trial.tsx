@@ -7,6 +7,7 @@ import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import { errorText } from '@/i18n'
 import { billingModeLabel, formatPrice, modelTypeLabel } from '@/lib/format'
+import { smartRouteStrategyLabelKey } from '@/lib/routing'
 import type { APIToken, CatalogModel, CatalogRoute, ChatReply } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, CopyButton, EmptyState, PageHeader, Select, Spinner } from '@/components/ui'
 import { TrialChat } from '@/components/trial-chat'
@@ -297,7 +298,7 @@ function RouteFacts(props: { route: CatalogRoute }) {
           </div>
           <p className="font-mono text-xs text-muted-foreground">{route.name}</p>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            <Badge tone="neutral">{t(route.strategy === 'weighted' ? 'Weighted' : 'Priority')}</Badge>
+            <Badge tone="neutral">{t(smartRouteStrategyLabelKey[route.strategy])}</Badge>
             <Badge tone="neutral">{t('{{count}} target models', { count: route.targets.length })}</Badge>
           </div>
         </div>

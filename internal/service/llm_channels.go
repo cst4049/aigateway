@@ -29,7 +29,7 @@ func (s *LLMService) ListChannels(actor *model.User) ([]ChannelView, error) {
 
 func (s *LLMService) listChannels(scope string, owner int64) ([]ChannelView, error) {
 	var channels []model.Channel
-	if err := applyScope(s.db.Model(&model.Channel{}), scope, owner).Order("priority DESC, name ASC").Find(&channels).Error; err != nil {
+	if err := applyScope(s.db.Model(&model.Channel{}), scope, owner).Order("name ASC").Find(&channels).Error; err != nil {
 		return nil, err
 	}
 	ids := make([]int64, 0, len(channels))
@@ -113,18 +113,38 @@ func (s *LLMService) resolveChannelModels(scope string, owner int64, ids []int64
 	return models, nil
 }
 
+// replaceChannelModels rewrites the models a channel serves. Scheduling
+// settings live on the model-channel relation, so links that stay keep their
+// priority, weight, scheduled flag and ratio when a channel is edited.
 func replaceChannelModels(tx *gorm.DB, channelID int64, models []model.Model) error {
+	var existing []model.ChannelModel
+	if err := tx.Where("channel_id = ?", channelID).Find(&existing).Error; err != nil {
+		return err
+	}
+	byModel := make(map[int64]model.ChannelModel, len(existing))
+	for _, link := range existing {
+		byModel[link.ModelID] = link
+	}
 	if err := tx.Where("channel_id = ?", channelID).Delete(&model.ChannelModel{}).Error; err != nil {
 		return err
 	}
 	rows := make([]model.ChannelModel, 0, len(models))
 	for _, item := range models {
-		rows = append(rows, model.ChannelModel{
+		row := model.ChannelModel{
 			ChannelID: channelID,
 			ModelID:   item.ID,
 			Ratio:     1,
+			Weight:    100,
+			Scheduled: true,
 			Status:    model.ResourceStatusActive,
-		})
+		}
+		if link, ok := byModel[item.ID]; ok {
+			row.Ratio = link.Ratio
+			row.Priority = link.Priority
+			row.Weight = link.Weight
+			row.Scheduled = link.Scheduled
+		}
+		rows = append(rows, row)
 	}
 	if len(rows) == 0 {
 		return nil
@@ -183,8 +203,6 @@ func (s *LLMService) createChannel(actor *model.User, scope string, owner int64,
 		APIKeyEncrypted:  sealed,
 		APIKeySuffix:     security.SecretSuffix(input.APIKey),
 		Status:           input.Status,
-		Priority:         input.Priority,
-		Weight:           input.Weight,
 		ProbeEnabled:     *input.ProbeEnabled,
 		PurchaseDiscount: input.PurchaseDiscount,
 		SaleMultiplier:   input.SaleMultiplier,
@@ -254,8 +272,6 @@ func (s *LLMService) updateChannel(actor *model.User, scope string, owner, chann
 			"provider":          input.Provider,
 			"base_url":          input.BaseURL,
 			"status":            input.Status,
-			"priority":          input.Priority,
-			"weight":            input.Weight,
 			"probe_enabled":     *input.ProbeEnabled,
 			"purchase_discount": input.PurchaseDiscount,
 			"sale_multiplier":   input.SaleMultiplier,
@@ -280,8 +296,6 @@ func (s *LLMService) updateChannel(actor *model.User, scope string, owner, chann
 			channel.APIKeySuffix = security.SecretSuffix(input.APIKey)
 		}
 		channel.Status = input.Status
-		channel.Priority = input.Priority
-		channel.Weight = input.Weight
 		channel.ProbeEnabled = *input.ProbeEnabled
 		channel.PurchaseDiscount = input.PurchaseDiscount
 		channel.SaleMultiplier = input.SaleMultiplier
@@ -413,12 +427,6 @@ func normalizeChannelInput(input ChannelInput, creating bool) (ChannelInput, err
 	if len([]rune(input.Description)) > 256 {
 		return input, NewFieldError(400, "description_too_long", "Description is too long", map[string]string{"description": "Use at most 256 characters"})
 	}
-	if input.Priority < -1000 || input.Priority > 1000 {
-		return input, NewFieldError(400, "invalid_priority", "Priority must be between -1000 and 1000", map[string]string{"priority": "Use -1000 to 1000"})
-	}
-	if input.Weight < 0 || input.Weight > 1000 {
-		return input, NewFieldError(400, "invalid_weight", "Weight must be between 0 and 1000", map[string]string{"weight": "Use 0 to 1000"})
-	}
 	input.Provider = strings.ToLower(strings.TrimSpace(input.Provider))
 	if input.Provider == "" {
 		input.Provider = model.ChannelProviderOpenAI
@@ -494,8 +502,6 @@ func channelView(channel *model.Channel, models []ChannelModelView) ChannelView 
 		BaseURL:          channel.BaseURL,
 		APIKeySuffix:     channel.APIKeySuffix,
 		Status:           channel.Status,
-		Priority:         channel.Priority,
-		Weight:           channel.Weight,
 		ProbeEnabled:     channel.ProbeEnabled,
 		ModelCount:       int64(len(models)),
 		Models:           models,

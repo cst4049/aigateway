@@ -217,6 +217,7 @@ var adminMenuPaths = []struct {
 	{"/admin/model-series", service.MenuAdminModels},
 	{"/admin/channels", service.MenuAdminChannels},
 	{"/admin/routes", service.MenuAdminRoutes},
+	{"/admin/scheduling", service.MenuAdminScheduling},
 	{"/admin/organizations", service.MenuAdminOrganizations},
 	{"/admin/applications", service.MenuAdminOrganizations},
 	{"/admin/users", service.MenuAdminUsers},

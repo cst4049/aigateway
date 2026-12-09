@@ -18,24 +18,24 @@ const (
 	TokenStatusDisabled = "disabled"
 	TokenStatusRevoked  = "revoked"
 
-	// Routing strategies decide which channel serves a model when several
-	// active channels provide it.
-	TokenRoutingPriority   = "priority"
-	TokenRoutingPrice      = "price"
-	TokenRoutingLatency    = "latency"
-	TokenRoutingStability  = "stability"
-	TokenRoutingThroughput = "throughput"
-	TokenRoutingAuto       = "auto"
-	TokenRoutingRoundRobin = "round_robin"
+	// Model routing strategies decide which channel serves a model when
+	// several active channels provide it. A model with an enabled policy uses
+	// that strategy and its selected channels; every other model uses auto
+	// across all of its active channels.
+	ModelRoutingAuto       = "auto"
+	ModelRoutingPriority   = "priority"
+	ModelRoutingRoundRobin = "round_robin"
+	ModelRoutingWeight     = "weight"
+	ModelRoutingCost       = "cost"
+	ModelRoutingStability  = "stability"
 )
 
-// IsTokenRoutingStrategy reports whether a strategy is supported. The empty
+// IsModelRoutingStrategy reports whether a strategy is supported. The empty
 // string is not accepted here; callers normalize it to the default first.
-func IsTokenRoutingStrategy(strategy string) bool {
+func IsModelRoutingStrategy(strategy string) bool {
 	switch strategy {
-	case TokenRoutingPriority, TokenRoutingPrice, TokenRoutingLatency,
-		TokenRoutingStability, TokenRoutingThroughput, TokenRoutingAuto,
-		TokenRoutingRoundRobin:
+	case ModelRoutingAuto, ModelRoutingPriority, ModelRoutingRoundRobin,
+		ModelRoutingWeight, ModelRoutingCost, ModelRoutingStability:
 		return true
 	default:
 		return false
@@ -43,17 +43,27 @@ func IsTokenRoutingStrategy(strategy string) bool {
 }
 
 // Smart route strategies decide how a route orders its target models. Priority
-// tries targets in configured order and falls back after a retryable failure.
-// Weighted picks the first target by weight, then falls back in priority order.
+// tries targets in configured order, round robin rotates through that order,
+// weight draws the first target by weight, cost prefers the cheapest model and
+// stability prefers the model with the best recent health results. Every
+// strategy falls back to the next target after a retryable failure.
 const (
-	SmartRouteStrategyPriority = "priority"
+	SmartRouteStrategyPriority   = "priority"
+	SmartRouteStrategyRoundRobin = "round_robin"
+	SmartRouteStrategyWeight     = "weight"
+	SmartRouteStrategyCost       = "cost"
+	SmartRouteStrategyStability  = "stability"
+	// SmartRouteStrategyWeighted is the legacy name of the weight strategy.
 	SmartRouteStrategyWeighted = "weighted"
 )
 
-// IsSmartRouteStrategy reports whether a route strategy is supported.
+// IsSmartRouteStrategy reports whether a route strategy is supported. The
+// legacy weighted key is accepted so existing rows keep working.
 func IsSmartRouteStrategy(strategy string) bool {
 	switch strategy {
-	case SmartRouteStrategyPriority, SmartRouteStrategyWeighted:
+	case SmartRouteStrategyPriority, SmartRouteStrategyRoundRobin,
+		SmartRouteStrategyWeight, SmartRouteStrategyCost,
+		SmartRouteStrategyStability, SmartRouteStrategyWeighted:
 		return true
 	default:
 		return false
@@ -107,10 +117,6 @@ type Channel struct {
 	APIKeyEncrypted string `json:"-" gorm:"type:text;not null"`
 	APIKeySuffix    string `json:"api_key_suffix" gorm:"size:8;not null"`
 	Status          string `json:"status" gorm:"size:16;not null"`
-	// Priority and Weight order channels that serve the same model. Higher
-	// priority wins; among equal priorities the higher weight is preferred.
-	Priority int `json:"priority" gorm:"not null;default:0"`
-	Weight   int `json:"weight" gorm:"not null;default:0"`
 	// ProbeEnabled excludes a channel from health measurement.
 	ProbeEnabled bool `json:"probe_enabled" gorm:"not null;default:true"`
 	// PurchaseDiscount is the multiplier paid to the upstream provider, for
@@ -186,12 +192,20 @@ func (Model) TableName() string {
 
 // ChannelModel links a catalog model to an upstream channel. Ratio is the
 // channel-specific cost multiplier for this model: a lower ratio is preferred
-// when several active channels can serve the same model.
+// when several active channels can serve the same model. Priority and Weight
+// belong to the model-channel relation, so the same channel can be primary for
+// one model and backup for another.
 type ChannelModel struct {
-	ID        int64     `json:"id" gorm:"primaryKey;autoIncrement"`
-	ChannelID int64     `json:"channel_id" gorm:"not null;index;uniqueIndex:idx_channel_model,priority:1"`
-	ModelID   int64     `json:"model_id" gorm:"not null;index;uniqueIndex:idx_channel_model,priority:2"`
-	Ratio     float64   `json:"ratio" gorm:"not null;default:1"`
+	ID        int64   `json:"id" gorm:"primaryKey;autoIncrement"`
+	ChannelID int64   `json:"channel_id" gorm:"not null;index;uniqueIndex:idx_channel_model,priority:1"`
+	ModelID   int64   `json:"model_id" gorm:"not null;index;uniqueIndex:idx_channel_model,priority:2"`
+	Ratio     float64 `json:"ratio" gorm:"not null;default:1"`
+	Priority  int     `json:"priority" gorm:"not null;default:0"`
+	Weight    int     `json:"weight" gorm:"not null;default:100"`
+	// Scheduled marks whether the link may serve this model when the gateway
+	// picks a channel. Links keep their priority and weight when scheduled is
+	// cleared so re-enabling restores the previous configuration.
+	Scheduled bool      `json:"scheduled" gorm:"not null;default:true"`
 	Status    string    `json:"status" gorm:"size:16;not null"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -240,6 +254,25 @@ func (SmartRouteTarget) TableName() string {
 	return "smart_route_targets"
 }
 
+// ModelRoutingPolicy overrides the automatic channel selection for one model.
+// Only models with an explicit policy get a row; a missing, disabled or
+// automatic row means auto applies across all active channels.
+type ModelRoutingPolicy struct {
+	ID       int64  `json:"id" gorm:"primaryKey;autoIncrement"`
+	ModelID  int64  `json:"model_id" gorm:"not null;uniqueIndex"`
+	Strategy string `json:"strategy" gorm:"size:16;not null;default:'auto'"`
+	// Enabled keeps the saved strategy and channel selection without applying
+	// them. A disabled policy behaves like a missing one.
+	Enabled   bool      `json:"enabled" gorm:"not null;default:true"`
+	CreatedBy int64     `json:"created_by" gorm:"not null;default:0"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (ModelRoutingPolicy) TableName() string {
+	return "model_routing_policies"
+}
+
 // APIToken is a hashed credential for the OpenAI-compatible endpoint. Only
 // the hash and a short prefix are stored.
 type APIToken struct {
@@ -263,21 +296,15 @@ type APIToken struct {
 	BillingUserID int64 `json:"billing_user_id" gorm:"not null;default:0"`
 	// Trial is retained only so existing databases keep their column. Trial
 	// limits now come from the operations settings, so no token carries it.
-	Trial         bool   `json:"-" gorm:"not null;default:false"`
-	AllowedModels string `json:"allowed_models" gorm:"size:2000"`
-	// RoutingStrategy picks the channel when several serve the model. Price
-	// compares channel purchase prices, latency favors the fastest recent
-	// response, stability favors the highest success rate, throughput favors the
-	// most tokens per second, auto balances load and response time, and
-	// round_robin picks a random active channel. Priority is the legacy default.
-	RoutingStrategy string     `json:"routing_strategy" gorm:"size:16;not null;default:'priority'"`
-	Status          string     `json:"status" gorm:"size:16;not null"`
-	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
-	LastUsedAt      *time.Time `json:"last_used_at,omitempty"`
-	DailyUsedDate   string     `json:"daily_used_date" gorm:"size:10"`
-	DailyUsedCount  int        `json:"daily_used_count" gorm:"not null;default:0"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	Trial          bool       `json:"-" gorm:"not null;default:false"`
+	AllowedModels  string     `json:"allowed_models" gorm:"size:2000"`
+	Status         string     `json:"status" gorm:"size:16;not null"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	LastUsedAt     *time.Time `json:"last_used_at,omitempty"`
+	DailyUsedDate  string     `json:"daily_used_date" gorm:"size:10"`
+	DailyUsedCount int        `json:"daily_used_count" gorm:"not null;default:0"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 func (APIToken) TableName() string {

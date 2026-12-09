@@ -43,6 +43,7 @@ import { AdminAuditPage } from '@/routes/admin/audit'
 import { AdminChannelsPage } from '@/routes/admin/channels'
 import { AdminModelsPage } from '@/routes/admin/models'
 import { AdminRoutesPage } from '@/routes/admin/routes'
+import { AdminSchedulingPage } from '@/routes/admin/scheduling'
 import { AdminBrandingPage } from '@/routes/admin/branding'
 import { AdminPermissionsPage } from '@/routes/admin/permissions'
 import { AdminSettingsPage } from '@/routes/admin/settings'
@@ -461,6 +462,12 @@ const adminRoutesRoute = createRoute({
   component: AdminRoutesPage,
 })
 
+const adminSchedulingRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'scheduling',
+  component: AdminSchedulingPage,
+})
+
 const adminMonitorRoute = createRoute({
   getParentRoute: () => adminLayoutRoute,
   path: 'monitor',
@@ -534,6 +541,7 @@ const routeTree = rootRoute.addChildren([
         adminChannelsRoute,
         adminModelsRoute,
         adminRoutesRoute,
+        adminSchedulingRoute,
         adminMonitorRoute,
         adminSystemAlertsRoute,
         adminAnnouncementSettingsRoute,

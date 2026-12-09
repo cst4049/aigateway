@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { ArrowDown, ArrowUp, Pencil, Plus, Route as RouteIcon, Trash2, X } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
+import { smartRouteStrategies, smartRouteStrategyHintKey, smartRouteStrategyLabelKey, smartRouteTargetHintKey } from '@/lib/routing'
 import type { ManagedModel, SmartRoute } from '@/lib/types'
 import { notifyError, notifySuccess } from '@/lib/notify'
 import { Badge, Button, Card, CardHeader, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, Textarea, statusTone } from '@/components/ui'
@@ -23,7 +24,7 @@ const routeSchema = z.object({
     .regex(/^[A-Za-z0-9._:/@+-]{1,64}$/, 'Use letters, numbers or . _ : / @ + -'),
   display_name: z.string().trim().min(1, 'Use 1-64 characters').max(64, 'Use 1-64 characters'),
   description: z.string().max(255, 'Use at most 255 characters'),
-  strategy: z.enum(['priority', 'weighted']),
+  strategy: z.enum(smartRouteStrategies),
   status: z.enum(['active', 'disabled']),
   targets: z
     .array(targetSchema)
@@ -169,6 +170,9 @@ export function SmartRouteManager(props: { apiBase: string }) {
 
   const submit = form.handleSubmit((values) => save.mutate(values))
   const strategy = form.watch('strategy')
+  // Only the weight strategy uses per-target weights; every other strategy
+  // tries the target models strictly in the configured row order.
+  const showWeight = strategy === 'weight'
   const list = routes.data ?? []
   const targetsError = form.formState.errors.targets
   const targetsMessage = !targetsError || Array.isArray(targetsError)
@@ -220,7 +224,7 @@ export function SmartRouteManager(props: { apiBase: string }) {
                       {route.description ? <p className="mt-1 text-[11px] text-muted-foreground">{route.description}</p> : null}
                     </td>
                     <td className="px-5 py-3">
-                      <Badge tone="accent">{t(route.strategy === 'weighted' ? 'Weighted' : 'Priority')}</Badge>
+                      <Badge tone="accent">{t(smartRouteStrategyLabelKey[route.strategy])}</Badge>
                     </td>
                     <td className="px-5 py-3">
                       {route.targets.length === 0 ? (
@@ -230,7 +234,7 @@ export function SmartRouteManager(props: { apiBase: string }) {
                           {route.targets.map((target, index) => (
                             <span key={target.model_id} className="flex items-center gap-1">
                               {index > 0 ? <span className="text-muted-foreground" aria-hidden="true">→</span> : null}
-                              <span title={`${target.name} · ${t('Weight')} ${target.weight}`}>
+                              <span title={route.strategy === 'weight' ? `${target.name} · ${t('Weight')} ${target.weight}` : target.name}>
                                 <Badge tone="neutral">
                                   {index + 1}. {target.display_name || target.name}
                                 </Badge>
@@ -299,11 +303,12 @@ export function SmartRouteManager(props: { apiBase: string }) {
             <Field
               label={t('Strategy')}
               htmlFor="route-strategy"
-              hint={t('Priority tries targets in order. Weighted picks the first target by weight, then falls back in order.')}
+              hint={t(smartRouteStrategyHintKey[strategy])}
             >
               <Select id="route-strategy" {...form.register('strategy')}>
-                <option value="priority">{t('Priority')}</option>
-                <option value="weighted">{t('Weighted')}</option>
+                {smartRouteStrategies.map((option) => (
+                  <option key={option} value={option}>{t(smartRouteStrategyLabelKey[option])}</option>
+                ))}
               </Select>
             </Field>
             <Field label={t('Status')} htmlFor="route-status" hint={t('Disabled routes stay configured but reject calls.')}>
@@ -319,9 +324,7 @@ export function SmartRouteManager(props: { apiBase: string }) {
               <div>
                 <p className="text-sm font-medium">{t('Target models')}</p>
                 <p className="text-xs text-muted-foreground">
-                  {strategy === 'weighted'
-                    ? t('Lower rows are fallbacks. Weight affects only the first pick.')
-                    : t('The gateway tries these models from top to bottom.')}
+                  {t(smartRouteTargetHintKey[strategy])}
                 </p>
               </div>
               <Button type="button" variant="outline" size="sm" onClick={addTarget} disabled={targets.fields.length >= 50}>
@@ -339,7 +342,7 @@ export function SmartRouteManager(props: { apiBase: string }) {
                 const fieldError = form.formState.errors.targets?.[index]
                 return (
                   <div key={field.id} className="rounded-xl border p-3">
-                    <div className="grid items-end gap-2 sm:grid-cols-[minmax(0,1fr)_120px_auto]">
+                    <div className={`grid items-end gap-2 ${showWeight ? 'sm:grid-cols-[minmax(0,1fr)_120px_auto]' : 'sm:grid-cols-[minmax(0,1fr)_auto]'}`}>
                       <Field
                         label={t('Model')}
                         htmlFor={`route-target-${index}`}
@@ -357,19 +360,21 @@ export function SmartRouteManager(props: { apiBase: string }) {
                           ))}
                         </Select>
                       </Field>
-                      <Field
-                        label={t('Weight')}
-                        htmlFor={`route-target-weight-${index}`}
-                        error={fieldError?.weight?.message ? t(fieldError.weight.message) : undefined}
-                      >
-                        <Input
-                          id={`route-target-weight-${index}`}
-                          type="number"
-                          min={1}
-                          max={10000}
-                          {...form.register(`targets.${index}.weight`, { valueAsNumber: true })}
-                        />
-                      </Field>
+                      {showWeight ? (
+                        <Field
+                          label={t('Weight')}
+                          htmlFor={`route-target-weight-${index}`}
+                          error={fieldError?.weight?.message ? t(fieldError.weight.message) : undefined}
+                        >
+                          <Input
+                            id={`route-target-weight-${index}`}
+                            type="number"
+                            min={1}
+                            max={10000}
+                            {...form.register(`targets.${index}.weight`, { valueAsNumber: true })}
+                          />
+                        </Field>
+                      ) : null}
                       <div className="flex gap-1 pb-0.5">
                         <Button
                           type="button"

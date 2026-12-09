@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -73,7 +74,7 @@ func (s *LLMService) modelChannelSummary(modelIDs []int64) (map[int64]string, ma
 		Select("cm.model_id, c.provider").
 		Joins("JOIN channels AS c ON c.id = cm.channel_id").
 		Where("cm.model_id IN ? AND cm.status = ? AND c.status = ?", modelIDs, model.ResourceStatusActive, model.ResourceStatusActive).
-		Order("c.priority DESC, c.weight DESC, cm.ratio ASC, cm.id ASC").
+		Order("cm.priority DESC, cm.weight DESC, cm.ratio ASC, cm.id ASC").
 		Scan(&rows).Error; err != nil {
 		return nil, nil, err
 	}
@@ -109,16 +110,11 @@ func makeCatalogModelView(item *model.Model, provider string, channelCount int) 
 	}
 }
 
-// channelRoutingMetric aggregates recent observations for one channel serving
-// a model. Probe data records health measurements; usage data records real
-// traffic and includes the token throughput of successful calls.
+// channelRoutingMetric aggregates recent health observations for one channel
+// serving a model.
 type channelRoutingMetric struct {
-	probes        int64
-	successes     int64
-	avgLatencyMS  float64
-	tokens        int64
-	latencyMillis int64
-	inflight      int64
+	probes    int64
+	successes int64
 }
 
 func (m channelRoutingMetric) successRate() float64 {
@@ -128,167 +124,204 @@ func (m channelRoutingMetric) successRate() float64 {
 	return float64(m.successes) / float64(m.probes)
 }
 
-func (m channelRoutingMetric) tokensPerSecond() float64 {
-	if m.latencyMillis <= 0 {
-		return 0
+// SelectChannelForModel returns the first channel in the failover order for a
+// model. Callers that can retry use OrderChannelsForModel instead.
+func (s *LLMService) SelectChannelForModel(modelID int64) (*model.Channel, error) {
+	channels, err := s.OrderChannelsForModel(modelID)
+	if err != nil {
+		return nil, err
 	}
-	return float64(m.tokens) / (float64(m.latencyMillis) / 1000)
+	return &channels[0], nil
 }
 
-// SelectChannelForModel picks an active channel serving a model according to
-// the token's routing strategy. Price compares the effective upstream price
-// (purchase discount times the model ratio). Latency, stability, throughput and
-// auto use the last hour of probes and real traffic; auto additionally prefers
-// channels without calls in flight. Round robin picks a random active channel
-// and priority keeps the legacy priority/weight order.
-func (s *LLMService) SelectChannelForModel(modelID int64, strategy string) (*model.Channel, error) {
-	var candidates []model.Channel
-	if err := s.db.Model(&model.Channel{}).
+// OrderChannelsForModel returns the active channels serving a model in the
+// order the effective routing strategy says to try them. The model's own
+// policy wins; without one the operations default strategy applies. The full
+// list is the failover order, so callers retry the next channel after a
+// retryable upstream failure.
+func (s *LLMService) OrderChannelsForModel(modelID int64) ([]model.Channel, error) {
+	policy := s.enabledRoutingPolicy(modelID)
+	query := s.db.Model(&model.Channel{}).
 		Joins("JOIN channel_models AS cm ON cm.channel_id = channels.id").
 		Where("cm.model_id = ? AND cm.status = ? AND channels.status = ?",
-			modelID, model.ResourceStatusActive, model.ResourceStatusActive).
-		Find(&candidates).Error; err != nil {
+			modelID, model.ResourceStatusActive, model.ResourceStatusActive)
+	if policy != nil {
+		// An enabled policy only considers the channels selected for scheduling.
+		query = query.Where("cm.scheduled = ?", true)
+	}
+	var candidates []model.Channel
+	if err := query.Find(&candidates).Error; err != nil {
 		return nil, err
 	}
 	if len(candidates) == 0 {
 		return nil, ErrModelUnavailable
 	}
-	if strategy == model.TokenRoutingRoundRobin {
-		return &candidates[rand.IntN(len(candidates))], nil
+	links, err := s.modelChannelLinks(modelID)
+	if err != nil {
+		return nil, err
 	}
-	ratios := s.modelChannelRatios(modelID)
-	price := func(channel model.Channel) float64 {
-		ratio := ratios[channel.ID]
+	type candidate struct {
+		channel  model.Channel
+		priority int
+		weight   int
+		ratio    float64
+		key      float64
+	}
+	items := make([]candidate, 0, len(candidates))
+	for _, channel := range candidates {
+		link := links[channel.ID]
+		ratio := link.Ratio
 		if ratio <= 0 {
 			ratio = 1
 		}
-		discount := channel.PurchaseDiscount
+		items = append(items, candidate{
+			channel:  channel,
+			priority: link.Priority,
+			weight:   link.Weight,
+			ratio:    ratio,
+		})
+	}
+	byPriority := func(a, b candidate) int {
+		if a.priority != b.priority {
+			return b.priority - a.priority
+		}
+		if a.weight != b.weight {
+			return b.weight - a.weight
+		}
+		if a.ratio != b.ratio {
+			return compareFloat(a.ratio, b.ratio)
+		}
+		return compareInt64(a.channel.ID, b.channel.ID)
+	}
+	cost := func(item candidate) float64 {
+		discount := item.channel.PurchaseDiscount
 		if discount <= 0 {
 			discount = 1
 		}
-		return discount * ratio
+		return discount * item.ratio
 	}
-	byPriority := func(a, b model.Channel) int {
-		if a.Priority != b.Priority {
-			return b.Priority - a.Priority
-		}
-		if a.Weight != b.Weight {
-			return b.Weight - a.Weight
-		}
-		if price(a) != price(b) {
-			return compareFloat(price(a), price(b))
-		}
-		return compareInt64(a.ID, b.ID)
+	strategy := model.ModelRoutingAuto
+	if policy != nil {
+		strategy = policy.Strategy
 	}
 	switch strategy {
-	case model.TokenRoutingPrice:
-		slices.SortStableFunc(candidates, func(a, b model.Channel) int {
-			if price(a) != price(b) {
-				return compareFloat(price(a), price(b))
+	case model.ModelRoutingRoundRobin:
+		// Round robin ignores priority and weight: the selected channels take
+		// turns in a stable name order, and the counter rotates the start.
+		slices.SortStableFunc(items, func(a, b candidate) int {
+			if a.channel.Name != b.channel.Name {
+				return strings.Compare(a.channel.Name, b.channel.Name)
+			}
+			return compareInt64(a.channel.ID, b.channel.ID)
+		})
+		start := int(s.nextRoundRobin(modelID) % uint64(len(items)))
+		items = append(items[start:], items[:start]...)
+	case model.ModelRoutingWeight:
+		for index := range items {
+			weight := items[index].weight
+			if weight <= 0 {
+				weight = 1
+			}
+			// Efraimidis-Spirakis: a channel with weight w gets key U^(1/w).
+			// Sorting keys descending samples channels without replacement in
+			// proportion to their weights.
+			items[index].key = math.Pow(rand.Float64(), 1/float64(weight))
+		}
+		slices.SortStableFunc(items, func(a, b candidate) int {
+			if a.key != b.key {
+				return compareFloat(b.key, a.key)
 			}
 			return byPriority(a, b)
 		})
-	case model.TokenRoutingLatency, model.TokenRoutingStability,
-		model.TokenRoutingThroughput, model.TokenRoutingAuto:
+	case model.ModelRoutingCost:
+		slices.SortStableFunc(items, func(a, b candidate) int {
+			if left, right := cost(a), cost(b); left != right {
+				return compareFloat(left, right)
+			}
+			return byPriority(a, b)
+		})
+	case model.ModelRoutingPriority:
+		slices.SortStableFunc(items, byPriority)
+	case model.ModelRoutingStability, model.ModelRoutingAuto:
 		metrics, err := s.channelRoutingMetrics(modelID)
 		if err != nil {
 			return nil, err
 		}
-		score := func(channel model.Channel) float64 {
-			metric := metrics[channel.ID]
-			switch strategy {
-			case model.TokenRoutingLatency:
-				if metric.probes == 0 {
-					return 1e9
-				}
-				return metric.avgLatencyMS
-			case model.TokenRoutingStability:
+		score := func(item candidate) float64 {
+			metric := metrics[item.channel.ID]
+			if strategy == model.ModelRoutingStability {
 				return 1 - metric.successRate()
-			case model.TokenRoutingThroughput:
-				return -metric.tokensPerSecond()
-			default: // auto
-				latency := metric.avgLatencyMS
-				if metric.probes == 0 {
-					latency = 1200
-				}
-				return latency + float64(metric.inflight)*150 + (1-metric.successRate())*3000
 			}
+			return float64(s.channelInflight(item.channel.ID))*100 + (1-metric.successRate())*1000
 		}
-		slices.SortStableFunc(candidates, func(a, b model.Channel) int {
+		slices.SortStableFunc(items, func(a, b candidate) int {
 			if left, right := score(a), score(b); left != right {
 				return compareFloat(left, right)
 			}
 			return byPriority(a, b)
 		})
 	default:
-		slices.SortStableFunc(candidates, byPriority)
+		slices.SortStableFunc(items, byPriority)
 	}
-	return &candidates[0], nil
+	channels := make([]model.Channel, 0, len(items))
+	for _, item := range items {
+		channels = append(channels, item.channel)
+	}
+	return channels, nil
 }
 
-// modelChannelRatios maps a channel to the price ratio it charges for a model.
-func (s *LLMService) modelChannelRatios(modelID int64) map[int64]float64 {
-	type row struct {
-		ChannelID int64
-		Ratio     float64
+// enabledRoutingPolicy returns the model policy only when it is enabled and
+// carries a real strategy. A missing or disabled policy means automatic
+// routing across all active channels.
+func (s *LLMService) enabledRoutingPolicy(modelID int64) *model.ModelRoutingPolicy {
+	var policy model.ModelRoutingPolicy
+	if err := s.db.Where("model_id = ?", modelID).First(&policy).Error; err != nil {
+		return nil
 	}
-	var rows []row
-	_ = s.db.Model(&model.ChannelModel{}).
-		Select("channel_id, ratio").
-		Where("model_id = ? AND status = ?", modelID, model.ResourceStatusActive).
-		Scan(&rows).Error
-	ratios := make(map[int64]float64, len(rows))
-	for _, item := range rows {
-		ratios[item.ChannelID] = item.Ratio
+	if !policy.Enabled || !model.IsModelRoutingStrategy(policy.Strategy) || policy.Strategy == model.ModelRoutingAuto {
+		return nil
 	}
-	return ratios
+	return &policy
 }
 
-// channelRoutingMetrics gathers the last hour of health probes and real usage
-// for a model, plus the calls currently in flight on each channel.
+// nextRoundRobin advances the per-model rotation counter.
+func (s *LLMService) nextRoundRobin(modelID int64) uint64 {
+	value, _ := s.roundRobin.LoadOrStore(modelID, new(atomic.Uint64))
+	return value.(*atomic.Uint64).Add(1) - 1
+}
+
+// modelChannelLinks maps a channel to its settings for one model.
+func (s *LLMService) modelChannelLinks(modelID int64) (map[int64]model.ChannelModel, error) {
+	var links []model.ChannelModel
+	if err := s.db.Where("model_id = ? AND status = ?", modelID, model.ResourceStatusActive).
+		Find(&links).Error; err != nil {
+		return nil, err
+	}
+	result := make(map[int64]model.ChannelModel, len(links))
+	for _, link := range links {
+		result[link.ChannelID] = link
+	}
+	return result, nil
+}
+
+// channelRoutingMetrics gathers the last hour of health probes for a model.
 func (s *LLMService) channelRoutingMetrics(modelID int64) (map[int64]channelRoutingMetric, error) {
 	since := time.Now().Add(-time.Hour)
-	metrics := make(map[int64]channelRoutingMetric)
 	type probeRow struct {
-		ChannelID  int64
-		Total      int64
-		Successes  int64
-		AvgLatency float64
+		ChannelID int64
+		Total     int64
+		Successes int64
 	}
 	var probes []probeRow
 	if err := s.db.Model(&model.ModelProbe{}).
-		Select("channel_id, COUNT(*) AS total, COUNT(*) FILTER (WHERE success) AS successes, COALESCE(AVG(latency_ms), 0) AS avg_latency").
+		Select("channel_id, COUNT(*) AS total, COUNT(*) FILTER (WHERE success) AS successes").
 		Where("model_id = ? AND measured_at >= ?", modelID, since).
 		Group("channel_id").Scan(&probes).Error; err != nil {
 		return nil, err
 	}
+	metrics := make(map[int64]channelRoutingMetric, len(probes))
 	for _, item := range probes {
-		metrics[item.ChannelID] = channelRoutingMetric{
-			probes: item.Total, successes: item.Successes, avgLatencyMS: item.AvgLatency,
-		}
-	}
-	type usageRow struct {
-		ChannelID  int64
-		Tokens     int64
-		LatencySum int64
-	}
-	var usage []usageRow
-	if err := s.db.Model(&model.UsageLog{}).
-		Select("channel_id, COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens, COALESCE(SUM(latency_millis), 0) AS latency_sum").
-		Where("model_id = ? AND status = ? AND created_at >= ?", modelID, "success", since).
-		Group("channel_id").Scan(&usage).Error; err != nil {
-		return nil, err
-	}
-	for _, item := range usage {
-		metric := metrics[item.ChannelID]
-		metric.tokens = item.Tokens
-		metric.latencyMillis = item.LatencySum
-		metrics[item.ChannelID] = metric
-	}
-	for channelID := range metrics {
-		metric := metrics[channelID]
-		metric.inflight = s.channelInflight(channelID)
-		metrics[channelID] = metric
+		metrics[item.ChannelID] = channelRoutingMetric{probes: item.Total, successes: item.Successes}
 	}
 	return metrics, nil
 }
@@ -342,7 +375,7 @@ func (s *LLMService) CatalogModel(modelID int64) (*CatalogModelView, *model.Mode
 	if item.Scope != model.ResourceScopePlatform || item.Status != model.ResourceStatusActive {
 		return nil, nil, nil, ErrModelUnavailable
 	}
-	channel, err := s.SelectChannelForModel(item.ID, model.TokenRoutingPriority)
+	channel, err := s.SelectChannelForModel(item.ID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -386,7 +419,7 @@ func (s *LLMService) TrialModelForToken(token *model.APIToken, modelID int64) (*
 			return nil, nil, nil, ErrModelUnavailable
 		}
 	}
-	channel, err := s.SelectChannelForModel(item.ID, token.RoutingStrategy)
+	channel, err := s.SelectChannelForModel(item.ID)
 	if err != nil {
 		return nil, nil, nil, err
 	}

@@ -11,6 +11,7 @@ export const MenuKeys = {
   adminModels: 'admin.models',
   adminChannels: 'admin.channels',
   adminRoutes: 'admin.routes',
+  adminScheduling: 'admin.scheduling',
   adminOrganizations: 'admin.organizations',
   adminUsers: 'admin.users',
   adminRecharges: 'admin.recharges',
@@ -72,6 +73,7 @@ const modelMenuItems: MenuDefinition[] = [
   { key: MenuKeys.adminModels, label: 'Model management', to: '/admin/models' },
   { key: MenuKeys.adminChannels, label: 'Channel management', to: '/admin/channels' },
   { key: MenuKeys.adminRoutes, label: 'Smart routes', to: '/admin/routes' },
+  { key: MenuKeys.adminScheduling, label: 'Smart scheduling', to: '/admin/scheduling' },
 ]
 
 const operationsMenuItems: MenuDefinition[] = [
@@ -247,6 +249,7 @@ const routeMenus: { prefix: string; menu: MenuKey }[] = [
   { prefix: '/admin/model-series', menu: MenuKeys.adminModels },
   { prefix: '/admin/channels', menu: MenuKeys.adminChannels },
   { prefix: '/admin/routes', menu: MenuKeys.adminRoutes },
+  { prefix: '/admin/scheduling', menu: MenuKeys.adminScheduling },
   { prefix: '/admin/organizations', menu: MenuKeys.adminOrganizations },
   { prefix: '/admin/applications', menu: MenuKeys.adminOrganizations },
   { prefix: '/admin/users', menu: MenuKeys.adminUsers },

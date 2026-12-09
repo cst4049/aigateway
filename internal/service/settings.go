@@ -25,6 +25,10 @@ const (
 	// in usage_payloads. It is deliberately off by default because prompts and
 	// completions may contain sensitive user content.
 	settingStoreRequestPayloads = "store_request_payloads"
+	// settingDefaultModelRoutingStrategy is no longer editable. It is kept so
+	// stored rows from before the routing policy rework are ignored quietly
+	// instead of failing the numeric parser.
+	settingDefaultModelRoutingStrategy = "default_model_routing_strategy"
 
 	// Login security settings. Session lifetimes are stored in minutes and
 	// hours so administrators can tune them without a restart; both are
@@ -295,6 +299,10 @@ func (s *SettingsService) apply(key, value string, roleMenuVersion int) {
 			return
 		}
 		s.values.TrialRequireLogin = parsed
+		return
+	case settingDefaultModelRoutingStrategy:
+		// Retained so databases written before the routing policy rework keep
+		// loading; automatic routing is now the fixed fallback.
 		return
 	case settingMFAPolicy:
 		policy := strings.TrimSpace(value)

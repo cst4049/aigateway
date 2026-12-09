@@ -31,8 +31,6 @@ const channelSchema = z.object({
     }, 'Use an http:// or https:// URL'),
   api_key: z.string(),
   status: z.enum(['active', 'disabled']),
-  priority: z.number({ message: 'Enter a number' }).int().min(-1000, 'Use a priority between -1000 and 1000').max(1000, 'Use a priority between -1000 and 1000'),
-  weight: z.number({ message: 'Enter a number' }).int().min(0, 'Use a weight between 0 and 1000').max(1000, 'Use a weight between 0 and 1000'),
   probe_enabled: z.boolean(),
   purchase_discount: z.number({ message: 'Enter a number' }).min(0.01, 'Use a multiplier between 0.01 and 1').max(1, 'Use a multiplier between 0.01 and 1'),
   sale_multiplier: z.number({ message: 'Enter a number' }).min(0.01, 'Use a multiplier between 0.01 and 10').max(10, 'Use a multiplier between 0.01 and 10'),
@@ -49,8 +47,6 @@ const emptyChannel: ChannelValues = {
   base_url: '',
   api_key: '',
   status: 'active',
-  priority: 0,
-  weight: 0,
   probe_enabled: true,
   purchase_discount: 1,
   sale_multiplier: 1,
@@ -58,7 +54,6 @@ const emptyChannel: ChannelValues = {
 }
 
 const number = (value: unknown) => (value === '' || value === null ? 1 : Number(value))
-const integer = (value: unknown) => (value === '' || value === null ? 0 : Number(value))
 
 export function ChannelManager(props: { apiBase: string }) {
   const { t } = useTranslation()
@@ -96,8 +91,6 @@ export function ChannelManager(props: { apiBase: string }) {
         base_url: values.base_url,
         api_key: values.api_key.trim(),
         status: values.status,
-        priority: values.priority,
-        weight: values.weight,
         probe_enabled: values.probe_enabled,
         purchase_discount: values.purchase_discount,
         sale_multiplier: values.sale_multiplier,
@@ -154,8 +147,6 @@ export function ChannelManager(props: { apiBase: string }) {
       base_url: channel.base_url,
       api_key: '',
       status: channel.status,
-      priority: channel.priority,
-      weight: channel.weight,
       probe_enabled: channel.probe_enabled,
       purchase_discount: channel.purchase_discount,
       sale_multiplier: channel.sale_multiplier,
@@ -215,7 +206,6 @@ export function ChannelManager(props: { apiBase: string }) {
                   <th className="px-5 py-3 font-medium">{t('Channel')}</th>
                   <th className="px-5 py-3 font-medium">{t('API key')}</th>
                   <th className="px-5 py-3 font-medium">{t('Models')}</th>
-                  <th className="px-5 py-3 font-medium">{t('Routing')}</th>
                   <th className="px-5 py-3 font-medium">{t('Purchase discount')}</th>
                   <th className="px-5 py-3 font-medium">{t('Sale multiplier')}</th>
                   <th className="px-5 py-3 font-medium">{t('Status')}</th>
@@ -247,11 +237,6 @@ export function ChannelManager(props: { apiBase: string }) {
                         </div>
                       )}
                     </td>
-                    <td className="px-5 py-3">
-                      <p className="text-xs tabular-nums">{t('Priority')}: {channel.priority}</p>
-                      <p className="text-xs tabular-nums">{t('Weight')}: {channel.weight}</p>
-                      {!channel.probe_enabled ? <p className="text-[11px] text-muted-foreground">{t('Probe disabled')}</p> : null}
-                    </td>
                     <td className="px-5 py-3 tabular-nums">
                       <Badge tone={channel.purchase_discount < 1 ? 'success' : 'neutral'}>× {channel.purchase_discount.toFixed(2)}</Badge>
                     </td>
@@ -260,6 +245,7 @@ export function ChannelManager(props: { apiBase: string }) {
                     </td>
                     <td className="px-5 py-3">
                       <Badge tone={statusTone(channel.status)}>{t(channel.status === 'active' ? 'Active' : 'Disabled')}</Badge>
+                      {!channel.probe_enabled ? <p className="text-[11px] text-muted-foreground">{t('Probe disabled')}</p> : null}
                     </td>
                     <td className="px-5 py-3">
                       <div className="flex justify-end gap-1">
@@ -323,20 +309,12 @@ export function ChannelManager(props: { apiBase: string }) {
           <Field label={t('Base URL')} htmlFor="channel-base-url" hint={provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.example.com/v1'} error={form.formState.errors.base_url?.message ? t(form.formState.errors.base_url.message) : undefined}>
             <Input id="channel-base-url" inputMode="url" placeholder="https://api.example.com/v1" {...form.register('base_url')} />
           </Field>
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Field label={t('Priority')} htmlFor="channel-priority" hint={t('Higher priority channels are tried first.')} error={form.formState.errors.priority?.message ? t(form.formState.errors.priority.message) : undefined}>
-              <Input id="channel-priority" type="number" step="1" min={-1000} max={1000} {...form.register('priority', { setValueAs: integer })} />
-            </Field>
-            <Field label={t('Weight')} htmlFor="channel-weight" hint={t('Breaks ties between equal priorities.')} error={form.formState.errors.weight?.message ? t(form.formState.errors.weight.message) : undefined}>
-              <Input id="channel-weight" type="number" step="1" min={0} max={1000} {...form.register('weight', { setValueAs: integer })} />
-            </Field>
-            <Field label={t('Health probe')} htmlFor="channel-probe">
-              <label className="flex h-10 items-center gap-2 text-sm">
-                <input id="channel-probe" type="checkbox" className="size-4 accent-foreground" {...form.register('probe_enabled')} />
-                {t('Probe enabled')}
-              </label>
-            </Field>
-          </div>
+          <Field label={t('Health probe')} htmlFor="channel-probe">
+            <label className="flex h-10 items-center gap-2 text-sm">
+              <input id="channel-probe" type="checkbox" className="size-4 accent-foreground" {...form.register('probe_enabled')} />
+              {t('Probe enabled')}
+            </label>
+          </Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field
               label={t('Purchase discount')}
