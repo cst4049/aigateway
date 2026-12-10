@@ -919,6 +919,7 @@ func (a *App) handleListTokens(c *gin.Context) {
 type tokenRequest struct {
 	Name          string   `json:"name"`
 	RPM           int      `json:"rpm"`
+	TPM           int      `json:"tpm"`
 	DailyLimit    int      `json:"daily_limit"`
 	Free          bool     `json:"free"`
 	AllowedModels []string `json:"allowed_models"`
@@ -932,6 +933,7 @@ func (req tokenRequest) input() service.TokenInput {
 	return service.TokenInput{
 		Name:          req.Name,
 		RPM:           req.RPM,
+		TPM:           req.TPM,
 		DailyLimit:    req.DailyLimit,
 		Free:          req.Free,
 		AllowedModels: req.AllowedModels,

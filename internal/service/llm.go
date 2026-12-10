@@ -191,6 +191,9 @@ type TokenView struct {
 	Name            string     `json:"name"`
 	KeyPrefix       string     `json:"key_prefix"`
 	RPM             int        `json:"rpm"`
+	TPM             int        `json:"tpm"`
+	EffectiveRPM    int        `json:"effective_rpm"`
+	EffectiveTPM    int        `json:"effective_tpm"`
 	DailyLimit      int        `json:"daily_limit"`
 	Free            bool       `json:"free"`
 	AllowedModels   []string   `json:"allowed_models"`
@@ -259,8 +262,11 @@ type SmartRouteTargetInput struct {
 }
 
 type TokenInput struct {
-	Name          string
+	Name string
+	// RPM and TPM are optional per-key limits. Zero inherits the limit of the
+	// tenant member or personal account that pays for the key.
 	RPM           int
+	TPM           int
 	DailyLimit    int
 	Free          bool
 	AllowedModels []string

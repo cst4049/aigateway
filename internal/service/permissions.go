@@ -15,9 +15,10 @@ import (
 const settingRoleMenus = "role_menu_permissions"
 const settingRoleMenusVersion = "role_menu_permissions_version"
 
-// roleMenuVersion 3 introduced the smart scheduling menu. Stored matrices from
-// earlier releases are merged with the new operations defaults once.
-const roleMenuVersion = 3
+// roleMenuVersion 4 introduced the traffic-control menu for operations
+// administrators and tenant administrators. Stored matrices from earlier
+// releases are merged with the new defaults once.
+const roleMenuVersion = 4
 
 // legacyMenuAdminModelComparison was retired when model comparison moved to the
 // public trial. Stored permission matrices may still name it, so it is stripped
@@ -35,6 +36,7 @@ const (
 	MenuAdminChannels             = "admin.channels"
 	MenuAdminRoutes               = "admin.routes"
 	MenuAdminScheduling           = "admin.scheduling"
+	MenuAdminTraffic              = "admin.traffic"
 	MenuAdminOrganizations        = "admin.organizations"
 	MenuAdminUsers                = "admin.users"
 	MenuAdminRecharges            = "admin.recharges"
@@ -57,6 +59,7 @@ const (
 
 	MenuOrgOverview    = "org.overview"
 	MenuOrgQuota       = "org.quota"
+	MenuOrgTraffic     = "org.traffic"
 	MenuOrgUsage       = "org.usage"
 	MenuOrgMembers     = "org.members"
 	MenuOrgDepartments = "org.departments"
@@ -83,6 +86,7 @@ var adminMenuKeys = []string{
 	MenuAdminChannels,
 	MenuAdminRoutes,
 	MenuAdminScheduling,
+	MenuAdminTraffic,
 	MenuAdminOrganizations,
 	MenuAdminUsers,
 	MenuAdminRecharges,
@@ -106,6 +110,7 @@ var opsAdminMenuKeys = []string{
 	MenuAdminChannels,
 	MenuAdminRoutes,
 	MenuAdminScheduling,
+	MenuAdminTraffic,
 	MenuAdminOrganizations,
 	MenuAdminUsers,
 	MenuAdminRecharges,
@@ -131,6 +136,7 @@ var personalMenuKeys = []string{
 var orgMenuKeys = []string{
 	MenuOrgOverview,
 	MenuOrgQuota,
+	MenuOrgTraffic,
 	MenuOrgUsage,
 	MenuOrgMembers,
 	MenuOrgDepartments,
@@ -305,12 +311,19 @@ func loadRoleMenus(value string, version int) map[string][]string {
 			MenuAdminAnnouncementSettings,
 			MenuAdminSystemAlerts,
 			MenuAdminScheduling,
+			MenuAdminTraffic,
 		} {
 			if !slices.Contains(opsMenus, key) {
 				opsMenus = append(opsMenus, key)
 			}
 		}
 		stored[MenuRoleOpsAdmin] = opsMenus
+		// Tenant administrators gain traffic control for their own members.
+		orgAdminMenus := stored[MenuRoleOrgAdmin]
+		if !slices.Contains(orgAdminMenus, MenuOrgTraffic) {
+			orgAdminMenus = append(orgAdminMenus, MenuOrgTraffic)
+		}
+		stored[MenuRoleOrgAdmin] = orgAdminMenus
 	}
 	// Model comparison is no longer an admin menu. Drop the retired key from
 	// stored matrices so an otherwise valid configuration keeps loading.

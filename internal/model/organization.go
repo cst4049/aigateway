@@ -32,11 +32,16 @@ type Organization struct {
 	// BalanceMicros is the money in the organization wallet, in millionths of
 	// a CNY. It always shows the total funded amount minus what members have
 	// actually consumed. Assigning a member allowance moves no money.
-	BalanceMicros int64     `json:"balance_micros" gorm:"not null;default:0"`
-	OwnerUserID   int64     `json:"owner_user_id" gorm:"index;not null"`
-	CreatedBy     int64     `json:"created_by" gorm:"index;not null"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	BalanceMicros int64 `json:"balance_micros" gorm:"not null;default:0"`
+	// RPMLimit and TPMLimit cap every member of the tenant across all of their
+	// API keys. Zero means the tenant default from the operations settings
+	// applies. A member can never be configured above this limit.
+	RPMLimit    int       `json:"rpm" gorm:"column:rpm;not null;default:0"`
+	TPMLimit    int       `json:"tpm" gorm:"column:tpm;not null;default:0"`
+	OwnerUserID int64     `json:"owner_user_id" gorm:"index;not null"`
+	CreatedBy   int64     `json:"created_by" gorm:"index;not null"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 func (Organization) TableName() string {
@@ -62,7 +67,8 @@ type OrganizationMember struct {
 	// QuotaMicros because calls are refused once the allowance is used up.
 	UsedMicros int64 `json:"used_micros" gorm:"not null;default:0"`
 	// RPMLimit and TPMLimit cap this member's calls across every API key that
-	// bills to them. Zero means unlimited.
+	// bills to them. Zero means the tenant limit applies; a positive value can
+	// never exceed that tenant limit.
 	RPMLimit  int       `json:"rpm" gorm:"column:rpm;not null;default:0"`
 	TPMLimit  int       `json:"tpm" gorm:"column:tpm;not null;default:0"`
 	QuotaNote string    `json:"quota_note" gorm:"size:200"`

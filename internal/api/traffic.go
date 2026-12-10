@@ -1,0 +1,94 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+)
+
+// --- Platform traffic control --------------------------------------------
+
+// handleAdminTraffic lists tenants with their stored and effective limits.
+func (a *App) handleAdminTraffic(c *gin.Context) {
+	view, err := a.llm.AdminTraffic(currentUser(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
+// handleAdminTrafficOptions lists every tenant for the add dialog. The list
+// itself only returns tenants that already have a record.
+func (a *App) handleAdminTrafficOptions(c *gin.Context) {
+	options, err := a.llm.TenantTrafficOptions(currentUser(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, options)
+}
+
+type trafficLimitRequest struct {
+	RPM int `json:"rpm"`
+	TPM int `json:"tpm"`
+}
+
+// handleSetTenantTraffic updates one tenant limit. Zero clears the override so
+// the global tenant default applies.
+func (a *App) handleSetTenantTraffic(c *gin.Context) {
+	orgID, ok := pathID(c, "orgId")
+	if !ok {
+		return
+	}
+	var req trafficLimitRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	view, err := a.llm.SetTenantTraffic(currentUser(c), orgID, req.RPM, req.TPM, requestMeta(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
+// --- Tenant traffic control ----------------------------------------------
+
+// handleOrgTraffic lists a tenant's members with their stored and effective
+// limits.
+func (a *App) handleOrgTraffic(c *gin.Context) {
+	orgID, ok := pathID(c, "orgId")
+	if !ok {
+		return
+	}
+	view, err := a.llm.OrgTraffic(currentUser(c).ID, orgID)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
+// handleSetMemberTraffic updates one member limit. Zero clears the override so
+// the tenant limit applies.
+func (a *App) handleSetMemberTraffic(c *gin.Context) {
+	orgID, ok := pathID(c, "orgId")
+	if !ok {
+		return
+	}
+	userID, ok := pathID(c, "userId")
+	if !ok {
+		return
+	}
+	var req trafficLimitRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	view, err := a.llm.SetMemberTraffic(currentUser(c), orgID, userID, req.RPM, req.TPM, requestMeta(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}

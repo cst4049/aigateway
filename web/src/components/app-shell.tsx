@@ -13,6 +13,7 @@ import {
   ClipboardList,
   CreditCard,
   FileClock,
+  Gauge,
   KeyRound,
   LayoutDashboard,
   Megaphone,
@@ -45,9 +46,12 @@ import {
   type MenuKey,
 } from '@/lib/menus'
 import { AccountMenu } from '@/components/account-menu'
+import { AnnouncementTicker } from '@/components/announcement-ticker'
 import { AppTopBar } from '@/components/top-bar'
 import { BrandLogo } from '@/components/brand'
-import { Badge, Button, Select } from '@/components/ui'
+import { Button, Select } from '@/components/ui'
+import { dismissAnnouncement, isAnnouncementDismissed } from '@/lib/announcement-dismiss'
+import { isAnnouncementPinned } from '@/lib/announcements'
 
 interface NavItem {
   key: MenuKey
@@ -68,12 +72,14 @@ const menuIcons: Partial<Record<MenuKey, ReactNode>> = {
   [MenuKeys.adminChannels]: <Network className="size-4" />,
   [MenuKeys.adminRoutes]: <Route className="size-4" />,
   [MenuKeys.adminScheduling]: <SlidersHorizontal className="size-4" />,
+  [MenuKeys.adminTraffic]: <Gauge className="size-4" />,
   [MenuKeys.adminOrganizations]: <Building2 className="size-4" />,
   [MenuKeys.adminUsers]: <UsersRound className="size-4" />,
   [MenuKeys.adminRecharges]: <Wallet className="size-4" />,
   [MenuKeys.adminAnnouncements]: <Megaphone className="size-4" />,
   [MenuKeys.adminUsage]: <ClipboardList className="size-4" />,
   [MenuKeys.adminPermissions]: <ShieldCheck className="size-4" />,
+  [MenuKeys.adminSystemAnnouncements]: <Megaphone className="size-4" />,
   [MenuKeys.adminBranding]: <Palette className="size-4" />,
   [MenuKeys.adminSettings]: <Settings2 className="size-4" />,
   [MenuKeys.adminOpsSettings]: <Settings2 className="size-4" />,
@@ -166,6 +172,7 @@ export function AppShell(props: AppShellProps) {
           items: [
             { key: MenuKeys.orgOverview, to: orgBase, label: 'Organization overview', icon: <LayoutDashboard className="size-4" />, match: (p) => p === orgBase },
             { key: MenuKeys.orgQuota, to: `${orgBase}/quota`, label: 'Quota and usage', icon: <Wallet className="size-4" />, match: (p) => p.startsWith(`${orgBase}/quota`) },
+            { key: MenuKeys.orgTraffic, to: `${orgBase}/traffic`, label: 'Traffic control', icon: <Gauge className="size-4" />, match: (p) => p.startsWith(`${orgBase}/traffic`) },
             { key: MenuKeys.orgUsage, to: `${orgBase}/usage`, label: 'Call log', icon: <ClipboardList className="size-4" />, match: (p) => p.startsWith(`${orgBase}/usage`) },
           ],
         },
@@ -204,6 +211,7 @@ export function AppShell(props: AppShellProps) {
 
   return (
     <div className="min-h-screen">
+      <AnnouncementTicker userID={user.id} />
       <AppTopBar
         leading={
           <button
@@ -303,6 +311,19 @@ export function AppShell(props: AppShellProps) {
           ) : (
             <SidebarSections sections={personalNav} allowed={canOpen} pathname={pathname} />
           )}
+          {/* The console menu already carries the notice center under Permission
+              management, so only the personal and organization workspaces fall
+              back to this standalone group. */}
+          {mode === 'admin' ? null : (
+            <SidebarGroup title={t('System')}>
+              <SidebarLink
+                to="/system-announcements"
+                label={t('System announcements')}
+                icon={<Megaphone className="size-4" />}
+                active={pathname === '/system-announcements'}
+              />
+            </SidebarGroup>
+          )}
         </nav>
       </aside>
 
@@ -317,7 +338,7 @@ export function AppShell(props: AppShellProps) {
 
       <main className="mx-auto w-full max-w-7xl min-w-0 px-4 py-6 lg:px-8">
         <PasswordExpiryBanner expired={props.session.password_expired} />
-        <AnnouncementBanner />
+        <AnnouncementBanner userID={user.id} />
         {props.children}
       </main>
       </div>
@@ -383,15 +404,21 @@ function PasswordExpiryBanner(props: { expired: boolean }) {
   )
 }
 
-function AnnouncementBanner() {
+function AnnouncementBanner(props: { userID: number }) {
   const { t } = useTranslation()
-  const [dismissed, setDismissed] = useState<number[]>([])
+  // Dismissals live in browser storage, so a revision counter re-reads them
+  // after the user dismisses a notice.
+  const [, setRevision] = useState(0)
   const announcements = useQuery({
     queryKey: ['announcements'],
     queryFn: () => api<Announcement[]>('/announcements'),
     staleTime: 60_000,
   })
-  const visible = (announcements.data ?? []).filter((item) => !dismissed.includes(item.id))
+  // Pinned notices scroll in the ticker above the top bar instead of repeating
+  // here. The API already excludes expired and pending notices.
+  const visible = (announcements.data ?? []).filter(
+    (item) => !isAnnouncementPinned(item) && !isAnnouncementDismissed(props.userID, item),
+  )
   if (visible.length === 0) {
     return null
   }
@@ -414,7 +441,6 @@ function AnnouncementBanner() {
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <p className="font-medium">{item.title}</p>
-              {item.pinned ? <Badge tone="accent">{t('Pinned')}</Badge> : null}
             </div>
             <p className="mt-1 whitespace-pre-wrap text-muted-foreground">{item.body}</p>
           </div>
@@ -422,7 +448,10 @@ function AnnouncementBanner() {
             type="button"
             aria-label={t('Dismiss')}
             className="rounded-md p-1 text-muted-foreground hover:bg-black/5"
-            onClick={() => setDismissed((current) => [...current, item.id])}
+            onClick={() => {
+              dismissAnnouncement(props.userID, item)
+              setRevision((current) => current + 1)
+            }}
           >
             <X className="size-4" aria-hidden="true" />
           </button>
@@ -452,14 +481,14 @@ function AdminSidebar(props: {
             />
           )
         }
-        if (!props.allowed(entry.key)) return null
+        if (!entry.alwaysVisible && !props.allowed(entry.key)) return null
         return (
           <SidebarLink
             key={entry.key}
             to={entry.to}
             label={t(entry.label)}
             icon={menuIcons[entry.key] ?? <Settings2 className="size-4" />}
-            active={menuForPath(props.pathname) === entry.key}
+            active={menuForPath(props.pathname) === entry.key || (entry.alwaysVisible === true && props.pathname === entry.to)}
           />
         )
       })}

@@ -20,6 +20,10 @@ type settingsRequest struct {
 	TrialRPM             int   `json:"trial_rpm"`
 	TrialRequireLogin    bool  `json:"trial_require_login"`
 	StoreRequestPayloads bool  `json:"store_request_payloads"`
+	TenantDefaultRPM     int   `json:"tenant_default_rpm"`
+	TenantDefaultTPM     int   `json:"tenant_default_tpm"`
+	UserDefaultRPM       int   `json:"user_default_rpm"`
+	UserDefaultTPM       int   `json:"user_default_tpm"`
 }
 
 func (a *App) handleUpdateOpsSettings(c *gin.Context) {
@@ -33,6 +37,10 @@ func (a *App) handleUpdateOpsSettings(c *gin.Context) {
 		TrialRPM:             req.TrialRPM,
 		TrialRequireLogin:    req.TrialRequireLogin,
 		StoreRequestPayloads: req.StoreRequestPayloads,
+		TenantDefaultRPM:     req.TenantDefaultRPM,
+		TenantDefaultTPM:     req.TenantDefaultTPM,
+		UserDefaultRPM:       req.UserDefaultRPM,
+		UserDefaultTPM:       req.UserDefaultTPM,
 	}, requestMeta(c))
 	if err != nil {
 		fail(c, err)

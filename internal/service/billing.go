@@ -24,8 +24,6 @@ const (
 	// upstream response so a malformed payload cannot overflow billing.
 	maxBilledUnits int64 = 10_000_000
 	usagePageSize        = 50
-	maxMemberRPM         = 6000
-	maxMemberTPM         = 10_000_000
 	// maxStoredPayloadBytes bounds each stored call body. Truncation is
 	// recorded so administrators know the detail view is incomplete.
 	maxStoredPayloadBytes = 4 << 20
@@ -134,8 +132,8 @@ type WalletView struct {
 	Usage         []UsageView `json:"usage"`
 }
 
-// MemberQuotaView shows the fixed allowance and rate limits assigned to one
-// organization member.
+// MemberQuotaView shows the fixed allowance assigned to one organization
+// member. Rate limits are managed on the traffic-control page.
 type MemberQuotaView struct {
 	UserID          int64  `json:"user_id"`
 	Username        string `json:"username"`
@@ -146,8 +144,6 @@ type MemberQuotaView struct {
 	QuotaMicros     int64  `json:"quota_micros"`
 	UsedMicros      int64  `json:"used_micros"`
 	RemainingMicros int64  `json:"remaining_micros"`
-	RPM             int    `json:"rpm"`
-	TPM             int    `json:"tpm"`
 	Note            string `json:"note"`
 }
 
@@ -157,19 +153,16 @@ type OrgQuotaView struct {
 	CanManage      bool              `json:"can_manage"`
 	BalanceVisible bool              `json:"balance_visible"`
 	BalanceMicros  int64             `json:"balance_micros"`
-	MyRPM          int               `json:"my_rpm"`
-	MyTPM          int               `json:"my_tpm"`
 	Members        []MemberQuotaView `json:"members"`
 	Usage          []UsageView       `json:"usage"`
 }
 
 // MemberQuotaInput sets a member's spending cap. QuotaMicros is the total
 // allowance, not a delta; zero removes the allowance, so the member cannot use
-// the organization wallet. RPM and TPM of zero mean unlimited.
+// the organization wallet. Rate limits are configured on the traffic-control
+// page instead.
 type MemberQuotaInput struct {
 	QuotaMicros int64  `json:"quota_micros"`
-	RPM         int    `json:"rpm"`
-	TPM         int    `json:"tpm"`
 	Note        string `json:"note"`
 }
 
@@ -885,7 +878,7 @@ func (s *LLMService) usageViews(query *gorm.DB, limit int, withPayload bool) ([]
 }
 
 func (s *LLMService) OrgQuota(userID, orgID int64) (*OrgQuotaView, error) {
-	_, member, err := s.orgs.AccessMember(userID, orgID)
+	org, member, err := s.orgs.AccessMember(userID, orgID)
 	if err != nil {
 		return nil, err
 	}
@@ -894,8 +887,6 @@ func (s *LLMService) OrgQuota(userID, orgID int64) (*OrgQuotaView, error) {
 		OrganizationID: orgID,
 		Currency:       "CNY",
 		CanManage:      canManage,
-		MyRPM:          member.RPMLimit,
-		MyTPM:          member.TPMLimit,
 	}
 	onlyUserID := int64(0)
 	if !canManage {
@@ -907,10 +898,6 @@ func (s *LLMService) OrgQuota(userID, orgID int64) (*OrgQuotaView, error) {
 	}
 	view.Members = members
 	if canManage {
-		var org model.Organization
-		if err := s.db.Select("id", "balance_micros").First(&org, orgID).Error; err != nil {
-			return nil, err
-		}
 		view.BalanceMicros = org.BalanceMicros
 		view.BalanceVisible = true
 	}
@@ -938,14 +925,12 @@ func (s *LLMService) memberQuotaViews(orgID, onlyUserID int64) ([]MemberQuotaVie
 		UnitName    *string
 		QuotaMicros int64
 		UsedMicros  int64
-		RPM         int
-		TPM         int
 		QuotaNote   string
 	}
 	var rows []row
 	query := s.db.Table("organization_members AS m").
 		Select(`m.user_id, u.username, u.display_name, m.role, m.unit_id, ou.name AS unit_name,
-			m.quota_micros, m.used_micros, m.rpm, m.tpm, m.quota_note`).
+			m.quota_micros, m.used_micros, m.quota_note`).
 		Joins("JOIN users AS u ON u.id = m.user_id").
 		Joins("LEFT JOIN organization_units AS ou ON ou.id = m.unit_id").
 		Where("m.organization_id = ? AND m.status = ?", orgID, model.MemberStatusActive)
@@ -966,8 +951,6 @@ func (s *LLMService) memberQuotaViews(orgID, onlyUserID int64) ([]MemberQuotaVie
 			UnitID:      item.UnitID,
 			QuotaMicros: item.QuotaMicros,
 			UsedMicros:  item.UsedMicros,
-			RPM:         item.RPM,
-			TPM:         item.TPM,
 			Note:        item.QuotaNote,
 		}
 		view.RemainingMicros = maxInt64(view.QuotaMicros-view.UsedMicros, 0)
@@ -984,8 +967,8 @@ func (s *LLMService) memberQuotaViews(orgID, onlyUserID int64) ([]MemberQuotaVie
 // only as the member consumes usage. The total unused allowances of all
 // members can never exceed the organization wallet, otherwise the reserved
 // spending could not be paid. Lowering or clearing the allowance releases the
-// unused part; the consumed amount can never be reduced. RPM and TPM apply to
-// every API key that bills to the member.
+// unused part; the consumed amount can never be reduced. Rate limits are not
+// touched here; the traffic-control page owns them.
 func (s *LLMService) SetMemberQuota(actor *model.User, orgID, targetUserID int64, input MemberQuotaInput, meta RequestMeta) (*MemberQuotaView, error) {
 	_, actorMember, err := s.orgs.Access(actor.ID, orgID)
 	if err != nil {
@@ -996,12 +979,6 @@ func (s *LLMService) SetMemberQuota(actor *model.User, orgID, targetUserID int64
 	}
 	if input.QuotaMicros < 0 || input.QuotaMicros > maxWalletAmountMicros {
 		return nil, NewFieldError(400, "invalid_amount", "Allowance must be between 0 and 1000000 CNY", map[string]string{"quota": "Enter a valid allowance"})
-	}
-	if input.RPM < 0 || input.RPM > maxMemberRPM {
-		return nil, NewFieldError(400, "invalid_rpm", "Rate limit must be between 0 and 6000", map[string]string{"rpm": "Use 0-6000 requests per minute"})
-	}
-	if input.TPM < 0 || input.TPM > maxMemberTPM {
-		return nil, NewFieldError(400, "invalid_tpm", "Token rate limit must be between 0 and 10000000", map[string]string{"tpm": "Use 0-10000000 tokens per minute"})
 	}
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		var org model.Organization
@@ -1044,8 +1021,6 @@ func (s *LLMService) SetMemberQuota(actor *model.User, orgID, targetUserID int64
 		}
 		return tx.Model(&member).Updates(map[string]any{
 			"quota_micros": input.QuotaMicros,
-			"rpm":          input.RPM,
-			"tpm":          input.TPM,
 			"quota_note":   truncateNote(input.Note),
 		}).Error
 	})
@@ -1053,7 +1028,7 @@ func (s *LLMService) SetMemberQuota(actor *model.User, orgID, targetUserID int64
 		return nil, err
 	}
 	s.audit.Record(actor, &orgID, "quota.member_set", "user", itoa(targetUserID), map[string]any{
-		"quota_micros": input.QuotaMicros, "rpm": input.RPM, "tpm": input.TPM,
+		"quota_micros": input.QuotaMicros,
 	}, meta)
 	if s.alerts != nil {
 		s.alerts.EvaluateOrg(orgID)

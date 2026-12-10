@@ -21,6 +21,13 @@ const (
 	settingTrialDailyLimit   = "trial_daily_limit"
 	settingTrialRPM          = "trial_rpm"
 	settingTrialRequireLogin = "trial_require_login"
+	// Traffic-control defaults fill in when a tenant, member or personal
+	// account has no explicit limit of its own. Zero never means unlimited for
+	// these defaults; they are always positive.
+	settingTenantDefaultRPM = "tenant_default_rpm"
+	settingTenantDefaultTPM = "tenant_default_tpm"
+	settingUserDefaultRPM   = "user_default_rpm"
+	settingUserDefaultTPM   = "user_default_tpm"
 	// settingStoreRequestPayloads controls whether LLM call bodies are stored
 	// in usage_payloads. It is deliberately off by default because prompts and
 	// completions may contain sensitive user content.
@@ -69,6 +76,18 @@ const (
 	maxSettingsDailyLimit = 1000000
 	maxSettingsTrialRPM   = 6000
 
+	// MaxTrafficRPM and MaxTrafficTPM bound every configurable traffic limit:
+	// the global defaults, tenant limits, member limits and API-key limits.
+	// They are deliberately higher than the operations defaults so a tenant
+	// can be granted more than the default.
+	MaxTrafficRPM = 1_000_000
+	MaxTrafficTPM = 1_000_000_000
+
+	defaultTenantRPM = 10000
+	defaultTenantTPM = 100000
+	defaultUserRPM   = 10000
+	defaultUserTPM   = 10000
+
 	minSettingsSessionIdleMinutes   = 5
 	maxSettingsSessionIdleMinutes   = 10080
 	minSettingsSessionAbsoluteHours = 1
@@ -91,6 +110,10 @@ type SettingsView struct {
 	TrialRPM             int   `json:"trial_rpm"`
 	TrialRequireLogin    bool  `json:"trial_require_login"`
 	StoreRequestPayloads bool  `json:"store_request_payloads"`
+	TenantDefaultRPM     int   `json:"tenant_default_rpm"`
+	TenantDefaultTPM     int   `json:"tenant_default_tpm"`
+	UserDefaultRPM       int   `json:"user_default_rpm"`
+	UserDefaultTPM       int   `json:"user_default_tpm"`
 }
 
 type SettingsInput struct {
@@ -99,6 +122,12 @@ type SettingsInput struct {
 	TrialRPM             int
 	TrialRequireLogin    bool
 	StoreRequestPayloads bool
+	// A zero traffic default keeps the current value, so callers written
+	// before traffic control existed do not reset it.
+	TenantDefaultRPM int
+	TenantDefaultTPM int
+	UserDefaultRPM   int
+	UserDefaultTPM   int
 }
 
 // SecurityView is the login-security configuration shared by the settings
@@ -209,6 +238,10 @@ func NewSettingsService(db *gorm.DB, audit *AuditService, maxOrgs, trialDailyLim
 			TrialRPM:             trialRPM,
 			TrialRequireLogin:    false,
 			StoreRequestPayloads: storeRequestPayloads,
+			TenantDefaultRPM:     defaultTenantRPM,
+			TenantDefaultTPM:     defaultTenantTPM,
+			UserDefaultRPM:       defaultUserRPM,
+			UserDefaultTPM:       defaultUserTPM,
 		},
 		security: SecurityView{
 			SessionIdleMinutes:   idleMinutes,
@@ -353,6 +386,22 @@ func (s *SettingsService) apply(key, value string, roleMenuVersion int) {
 		if parsed >= 1 && parsed <= maxSettingsTrialRPM {
 			s.values.TrialRPM = parsed
 		}
+	case settingTenantDefaultRPM:
+		if parsed >= 1 && parsed <= MaxTrafficRPM {
+			s.values.TenantDefaultRPM = parsed
+		}
+	case settingTenantDefaultTPM:
+		if parsed >= 1 && parsed <= MaxTrafficTPM {
+			s.values.TenantDefaultTPM = parsed
+		}
+	case settingUserDefaultRPM:
+		if parsed >= 1 && parsed <= MaxTrafficRPM {
+			s.values.UserDefaultRPM = parsed
+		}
+	case settingUserDefaultTPM:
+		if parsed >= 1 && parsed <= MaxTrafficTPM {
+			s.values.UserDefaultTPM = parsed
+		}
 	case settingSessionIdleMinutes:
 		if parsed >= minSettingsSessionIdleMinutes && parsed <= maxSettingsSessionIdleMinutes {
 			s.security.SessionIdleMinutes = parsed
@@ -392,6 +441,22 @@ func (s *SettingsService) TrialRPM() int {
 
 func (s *SettingsService) TrialRequireLogin() bool {
 	return s.View().TrialRequireLogin
+}
+
+func (s *SettingsService) TenantDefaultRPM() int {
+	return s.View().TenantDefaultRPM
+}
+
+func (s *SettingsService) TenantDefaultTPM() int {
+	return s.View().TenantDefaultTPM
+}
+
+func (s *SettingsService) UserDefaultRPM() int {
+	return s.View().UserDefaultRPM
+}
+
+func (s *SettingsService) UserDefaultTPM() int {
+	return s.View().UserDefaultTPM
 }
 
 func (s *SettingsService) StoreRequestPayloads() bool {
@@ -521,12 +586,46 @@ func (s *SettingsService) Update(actor *model.User, input SettingsInput, meta Re
 	if input.TrialRPM < 1 || input.TrialRPM > maxSettingsTrialRPM {
 		return nil, NewFieldError(400, "invalid_trial_rpm", "Trial rate limit must be between 1 and 6000", map[string]string{"trial_rpm": "Use 1-6000 requests per minute"})
 	}
+	// A zero traffic default preserves the stored value so older clients keep
+	// working. Positive values are validated against the shared bounds.
+	current := s.View()
+	if input.TenantDefaultRPM == 0 {
+		input.TenantDefaultRPM = current.TenantDefaultRPM
+	}
+	if input.TenantDefaultTPM == 0 {
+		input.TenantDefaultTPM = current.TenantDefaultTPM
+	}
+	if input.UserDefaultRPM == 0 {
+		input.UserDefaultRPM = current.UserDefaultRPM
+	}
+	if input.UserDefaultTPM == 0 {
+		input.UserDefaultTPM = current.UserDefaultTPM
+	}
+	if input.TenantDefaultRPM < 1 || input.TenantDefaultRPM > MaxTrafficRPM {
+		return nil, NewFieldError(400, "invalid_tenant_default_rpm", "Tenant default rate limit must be between 1 and 1000000", map[string]string{"tenant_default_rpm": "Use 1-1000000 requests per minute"})
+	}
+	if input.TenantDefaultTPM < 1 || input.TenantDefaultTPM > MaxTrafficTPM {
+		return nil, NewFieldError(400, "invalid_tenant_default_tpm", "Tenant default token limit must be between 1 and 1000000000", map[string]string{"tenant_default_tpm": "Use 1-1000000000 tokens per minute"})
+	}
+	if input.UserDefaultRPM < 1 || input.UserDefaultRPM > MaxTrafficRPM {
+		return nil, NewFieldError(400, "invalid_user_default_rpm", "Personal default rate limit must be between 1 and 1000000", map[string]string{"user_default_rpm": "Use 1-1000000 requests per minute"})
+	}
+	if input.UserDefaultTPM < 1 || input.UserDefaultTPM > MaxTrafficTPM {
+		return nil, NewFieldError(400, "invalid_user_default_tpm", "Personal default token limit must be between 1 and 1000000000", map[string]string{"user_default_tpm": "Use 1-1000000000 tokens per minute"})
+	}
+	if err := s.validateTrafficDefaults(input.TenantDefaultRPM, input.TenantDefaultTPM, input.UserDefaultRPM, input.UserDefaultTPM); err != nil {
+		return nil, err
+	}
 	rows := []model.SystemSetting{
 		{Key: settingMaxOrgs, Value: strconv.FormatInt(input.DefaultMaxOrgs, 10)},
 		{Key: settingTrialDailyLimit, Value: strconv.Itoa(input.TrialDailyLimit)},
 		{Key: settingTrialRPM, Value: strconv.Itoa(input.TrialRPM)},
 		{Key: settingTrialRequireLogin, Value: strconv.FormatBool(input.TrialRequireLogin)},
 		{Key: settingStoreRequestPayloads, Value: strconv.FormatBool(input.StoreRequestPayloads)},
+		{Key: settingTenantDefaultRPM, Value: strconv.Itoa(input.TenantDefaultRPM)},
+		{Key: settingTenantDefaultTPM, Value: strconv.Itoa(input.TenantDefaultTPM)},
+		{Key: settingUserDefaultRPM, Value: strconv.Itoa(input.UserDefaultRPM)},
+		{Key: settingUserDefaultTPM, Value: strconv.Itoa(input.UserDefaultTPM)},
 	}
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
 		for _, row := range rows {
@@ -545,6 +644,10 @@ func (s *SettingsService) Update(actor *model.User, input SettingsInput, meta Re
 		TrialRPM:             input.TrialRPM,
 		TrialRequireLogin:    input.TrialRequireLogin,
 		StoreRequestPayloads: input.StoreRequestPayloads,
+		TenantDefaultRPM:     input.TenantDefaultRPM,
+		TenantDefaultTPM:     input.TenantDefaultTPM,
+		UserDefaultRPM:       input.UserDefaultRPM,
+		UserDefaultTPM:       input.UserDefaultTPM,
 	}
 	view := s.values
 	s.mu.Unlock()
@@ -554,6 +657,10 @@ func (s *SettingsService) Update(actor *model.User, input SettingsInput, meta Re
 		"trial_rpm":              view.TrialRPM,
 		"trial_require_login":    view.TrialRequireLogin,
 		"store_request_payloads": view.StoreRequestPayloads,
+		"tenant_default_rpm":     view.TenantDefaultRPM,
+		"tenant_default_tpm":     view.TenantDefaultTPM,
+		"user_default_rpm":       view.UserDefaultRPM,
+		"user_default_tpm":       view.UserDefaultTPM,
 	}, meta)
 	return &view, nil
 }

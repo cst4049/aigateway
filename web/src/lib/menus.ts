@@ -8,10 +8,12 @@ export const MenuKeys = {
   adminOverview: 'admin.overview',
   adminBranding: 'admin.branding',
   adminPermissions: 'admin.permissions',
+  adminSystemAnnouncements: 'admin.system_announcements',
   adminModels: 'admin.models',
   adminChannels: 'admin.channels',
   adminRoutes: 'admin.routes',
   adminScheduling: 'admin.scheduling',
+  adminTraffic: 'admin.traffic',
   adminOrganizations: 'admin.organizations',
   adminUsers: 'admin.users',
   adminRecharges: 'admin.recharges',
@@ -34,6 +36,7 @@ export const MenuKeys = {
 
   orgOverview: 'org.overview',
   orgQuota: 'org.quota',
+  orgTraffic: 'org.traffic',
   orgUsage: 'org.usage',
   orgMembers: 'org.members',
   orgDepartments: 'org.departments',
@@ -59,6 +62,10 @@ export interface AdminMenuLink {
   key: MenuKey
   label: string
   to: string
+  // alwaysVisible links stay in the sidebar for every console role instead of
+  // being filtered by the menu permission matrix. The read-only notice center
+  // uses this because it is not a configurable admin menu.
+  alwaysVisible?: boolean
 }
 
 export interface AdminMenuGroup {
@@ -74,6 +81,7 @@ const modelMenuItems: MenuDefinition[] = [
   { key: MenuKeys.adminChannels, label: 'Channel management', to: '/admin/channels' },
   { key: MenuKeys.adminRoutes, label: 'Smart routes', to: '/admin/routes' },
   { key: MenuKeys.adminScheduling, label: 'Smart scheduling', to: '/admin/scheduling' },
+  { key: MenuKeys.adminTraffic, label: 'Traffic control', to: '/admin/traffic' },
 ]
 
 const operationsMenuItems: MenuDefinition[] = [
@@ -81,11 +89,11 @@ const operationsMenuItems: MenuDefinition[] = [
   { key: MenuKeys.adminRecharges, label: 'Recharge management', to: '/admin/recharges' },
   { key: MenuKeys.adminAnnouncements, label: 'Announcement management', to: '/admin/announcements' },
   { key: MenuKeys.adminUsage, label: 'Call log', to: '/admin/usage' },
+  { key: MenuKeys.adminBranding, label: 'Brand settings', to: '/admin/branding' },
   { key: MenuKeys.adminOpsSettings, label: 'Operations settings', to: '/admin/ops-settings' },
 ]
 
 const adminSystemMenuItems: MenuDefinition[] = [
-  { key: MenuKeys.adminBranding, label: 'Brand settings', to: '/admin/branding' },
   { key: MenuKeys.adminSettings, label: 'System settings', to: '/admin/settings' },
   { key: MenuKeys.adminAudit, label: 'Operation log', to: '/admin/audit' },
   { key: MenuKeys.adminMonitor, label: 'System monitoring', to: '/admin/monitor' },
@@ -93,7 +101,6 @@ const adminSystemMenuItems: MenuDefinition[] = [
 ]
 
 const opsSystemMenuItems: MenuDefinition[] = [
-  { key: MenuKeys.adminBranding, label: 'Platform branding', to: '/admin/branding' },
   { key: MenuKeys.adminAudit, label: 'Operation log', to: '/admin/audit' },
   { key: MenuKeys.adminAnnouncementSettings, label: 'Announcement settings', to: '/admin/announcement-settings' },
   { key: MenuKeys.adminSystemAlerts, label: 'System alerts', to: '/admin/system-alerts' },
@@ -105,6 +112,7 @@ export const adminMenuTree: AdminMenuEntry[] = [
   { type: 'group', label: 'Operations management', items: operationsMenuItems },
   { type: 'link', key: MenuKeys.adminUsers, label: 'User management', to: '/admin/users' },
   { type: 'link', key: MenuKeys.adminPermissions, label: 'Permission management', to: '/admin/permissions' },
+  { type: 'link', key: MenuKeys.adminSystemAnnouncements, label: 'System announcements', to: '/system-announcements', alwaysVisible: true },
   { type: 'group', label: 'System settings', items: adminSystemMenuItems },
 ]
 
@@ -113,6 +121,7 @@ export const opsAdminMenuTree: AdminMenuEntry[] = [
   { type: 'group', label: 'Model management', items: modelMenuItems },
   { type: 'group', label: 'Operations management', items: operationsMenuItems },
   { type: 'link', key: MenuKeys.adminUsers, label: 'User management', to: '/admin/users' },
+  { type: 'link', key: MenuKeys.adminSystemAnnouncements, label: 'System announcements', to: '/system-announcements', alwaysVisible: true },
   { type: 'group', label: 'Platform settings', items: opsSystemMenuItems },
 ]
 
@@ -201,6 +210,7 @@ export const orgMenuSections: { title: string; items: OrgMenuDefinition[] }[] = 
     items: [
       { key: MenuKeys.orgOverview, label: 'Organization overview', path: '' },
       { key: MenuKeys.orgQuota, label: 'Quota and usage', path: '/quota' },
+      { key: MenuKeys.orgTraffic, label: 'Traffic control', path: '/traffic' },
       { key: MenuKeys.orgUsage, label: 'Call log', path: '/usage' },
     ],
   },
@@ -220,6 +230,7 @@ export const orgMenus: OrgMenuDefinition[] = orgMenuSections.flatMap((section) =
 const orgRouteMenus: { path: string; menu: MenuKey }[] = [
   { path: '', menu: MenuKeys.orgOverview },
   { path: '/quota', menu: MenuKeys.orgQuota },
+  { path: '/traffic', menu: MenuKeys.orgTraffic },
   { path: '/usage', menu: MenuKeys.orgUsage },
   { path: '/members', menu: MenuKeys.orgMembers },
   { path: '/departments', menu: MenuKeys.orgDepartments },
@@ -250,6 +261,7 @@ const routeMenus: { prefix: string; menu: MenuKey }[] = [
   { prefix: '/admin/channels', menu: MenuKeys.adminChannels },
   { prefix: '/admin/routes', menu: MenuKeys.adminRoutes },
   { prefix: '/admin/scheduling', menu: MenuKeys.adminScheduling },
+  { prefix: '/admin/traffic', menu: MenuKeys.adminTraffic },
   { prefix: '/admin/organizations', menu: MenuKeys.adminOrganizations },
   { prefix: '/admin/applications', menu: MenuKeys.adminOrganizations },
   { prefix: '/admin/users', menu: MenuKeys.adminUsers },

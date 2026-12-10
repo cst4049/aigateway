@@ -26,12 +26,14 @@ import { OrgDepartmentsPage } from '@/routes/org/departments'
 import { OrgInvitesPage } from '@/routes/org/invites'
 import { OrgTokensPage } from '@/routes/org/tokens'
 import { OrgQuotaPage } from '@/routes/org/quota'
+import { OrgTrafficPage } from '@/routes/org/traffic'
 import { OrgUsagePage } from '@/routes/org/usage'
 import { PersonalTokensPage } from '@/routes/personal/tokens'
 import { PersonalTrialPage } from '@/routes/personal/trial'
 import { PersonalWalletPage } from '@/routes/personal/wallet'
 import { PersonalUsagePage } from '@/routes/personal/usage'
 import { AlertsPage } from '@/routes/alerts'
+import { SystemAnnouncementsPage } from '@/routes/system-announcements'
 import { AdminLayout } from '@/routes/admin/layout'
 import { AdminOverviewPage } from '@/routes/admin/overview'
 import { AdminUsersPage } from '@/routes/admin/users'
@@ -44,6 +46,7 @@ import { AdminChannelsPage } from '@/routes/admin/channels'
 import { AdminModelsPage } from '@/routes/admin/models'
 import { AdminRoutesPage } from '@/routes/admin/routes'
 import { AdminSchedulingPage } from '@/routes/admin/scheduling'
+import { AdminTrafficPage } from '@/routes/admin/traffic'
 import { AdminBrandingPage } from '@/routes/admin/branding'
 import { AdminPermissionsPage } from '@/routes/admin/permissions'
 import { AdminSettingsPage } from '@/routes/admin/settings'
@@ -225,7 +228,7 @@ const appLayoutRoute = createRoute({
     // can maintain their own account, but personal wallets and organizations
     // are not part of their workspace.
     if (isStaffRole(session.user.role)) {
-      if (location.pathname === '/profile') {
+      if (location.pathname === '/profile' || location.pathname === '/system-announcements') {
         return
       }
       if (!location.pathname.startsWith('/admin')) {
@@ -323,6 +326,12 @@ const orgQuotaRoute = createRoute({
   component: OrgQuotaPage,
 })
 
+const orgTrafficRoute = createRoute({
+  getParentRoute: () => orgLayoutRoute,
+  path: 'traffic',
+  component: OrgTrafficPage,
+})
+
 const orgUsageRoute = createRoute({
   getParentRoute: () => orgLayoutRoute,
   path: 'usage',
@@ -357,6 +366,12 @@ const alertsRoute = createRoute({
   getParentRoute: () => appLayoutRoute,
   path: '/alerts',
   component: AlertsPage,
+})
+
+const systemAnnouncementsRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: '/system-announcements',
+  component: SystemAnnouncementsPage,
 })
 
 const adminLayoutRoute = createRoute({
@@ -468,6 +483,12 @@ const adminSchedulingRoute = createRoute({
   component: AdminSchedulingPage,
 })
 
+const adminTrafficRoute = createRoute({
+  getParentRoute: () => adminLayoutRoute,
+  path: 'traffic',
+  component: AdminTrafficPage,
+})
+
 const adminMonitorRoute = createRoute({
   getParentRoute: () => adminLayoutRoute,
   path: 'monitor',
@@ -520,6 +541,7 @@ const routeTree = rootRoute.addChildren([
       personalWalletRoute,
       personalUsageRoute,
       alertsRoute,
+      systemAnnouncementsRoute,
       orgLayoutRoute.addChildren([
         orgOverviewRoute,
         orgMembersRoute,
@@ -527,6 +549,7 @@ const routeTree = rootRoute.addChildren([
         orgInvitesRoute,
         orgTokensRoute,
         orgQuotaRoute,
+        orgTrafficRoute,
         orgUsageRoute,
       ]),
       adminLayoutRoute.addChildren([
@@ -542,6 +565,7 @@ const routeTree = rootRoute.addChildren([
         adminModelsRoute,
         adminRoutesRoute,
         adminSchedulingRoute,
+        adminTrafficRoute,
         adminMonitorRoute,
         adminSystemAlertsRoute,
         adminAnnouncementSettingsRoute,

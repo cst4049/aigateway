@@ -15,7 +15,8 @@ import { cn } from '@/lib/utils'
 
 const tokenSchema = z.object({
   name: z.string().trim().min(1, 'Use 1-64 characters').max(64, 'Use 1-64 characters'),
-  rpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-6000 requests per minute').max(6000, 'Use 0-6000 requests per minute'),
+  rpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000 requests per minute').max(1000000, 'Use 0-1000000 requests per minute'),
+  tpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000000 tokens per minute').max(1000000000, 'Use 0-1000000000 tokens per minute'),
   daily_limit: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000 requests per day').max(1000000, 'Use 0-1000000 requests per day'),
   free: z.boolean(),
   expires_days: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-365 days').max(365, 'Use 0-365 days'),
@@ -33,6 +34,7 @@ function tokenStatusLabel(status: APIToken['status']): string {
 const emptyToken: TokenValues = {
   name: '',
   rpm: 0,
+  tpm: 0,
   daily_limit: 0,
   free: false,
   expires_days: 0,
@@ -80,6 +82,7 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
       const body = {
         name: values.name,
         rpm: values.rpm,
+        tpm: values.tpm,
         daily_limit: values.daily_limit,
         free: values.free,
         allowed_models: values.allowed_models,
@@ -149,6 +152,7 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
     form.reset({
       name: token.name,
       rpm: token.rpm,
+      tpm: token.tpm,
       daily_limit: token.daily_limit,
       free: token.free,
       expires_days: 0,
@@ -226,7 +230,10 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
                 </tr>
               </thead>
               <tbody className="divide-y">
-                {tokens.data?.map((token) => (
+                {tokens.data?.map((token) => {
+                  const rpmCapped = token.rpm > 0 && token.effective_rpm > 0 && token.rpm > token.effective_rpm
+                  const tpmCapped = token.tpm > 0 && token.effective_tpm > 0 && token.tpm > token.effective_tpm
+                  return (
                   <tr key={token.id}>
                     <td className="px-5 py-3">
                       <p className="font-medium">{token.name}</p>
@@ -242,7 +249,36 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
                       ) : null}
                     </td>
                     <td className="px-5 py-3 text-xs text-muted-foreground">
-                      <p>{token.rpm > 0 ? t('{{count}} RPM', { count: token.rpm }) : t('No rate limit')}</p>
+                      <p>
+                        {rpmCapped ? (
+                          <span className="font-medium text-danger" title={t('Above the parent limit; the lower limit takes effect.')}>
+                            {t('{{count}} RPM', { count: token.effective_rpm })}
+                          </span>
+                        ) : token.rpm > 0 ? (
+                          t('{{count}} RPM', { count: token.rpm })
+                        ) : props.platform ? (
+                          t('No rate limit')
+                        ) : props.personal ? (
+                          t('Personal default')
+                        ) : (
+                          t('Member limit')
+                        )}
+                      </p>
+                      <p>
+                        {tpmCapped ? (
+                          <span className="font-medium text-danger" title={t('Above the parent limit; the lower limit takes effect.')}>
+                            {t('{{count}} TPM', { count: token.effective_tpm.toLocaleString() })}
+                          </span>
+                        ) : token.tpm > 0 ? (
+                          t('{{count}} TPM', { count: token.tpm.toLocaleString() })
+                        ) : props.platform ? (
+                          t('No token limit')
+                        ) : props.personal ? (
+                          t('Personal default')
+                        ) : (
+                          t('Member limit')
+                        )}
+                      </p>
                       <p>
                         {token.daily_limit > 0
                           ? t('{{used}} / {{limit}} today', { used: token.daily_used_count, limit: token.daily_limit })
@@ -284,7 +320,8 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
                       </div>
                     </td>
                   </tr>
-                ))}
+                  )
+                })}
               </tbody>
             </table>
           </div>
@@ -308,9 +345,12 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
           <Field label={t('Name')} htmlFor="token-name" error={form.formState.errors.name?.message ? t(form.formState.errors.name.message) : undefined}>
             <Input id="token-name" {...form.register('name')} />
           </Field>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label={t('Rate limit (RPM)')} htmlFor="token-rpm" hint={t('0 means no rate limit')} error={form.formState.errors.rpm?.message ? t(form.formState.errors.rpm.message) : undefined}>
-              <Input id="token-rpm" type="number" min={0} max={6000} {...form.register('rpm', { setValueAs: number })} />
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label={t('Rate limit (RPM)')} htmlFor="token-rpm" hint={props.platform ? t('0 means no rate limit') : props.personal ? t('0 inherits the personal default') : t('0 inherits the member limit')} error={form.formState.errors.rpm?.message ? t(form.formState.errors.rpm.message) : undefined}>
+              <Input id="token-rpm" type="number" min={0} max={1000000} {...form.register('rpm', { setValueAs: number })} />
+            </Field>
+            <Field label={t('Token limit (TPM)')} htmlFor="token-tpm" hint={props.platform ? t('0 means no token limit') : props.personal ? t('0 inherits the personal default') : t('0 inherits the member limit')} error={form.formState.errors.tpm?.message ? t(form.formState.errors.tpm.message) : undefined}>
+              <Input id="token-tpm" type="number" min={0} max={1000000000} {...form.register('tpm', { setValueAs: number })} />
             </Field>
             <Field label={t('Daily request limit')} htmlFor="token-daily-limit" hint={t('0 means unlimited')} error={form.formState.errors.daily_limit?.message ? t(form.formState.errors.daily_limit.message) : undefined}>
               <Input id="token-daily-limit" type="number" min={0} max={1000000} {...form.register('daily_limit', { setValueAs: number })} />

@@ -14,8 +14,6 @@ import { useOrg } from './layout'
 interface QuotaDraft {
   user_id: number
   quota: string
-  rpm: string
-  tpm: string
   note: string
 }
 
@@ -37,8 +35,6 @@ export function OrgQuotaPage() {
         method: 'PATCH',
         body: {
           quota_micros: yuanToMicros(Number(payload.quota || 0)),
-          rpm: Number(payload.rpm || 0),
-          tpm: Number(payload.tpm || 0),
           note: payload.note,
         },
       }),
@@ -47,7 +43,6 @@ export function OrgQuotaPage() {
       setDraft(null)
       setFormError('')
       void queryClient.invalidateQueries({ queryKey: queryKeys.orgQuota(org.id) })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.orgMembers(org.id) })
       void queryClient.invalidateQueries({ queryKey: ['admin', 'orgs'] })
     },
     onError: (error) => notifyError(error),
@@ -67,8 +62,6 @@ export function OrgQuotaPage() {
     setDraft({
       user_id: member.user_id,
       quota: member.quota_micros > 0 ? String(member.quota_micros / 1_000_000) : '',
-      rpm: member.rpm > 0 ? String(member.rpm) : '',
-      tpm: member.tpm > 0 ? String(member.tpm) : '',
       note: member.note ?? '',
     })
   }
@@ -92,8 +85,8 @@ export function OrgQuotaPage() {
         description={t('The organization wallet shows the total funded amount and is deducted only for actual usage. Assigning a member allowance moves no money; each member can spend up to their allowance, and the total allowances can never exceed the wallet.')}
       />
 
-      <div className="mb-6 grid gap-4 sm:grid-cols-2">
-        {data.balance_visible ? (
+      {data.balance_visible ? (
+        <div className="mb-6">
           <Card>
             <CardBody>
               <p className="text-xs uppercase tracking-wide text-muted-foreground">{t('Organization wallet')}</p>
@@ -101,15 +94,8 @@ export function OrgQuotaPage() {
               <p className="mt-2 text-xs text-muted-foreground">{t('The total funded amount. Only actual usage is deducted.')}</p>
             </CardBody>
           </Card>
-        ) : null}
-        <Card>
-          <CardBody>
-            <p className="text-xs uppercase tracking-wide text-muted-foreground">{t('My rate limits')}</p>
-            <p className="mt-2 text-2xl font-semibold tabular-nums">{data.my_rpm > 0 ? `${data.my_rpm} RPM` : t('Unlimited')}</p>
-            <p className="mt-2 text-xs text-muted-foreground">{data.my_tpm > 0 ? `${data.my_tpm.toLocaleString()} TPM` : t('Unlimited')}</p>
-          </CardBody>
-        </Card>
-      </div>
+        </div>
+      ) : null}
 
       <Card className="mb-6">
         <CardHeader title={t('Member allowances')} description={t('Each member can spend up to their allowance; the wallet is charged only for actual usage. A member without an allowance cannot use the organization wallet.')} />
@@ -125,8 +111,6 @@ export function OrgQuotaPage() {
                   <th className="px-5 py-3 font-medium">{t('Allowance')}</th>
                   <th className="px-5 py-3 font-medium">{t('Used')}</th>
                   <th className="px-5 py-3 font-medium">{t('Remaining')}</th>
-                  <th className="px-5 py-3 font-medium">RPM</th>
-                  <th className="px-5 py-3 font-medium">TPM</th>
                   <th className="px-5 py-3 font-medium">{t('Note')}</th>
                   {canManage ? <th className="px-5 py-3 text-right font-medium">{t('Actions')}</th> : null}
                 </tr>
@@ -153,8 +137,6 @@ export function OrgQuotaPage() {
                         <span className="text-muted-foreground">{t('No allowance')}</span>
                       )}
                     </td>
-                    <td className="px-5 py-3 tabular-nums">{member.rpm > 0 ? member.rpm : '—'}</td>
-                    <td className="px-5 py-3 tabular-nums">{member.tpm > 0 ? member.tpm.toLocaleString() : '—'}</td>
                     <td className="max-w-[16rem] truncate px-5 py-3 text-xs text-muted-foreground" title={member.note}>{member.note || '—'}</td>
                     {canManage ? (
                       <td className="px-5 py-3 text-right">
@@ -194,14 +176,6 @@ export function OrgQuotaPage() {
             <Field label={t('Allowance (CNY)')} htmlFor="member-quota" hint={t('Zero removes the allowance; the member cannot use the organization wallet.')}>
               <Input id="member-quota" type="number" min="0" step="0.01" value={draft.quota} onChange={(event) => setDraft({ ...draft, quota: event.target.value })} />
             </Field>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label={t('Requests per minute')} htmlFor="member-rpm" hint={t('Zero means unlimited.')}>
-                <Input id="member-rpm" type="number" min="0" step="1" value={draft.rpm} onChange={(event) => setDraft({ ...draft, rpm: event.target.value })} />
-              </Field>
-              <Field label={t('Tokens per minute')} htmlFor="member-tpm" hint={t('Zero means unlimited.')}>
-                <Input id="member-tpm" type="number" min="0" step="1" value={draft.tpm} onChange={(event) => setDraft({ ...draft, tpm: event.target.value })} />
-              </Field>
-            </div>
             <Field label={t('Note')} htmlFor="member-quota-note">
               <Input id="member-quota-note" maxLength={200} value={draft.note} onChange={(event) => setDraft({ ...draft, note: event.target.value })} />
             </Field>

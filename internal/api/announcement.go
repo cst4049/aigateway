@@ -18,6 +18,18 @@ func (a *App) handleListAnnouncements(c *gin.Context) {
 	respond(c, http.StatusOK, items)
 }
 
+// handleAnnouncementHistory pages through published notices for the system
+// announcement center, newest first.
+func (a *App) handleAnnouncementHistory(c *gin.Context) {
+	page, pageSize := pagination(c)
+	history, err := a.announcements.ListHistory(page, pageSize)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, history)
+}
+
 func (a *App) handleAdminListAnnouncements(c *gin.Context) {
 	items, err := a.announcements.ListAll(currentUser(c))
 	if err != nil {
@@ -50,6 +62,44 @@ func (a *App) handleAdminUpdateAnnouncement(c *gin.Context) {
 		return
 	}
 	item, err := a.announcements.Update(currentUser(c), announcementID, req, requestMeta(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, item)
+}
+
+func (a *App) handleAdminSetAnnouncementStatus(c *gin.Context) {
+	announcementID, ok := pathID(c, "announcementId")
+	if !ok {
+		return
+	}
+	var req struct {
+		Status string `json:"status"`
+	}
+	if !bindJSON(c, &req) {
+		return
+	}
+	item, err := a.announcements.SetStatus(currentUser(c), announcementID, req.Status, requestMeta(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, item)
+}
+
+func (a *App) handleAdminSetAnnouncementPin(c *gin.Context) {
+	announcementID, ok := pathID(c, "announcementId")
+	if !ok {
+		return
+	}
+	var req struct {
+		Pinned bool `json:"pinned"`
+	}
+	if !bindJSON(c, &req) {
+		return
+	}
+	item, err := a.announcements.SetPinned(currentUser(c), announcementID, req.Pinned, requestMeta(c))
 	if err != nil {
 		fail(c, err)
 		return

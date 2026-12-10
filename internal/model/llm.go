@@ -283,14 +283,17 @@ type APIToken struct {
 	// for personal and platform tokens and is kept even if the membership later
 	// moves, so usage can always be traced back to the department that created
 	// the token.
-	UnitID     int64  `json:"unit_id" gorm:"not null;default:0;index"`
-	UserID     int64  `json:"user_id" gorm:"not null;index"`
-	Name       string `json:"name" gorm:"size:64;not null"`
-	KeyHash    string `json:"-" gorm:"size:64;not null;uniqueIndex"`
-	KeyPrefix  string `json:"key_prefix" gorm:"size:16;not null"`
-	RPM        int    `json:"rpm" gorm:"not null;default:0"`
-	DailyLimit int    `json:"daily_limit" gorm:"not null;default:0"`
-	Free       bool   `json:"free" gorm:"not null"`
+	UnitID    int64  `json:"unit_id" gorm:"not null;default:0;index"`
+	UserID    int64  `json:"user_id" gorm:"not null;index"`
+	Name      string `json:"name" gorm:"size:64;not null"`
+	KeyHash   string `json:"-" gorm:"size:64;not null;uniqueIndex"`
+	KeyPrefix string `json:"key_prefix" gorm:"size:16;not null"`
+	RPM       int    `json:"rpm" gorm:"not null;default:0"`
+	// TPM caps the tokens this key may spend per minute. Zero means the limit
+	// of the member or personal account that owns it applies.
+	TPM        int  `json:"tpm" gorm:"not null;default:0"`
+	DailyLimit int  `json:"daily_limit" gorm:"not null;default:0"`
+	Free       bool `json:"free" gorm:"not null"`
 	// BillingUserID selects the organization member whose quota pays for
 	// calls made with an organization token. Zero falls back to the creator.
 	BillingUserID int64 `json:"billing_user_id" gorm:"not null;default:0"`

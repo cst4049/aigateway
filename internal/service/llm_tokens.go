@@ -16,7 +16,8 @@ import (
 
 const (
 	maxTokenNameLen       = 64
-	maxTokenRPM           = 6000
+	maxTokenRPM           = MaxTrafficRPM
+	maxTokenTPM           = MaxTrafficTPM
 	maxTokenDailyLimit    = 1000000
 	maxAllowedModels      = 50
 	maxTokenExpiryDays    = 365
@@ -102,8 +103,10 @@ func (s *LLMService) tokenViews(tokens []model.APIToken) []TokenView {
 		}
 	}
 	views := make([]TokenView, 0, len(tokens))
+	caps := s.tokenParentCaps(tokens)
 	for i := range tokens {
 		view := tokenView(&tokens[i])
+		view.EffectiveRPM, view.EffectiveTPM = effectiveTokenLimits(&tokens[i], caps[tokens[i].ID][0], caps[tokens[i].ID][1])
 		if user, ok := users[view.UserID]; ok {
 			view.UserName = user.Username
 			view.UserDisplayName = user.DisplayName
@@ -114,6 +117,76 @@ func (s *LLMService) tokenViews(tokens []model.APIToken) []TokenView {
 		views = append(views, view)
 	}
 	return views
+}
+
+// tokenParentCaps resolves the highest limit each listed token may use. A
+// personal key follows the personal default; an organization key is capped by
+// both the tenant limit and the member that bills for it, so the smaller value
+// wins; platform keys have no parent, which an empty entry means.
+func (s *LLMService) tokenParentCaps(tokens []model.APIToken) map[int64][2]int {
+	caps := make(map[int64][2]int, len(tokens))
+	userRPM, userTPM := s.settings.UserDefaultRPM(), s.settings.UserDefaultTPM()
+	seenOrgs := make(map[int64]struct{})
+	orgIDs := make([]int64, 0)
+	for _, token := range tokens {
+		switch token.Scope {
+		case model.ResourceScopeUser:
+			caps[token.ID] = [2]int{userRPM, userTPM}
+		case model.ResourceScopeOrg:
+			if _, ok := seenOrgs[token.OrganizationID]; !ok {
+				seenOrgs[token.OrganizationID] = struct{}{}
+				orgIDs = append(orgIDs, token.OrganizationID)
+			}
+		}
+	}
+	if len(orgIDs) == 0 {
+		return caps
+	}
+	var orgs []model.Organization
+	if err := s.db.Select("id", "rpm", "tpm").Where("id IN ?", orgIDs).Find(&orgs).Error; err != nil {
+		orgs = nil
+	}
+	orgByID := make(map[int64]model.Organization, len(orgs))
+	for _, org := range orgs {
+		orgByID[org.ID] = org
+	}
+	var members []model.OrganizationMember
+	if err := s.db.Select("organization_id", "user_id", "rpm", "tpm").
+		Where("organization_id IN ? AND status = ?", orgIDs, model.MemberStatusActive).
+		Find(&members).Error; err != nil {
+		members = nil
+	}
+	memberByKey := make(map[[2]int64]model.OrganizationMember, len(members))
+	for _, member := range members {
+		memberByKey[[2]int64{member.OrganizationID, member.UserID}] = member
+	}
+	for _, token := range tokens {
+		if token.Scope != model.ResourceScopeOrg {
+			continue
+		}
+		org := orgByID[token.OrganizationID]
+		orgRPM, orgTPM := s.tenantEffectiveLimits(&org)
+		rpm, tpm := orgRPM, orgTPM
+		if member, ok := memberByKey[[2]int64{token.OrganizationID, token.BillingUserID}]; ok {
+			rpm, tpm = memberEffectiveLimits(&member, orgRPM, orgTPM)
+		}
+		caps[token.ID] = [2]int{rpm, tpm}
+	}
+	return caps
+}
+
+// effectiveTokenLimits returns the limit a token actually uses: the smaller of
+// its configured value and the parent cap. A zero configured value inherits the
+// cap; a zero cap means the token has no parent and stays unlimited.
+func effectiveTokenLimits(token *model.APIToken, capRPM, capTPM int) (int, int) {
+	rpm, tpm := capRPM, capTPM
+	if token.RPM > 0 && (rpm == 0 || token.RPM < rpm) {
+		rpm = token.RPM
+	}
+	if token.TPM > 0 && (tpm == 0 || token.TPM < tpm) {
+		tpm = token.TPM
+	}
+	return rpm, tpm
 }
 
 func (s *LLMService) tokenView(token *model.APIToken) TokenView {
@@ -148,6 +221,9 @@ func (s *LLMService) createToken(actor *model.User, scope string, owner int64, i
 	if err != nil {
 		return nil, err
 	}
+	if err := s.validateTokenTraffic(scope, owner, billingUserID, input.RPM, input.TPM); err != nil {
+		return nil, err
+	}
 	unitID := int64(0)
 	organizationID := int64(0)
 	if scope == model.ResourceScopeOrg {
@@ -177,6 +253,7 @@ func (s *LLMService) createToken(actor *model.User, scope string, owner int64, i
 		KeyHash:        security.SHA256Hex(raw),
 		KeyPrefix:      raw[:tokenDisplayKeyPrefix],
 		RPM:            input.RPM,
+		TPM:            input.TPM,
 		DailyLimit:     input.DailyLimit,
 		Free:           input.Free,
 		AllowedModels:  encodeAllowedModels(input.AllowedModels),
@@ -190,7 +267,7 @@ func (s *LLMService) createToken(actor *model.User, scope string, owner int64, i
 		return nil, err
 	}
 	s.audit.Record(actor, s.orgPtr(scope, owner), "token.create", "token", itoa(token.ID), map[string]any{
-		"name": token.Name, "rpm": token.RPM, "daily_limit": token.DailyLimit,
+		"name": token.Name, "rpm": token.RPM, "tpm": token.TPM, "daily_limit": token.DailyLimit,
 		"free": token.Free, "billing_user_id": token.BillingUserID,
 		"unit_id": token.UnitID,
 	}, meta)
@@ -232,9 +309,13 @@ func (s *LLMService) updateToken(actor *model.User, scope string, owner, tokenID
 	if err != nil {
 		return nil, err
 	}
+	if err := s.validateTokenTraffic(scope, owner, billingUserID, input.RPM, input.TPM); err != nil {
+		return nil, err
+	}
 	err = s.db.Model(&token).Updates(map[string]any{
 		"name":            input.Name,
 		"rpm":             input.RPM,
+		"tpm":             input.TPM,
 		"daily_limit":     input.DailyLimit,
 		"free":            input.Free,
 		"billing_user_id": billingUserID,
@@ -245,12 +326,13 @@ func (s *LLMService) updateToken(actor *model.User, scope string, owner, tokenID
 	}
 	token.Name = input.Name
 	token.RPM = input.RPM
+	token.TPM = input.TPM
 	token.DailyLimit = input.DailyLimit
 	token.Free = input.Free
 	token.BillingUserID = billingUserID
 	token.AllowedModels = encodeAllowedModels(input.AllowedModels)
 	s.audit.Record(actor, s.orgPtr(scope, owner), "token.update", "token", itoa(token.ID), map[string]any{
-		"name": token.Name, "rpm": token.RPM, "daily_limit": token.DailyLimit,
+		"name": token.Name, "rpm": token.RPM, "tpm": token.TPM, "daily_limit": token.DailyLimit,
 		"billing_user_id": token.BillingUserID,
 	}, meta)
 	view := s.tokenView(&token)
@@ -375,7 +457,10 @@ func normalizeTokenInput(input TokenInput) (TokenInput, error) {
 		return input, NewFieldError(400, "invalid_token_name", "Token name must be 1-64 characters", map[string]string{"name": "Use 1-64 characters"})
 	}
 	if input.RPM < 0 || input.RPM > maxTokenRPM {
-		return input, NewFieldError(400, "invalid_rpm", "Rate limit must be between 0 and 6000", map[string]string{"rpm": "Use 0-6000 requests per minute"})
+		return input, NewFieldError(400, "invalid_rpm", "Rate limit must be between 0 and 1000000", map[string]string{"rpm": "Use 0-1000000 requests per minute; 0 inherits the parent limit"})
+	}
+	if input.TPM < 0 || input.TPM > maxTokenTPM {
+		return input, NewFieldError(400, "invalid_tpm", "Token rate limit must be between 0 and 1000000000", map[string]string{"tpm": "Use 0-1000000000 tokens per minute; 0 inherits the parent limit"})
 	}
 	if input.DailyLimit < 0 || input.DailyLimit > maxTokenDailyLimit {
 		return input, NewFieldError(400, "invalid_daily_limit", "Daily limit must be between 0 and 1000000", map[string]string{"daily_limit": "Use 0-1000000 requests per day"})
@@ -424,6 +509,7 @@ func tokenView(token *model.APIToken) TokenView {
 		Name:           token.Name,
 		KeyPrefix:      token.KeyPrefix,
 		RPM:            token.RPM,
+		TPM:            token.TPM,
 		DailyLimit:     token.DailyLimit,
 		Free:           token.Free,
 		AllowedModels:  decodeAllowedModels(token.AllowedModels),

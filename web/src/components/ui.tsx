@@ -200,11 +200,18 @@ export function Modal(props: {
 }) {
   const titleId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
+  // Keep the latest close callback without re-running the open effect: callers
+  // usually pass an inline arrow, and re-running it would move focus back to the
+  // panel on every keystroke, dropping the input's focus.
+  const onCloseRef = useRef(props.onClose)
+  useEffect(() => {
+    onCloseRef.current = props.onClose
+  }, [props.onClose])
 
   useEffect(() => {
     if (!props.open) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') props.onClose()
+      if (event.key === 'Escape') onCloseRef.current()
     }
     window.addEventListener('keydown', onKey)
     const previousOverflow = document.body.style.overflow
@@ -214,7 +221,7 @@ export function Modal(props: {
       window.removeEventListener('keydown', onKey)
       document.body.style.overflow = previousOverflow
     }
-  }, [props.open, props.onClose])
+  }, [props.open])
 
   if (!props.open) return null
 

@@ -17,6 +17,10 @@ const settingsSchema = z.object({
   trial_rpm: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-6000').max(6000, 'Use 1-6000'),
   trial_require_login: z.boolean(),
   store_request_payloads: z.boolean(),
+  tenant_default_rpm: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-1000000').max(1000000, 'Use 1-1000000'),
+  tenant_default_tpm: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-1000000000').max(1000000000, 'Use 1-1000000000'),
+  user_default_rpm: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-1000000').max(1000000, 'Use 1-1000000'),
+  user_default_tpm: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-1000000000').max(1000000000, 'Use 1-1000000000'),
 })
 
 type SettingsValues = z.infer<typeof settingsSchema>
@@ -40,6 +44,10 @@ export function AdminOpsSettingsPage() {
       trial_rpm: 30,
       trial_require_login: false,
       store_request_payloads: false,
+      tenant_default_rpm: 10000,
+      tenant_default_tpm: 100000,
+      user_default_rpm: 10000,
+      user_default_tpm: 10000,
     },
   })
 
@@ -51,6 +59,10 @@ export function AdminOpsSettingsPage() {
       trial_rpm: settings.data.trial_rpm,
       trial_require_login: settings.data.trial_require_login,
       store_request_payloads: settings.data.store_request_payloads,
+      tenant_default_rpm: settings.data.tenant_default_rpm,
+      tenant_default_tpm: settings.data.tenant_default_tpm,
+      user_default_rpm: settings.data.user_default_rpm,
+      user_default_tpm: settings.data.user_default_tpm,
     })
   }, [settings.data, form])
 
@@ -132,6 +144,49 @@ export function AdminOpsSettingsPage() {
                   </span>
                 </span>
               </label>
+            </div>
+          </CardBody>
+        </Card>
+
+        <Card className="xl:col-span-2">
+          <CardHeader
+            title={t('Traffic control defaults')}
+            description={t('Fallback limits for tenants and personal accounts that have no limit of their own. Explicit limits set under Traffic control take priority.')}
+          />
+          <CardBody>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <Field
+                label={t('Default tenant RPM')}
+                htmlFor="ops-tenant-rpm"
+                hint={t('Applied to every tenant without its own limit.')}
+                error={form.formState.errors.tenant_default_rpm?.message ? t(form.formState.errors.tenant_default_rpm.message) : undefined}
+              >
+                <Input id="ops-tenant-rpm" type="number" min={1} max={1000000} {...form.register('tenant_default_rpm', { setValueAs: number })} />
+              </Field>
+              <Field
+                label={t('Default tenant TPM')}
+                htmlFor="ops-tenant-tpm"
+                hint={t('Applied to every tenant without its own limit.')}
+                error={form.formState.errors.tenant_default_tpm?.message ? t(form.formState.errors.tenant_default_tpm.message) : undefined}
+              >
+                <Input id="ops-tenant-tpm" type="number" min={1} max={1000000000} {...form.register('tenant_default_tpm', { setValueAs: number })} />
+              </Field>
+              <Field
+                label={t('Default personal RPM')}
+                htmlFor="ops-user-rpm"
+                hint={t('Applied to personal API keys without their own limit.')}
+                error={form.formState.errors.user_default_rpm?.message ? t(form.formState.errors.user_default_rpm.message) : undefined}
+              >
+                <Input id="ops-user-rpm" type="number" min={1} max={1000000} {...form.register('user_default_rpm', { setValueAs: number })} />
+              </Field>
+              <Field
+                label={t('Default personal TPM')}
+                htmlFor="ops-user-tpm"
+                hint={t('Applied to personal API keys without their own limit.')}
+                error={form.formState.errors.user_default_tpm?.message ? t(form.formState.errors.user_default_tpm.message) : undefined}
+              >
+                <Input id="ops-user-tpm" type="number" min={1} max={1000000000} {...form.register('user_default_tpm', { setValueAs: number })} />
+              </Field>
             </div>
           </CardBody>
         </Card>

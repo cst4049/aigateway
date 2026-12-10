@@ -974,12 +974,10 @@ func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	// The tenant administrator assigns the member a fixed allowance. It caps the
 	// member's spending and leaves the wallet untouched.
 	memberQuota, err := e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{
-		QuotaMicros: service.MicrosPerCNY, RPM: 60, TPM: 100000, Note: "member allowance",
+		QuotaMicros: service.MicrosPerCNY, Note: "member allowance",
 	}, testMeta)
 	require.NoError(t, err)
 	require.Equal(t, service.MicrosPerCNY, memberQuota.QuotaMicros)
-	require.Equal(t, 60, memberQuota.RPM)
-	require.Equal(t, 100000, memberQuota.TPM)
 	var storedOrg model.Organization
 	require.NoError(t, e.db.First(&storedOrg, org.ID).Error)
 	require.Equal(t, int64(10*service.MicrosPerCNY), storedOrg.BalanceMicros, "assigning an allowance does not debit the wallet, so the balance still shows the total funded amount")
@@ -1039,8 +1037,6 @@ func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, memberOrgView.CanManage)
 	require.False(t, memberOrgView.BalanceVisible)
-	require.Equal(t, 60, memberOrgView.MyRPM)
-	require.Equal(t, 100000, memberOrgView.MyTPM)
 
 	// Raising the allowance reserves more spendable money without touching the
 	// wallet; clearing it releases the unused part and keeps the consumed part
@@ -1680,6 +1676,144 @@ func TestMemberQuotaIsAHardCap(t *testing.T) {
 	require.Zero(t, removed.UsedMicros)
 }
 
+// Traffic control stores limits down the chain tenant -> member -> API key.
+// Zero clears an override and inherits the level above, and a child limit can
+// never exceed its parent.
+func TestTrafficControlLimits(t *testing.T) {
+	e := setupEnv(t)
+	owner := e.register(t, "trafficowner")
+	member := e.register(t, "trafficmember")
+	org, err := e.admin.CreateOrganization(e.platformAdmin, "Traffic Org", "", owner.ID, testMeta)
+	require.NoError(t, err)
+	require.NoError(t, e.admin.AddMember(e.platformAdmin, org.ID, member.ID, model.OrgRoleMember, nil, testMeta))
+
+	// Global defaults apply while neither the tenant nor the member is set.
+	require.Equal(t, 10000, e.settings.TenantDefaultRPM())
+	require.Equal(t, 100000, e.settings.TenantDefaultTPM())
+	require.Equal(t, 10000, e.settings.UserDefaultRPM())
+	require.Equal(t, 10000, e.settings.UserDefaultTPM())
+
+	tenant, err := e.llm.SetTenantTraffic(e.platformAdmin, org.ID, 20000, 200000, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, 20000, tenant.EffectiveRPM)
+	require.Equal(t, 200000, tenant.EffectiveTPM)
+
+	// A member limit cannot exceed the tenant limit.
+	_, err = e.llm.SetMemberTraffic(owner, org.ID, member.ID, 20001, 200000, testMeta)
+	requireCode(t, err, "member_limits_exceed_tenant")
+
+	memberView, err := e.llm.SetMemberTraffic(owner, org.ID, member.ID, 5000, 50000, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, 5000, memberView.EffectiveRPM)
+	require.Equal(t, 50000, memberView.EffectiveTPM)
+
+	// An API key that bills to the member cannot exceed the member limit.
+	_, err = e.llm.CreateToken(owner, org.ID, service.TokenInput{
+		Name: "Too fast", BillingUserID: member.ID, RPM: 5001,
+	}, testMeta)
+	requireCode(t, err, "token_limits_exceed_parent")
+	_, err = e.llm.CreateToken(owner, org.ID, service.TokenInput{
+		Name: "Within limits", BillingUserID: member.ID, RPM: 5000, TPM: 50000,
+	}, testMeta)
+	require.NoError(t, err)
+
+	// The administrator may lower a tenant limit at any time, even below an
+	// existing member limit. The stored member limit is kept, but the smaller
+	// tenant limit takes effect.
+	lowered, err := e.llm.SetTenantTraffic(e.platformAdmin, org.ID, 4000, 40000, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, 4000, lowered.EffectiveRPM)
+	require.Equal(t, 40000, lowered.EffectiveTPM)
+	loweredView, err := e.llm.OrgTraffic(owner.ID, org.ID)
+	require.NoError(t, err)
+	require.Len(t, loweredView.Members, 1)
+	require.Equal(t, 5000, loweredView.Members[0].RPM, "the stored member limit is kept")
+	require.Equal(t, 4000, loweredView.Members[0].EffectiveRPM, "the smaller tenant limit takes effect")
+	require.Equal(t, 40000, loweredView.Members[0].EffectiveTPM)
+
+	// API keys that already exceed the lowered limit keep their configured
+	// value, are listed for the red mark, and use the smaller effective limit.
+	tokens, err := e.llm.ListTokens(owner, org.ID)
+	require.NoError(t, err)
+	var cappedToken service.TokenView
+	for _, item := range tokens {
+		if item.Name == "Within limits" {
+			cappedToken = item
+			break
+		}
+	}
+	require.Equal(t, 5000, cappedToken.RPM, "the configured token limit is kept")
+	require.Equal(t, 4000, cappedToken.EffectiveRPM)
+	require.Equal(t, 50000, cappedToken.TPM)
+	require.Equal(t, 40000, cappedToken.EffectiveTPM)
+
+	// Personal keys inherit the global personal default, not the tenant limit.
+	_, err = e.llm.CreateUserToken(member, service.TokenInput{Name: "Personal too fast", RPM: 10001}, testMeta)
+	requireCode(t, err, "token_limits_exceed_parent")
+	_, err = e.llm.CreateUserToken(member, service.TokenInput{Name: "Personal within limits", RPM: 10000, TPM: 10000}, testMeta)
+	require.NoError(t, err)
+
+	// Lowering a global default below an explicit child limit is refused so the
+	// hierarchy never becomes inconsistent.
+	current := e.settings.View()
+	_, err = e.settings.Update(e.platformAdmin, service.SettingsInput{
+		DefaultMaxOrgs:       current.DefaultMaxOrgs,
+		TrialDailyLimit:      current.TrialDailyLimit,
+		TrialRPM:             current.TrialRPM,
+		TrialRequireLogin:    current.TrialRequireLogin,
+		StoreRequestPayloads: current.StoreRequestPayloads,
+		TenantDefaultRPM:     current.TenantDefaultRPM,
+		TenantDefaultTPM:     current.TenantDefaultTPM,
+		UserDefaultRPM:       9999,
+		UserDefaultTPM:       current.UserDefaultTPM,
+	}, testMeta)
+	requireCode(t, err, "traffic_defaults_exceed_children")
+
+	// Only explicitly configured records are listed.
+	admin, err := e.llm.AdminTraffic(e.platformAdmin)
+	require.NoError(t, err)
+	require.Len(t, admin.Tenants, 1)
+	require.Equal(t, org.ID, admin.Tenants[0].ID)
+	options, err := e.llm.TenantTrafficOptions(e.platformAdmin)
+	require.NoError(t, err)
+	require.Len(t, options, 1)
+	require.Equal(t, org.ID, options[0].ID)
+	ownerView, err := e.llm.OrgTraffic(owner.ID, org.ID)
+	require.NoError(t, err)
+	require.Len(t, ownerView.Members, 1)
+	require.Equal(t, 5000, ownerView.Members[0].RPM)
+	require.Equal(t, 4000, ownerView.Members[0].EffectiveRPM)
+
+	// Clearing a member override deletes the record and falls back to the tenant
+	// limit. The cleared member no longer appears in the list.
+	_, err = e.llm.SetMemberTraffic(owner, org.ID, member.ID, 0, 0, testMeta)
+	require.NoError(t, err)
+	view, err := e.llm.OrgTraffic(member.ID, org.ID)
+	require.NoError(t, err)
+	require.False(t, view.CanManage)
+	require.Empty(t, view.Members, "a member without a record is not listed")
+	require.Equal(t, 4000, view.EffectiveRPM)
+	require.Equal(t, 40000, view.EffectiveTPM)
+
+	// Clearing the tenant limit removes it from the administrator's list.
+	_, err = e.llm.SetTenantTraffic(e.platformAdmin, org.ID, 0, 0, testMeta)
+	require.NoError(t, err)
+	admin, err = e.llm.AdminTraffic(e.platformAdmin)
+	require.NoError(t, err)
+	require.Empty(t, admin.Tenants)
+
+	// A tenant limit has no upper bound of its own: the administrator may set it
+	// above the global validation ceiling used for member and key limits.
+	big, err := e.llm.SetTenantTraffic(e.platformAdmin, org.ID, 2_000_000, 2_000_000_000, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, 2_000_000, big.EffectiveRPM)
+	require.Equal(t, 2_000_000_000, big.EffectiveTPM)
+
+	// Only owners and admins may change another member's limit.
+	_, err = e.llm.SetMemberTraffic(member, org.ID, owner.ID, 100, 100, testMeta)
+	requireCode(t, err, "forbidden")
+}
+
 // Billing follows the model family: text is priced per token, image per
 // generated image and audio/video per second. Usage quantities are recorded on
 // the usage log so administrators can audit non-token charges.
@@ -1975,12 +2109,25 @@ func TestOperatorRolePermissions(t *testing.T) {
 	requireCode(t, err, "admin_personal_forbidden")
 
 	// Operations staff run the announcement board.
-	active, err := e.announcements.Create(operator, service.AnnouncementInput{Title: "Maintenance", Body: "Tonight at 22:00", Level: "warning", Pinned: true}, testMeta)
+	active, err := e.announcements.Create(operator, service.AnnouncementInput{
+		Title: "Maintenance", Body: "Tonight at 22:00", Level: "warning",
+		Status: model.AnnouncementStatusPublished, DismissRule: model.AnnouncementDismissNever,
+		Pinned: true,
+	}, testMeta)
 	require.NoError(t, err)
-	require.NotZero(t, active.PublishedAt)
-	hidden, err := e.announcements.Create(operator, service.AnnouncementInput{Title: "Draft", Body: "Not yet visible", Status: "disabled"}, testMeta)
+	require.Equal(t, model.AnnouncementStatusPublished, active.Status)
+	require.NotNil(t, active.PublishedAt)
+	require.Equal(t, model.AnnouncementDismissNever, active.DismissRule)
+	require.True(t, active.Pinned)
+
+	// A new notice starts pending and stays out of the user-facing list until
+	// it is published or its scheduled publish time arrives.
+	draft, err := e.announcements.Create(operator, service.AnnouncementInput{Title: "Draft", Body: "Not yet visible"}, testMeta)
 	require.NoError(t, err)
-	require.True(t, hidden.PublishedAt.IsZero(), "a hidden notice has no publish time")
+	require.Equal(t, model.AnnouncementStatusPending, draft.Status)
+	require.Nil(t, draft.PublishedAt, "a pending draft has no publish time")
+	require.Equal(t, model.AnnouncementDismissNever, draft.DismissRule, "a dismissed notice stays hidden by default")
+	require.False(t, draft.Pinned)
 
 	items, err := e.announcements.ListActive()
 	require.NoError(t, err)
@@ -1988,13 +2135,68 @@ func TestOperatorRolePermissions(t *testing.T) {
 	require.Equal(t, "Maintenance", items[0].Title)
 	require.True(t, items[0].Pinned)
 
+	// A notice with a future publish time is pending and stays out of the active
+	// list, even when it is marked as pinned.
+	later := time.Now().Add(time.Hour)
+	_, err = e.announcements.Create(operator, service.AnnouncementInput{
+		Title: "Scheduled", Body: "Publishes later", PublishAt: &later, Pinned: true,
+	}, testMeta)
+	require.NoError(t, err)
+	items, err = e.announcements.ListActive()
+	require.NoError(t, err)
+	require.Len(t, items, 1, "scheduled notices are hidden")
+	require.Equal(t, "Maintenance", items[0].Title)
+
+	// A pending notice whose publish time has passed is live without an
+	// operator action.
+	pastPublish := time.Now().Add(-2 * time.Hour)
+	due, err := e.announcements.Create(operator, service.AnnouncementInput{
+		Title: "Due", Body: "Publish time has passed", PublishAt: &pastPublish,
+	}, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, model.AnnouncementStatusPending, due.Status)
+	items, err = e.announcements.ListActive()
+	require.NoError(t, err)
+	require.Len(t, items, 2, "the scheduled publish time publishes the notice")
+	require.Equal(t, "Maintenance", items[0].Title)
+	require.Equal(t, "Due", items[1].Title)
+	require.NoError(t, e.announcements.Delete(operator, due.ID, testMeta))
+
+	// The system announcement center lists only published notices: the pending
+	// draft and the future-scheduled notice stay out of it.
+	history, err := e.announcements.ListHistory(1, 1)
+	require.NoError(t, err)
+	require.False(t, history.HasMore)
+	require.Len(t, history.Items, 1)
+	require.Equal(t, "Maintenance", history.Items[0].Title)
+
 	all, err := e.announcements.ListAll(operator)
 	require.NoError(t, err)
-	require.Len(t, all, 2)
+	require.Len(t, all, 3)
 
-	updated, err := e.announcements.Update(operator, hidden.ID, service.AnnouncementInput{Title: "Draft", Body: "Now visible", Status: "active"}, testMeta)
+	// Editing keeps the stored state; publishing, withdrawing and hiding are
+	// explicit actions.
+	updated, err := e.announcements.Update(operator, draft.ID, service.AnnouncementInput{Title: "Draft", Body: "Now ready"}, testMeta)
 	require.NoError(t, err)
-	require.NotZero(t, updated.PublishedAt)
+	require.Equal(t, model.AnnouncementStatusPending, updated.Status)
+	published, err := e.announcements.SetStatus(operator, draft.ID, model.AnnouncementStatusPublished, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, model.AnnouncementStatusPublished, published.Status)
+	require.NotNil(t, published.PublishedAt)
+	pinnedNotice, err := e.announcements.SetPinned(operator, draft.ID, true, testMeta)
+	require.NoError(t, err)
+	require.True(t, pinnedNotice.Pinned)
+	unpinnedNotice, err := e.announcements.SetPinned(operator, draft.ID, false, testMeta)
+	require.NoError(t, err)
+	require.False(t, unpinnedNotice.Pinned)
+	withdrawn, err := e.announcements.SetStatus(operator, draft.ID, model.AnnouncementStatusPending, testMeta)
+	require.NoError(t, err)
+	require.Nil(t, withdrawn.PublishedAt, "withdrawing drops the publish time")
+	hiddenItem, err := e.announcements.SetStatus(operator, draft.ID, model.AnnouncementStatusHidden, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, model.AnnouncementStatusHidden, hiddenItem.Status)
+	_, err = e.announcements.SetStatus(operator, draft.ID, model.AnnouncementStatusPublished, testMeta)
+	require.NoError(t, err)
 
 	require.NoError(t, e.announcements.Delete(operator, active.ID, testMeta))
 	items, err = e.announcements.ListActive()
@@ -2008,6 +2210,8 @@ func TestOperatorRolePermissions(t *testing.T) {
 	requireCode(t, err, "forbidden")
 	_, err = e.announcements.Create(reader, service.AnnouncementInput{Title: "Nope", Body: "Nope"}, testMeta)
 	requireCode(t, err, "forbidden")
+	_, err = e.announcements.SetPinned(reader, draft.ID, true, testMeta)
+	requireCode(t, err, "forbidden")
 
 	// Validation is enforced server-side.
 	_, err = e.announcements.Create(operator, service.AnnouncementInput{Title: "", Body: "Body"}, testMeta)
@@ -2016,6 +2220,14 @@ func TestOperatorRolePermissions(t *testing.T) {
 	requireCode(t, err, "invalid_body")
 	_, err = e.announcements.Create(operator, service.AnnouncementInput{Title: "Title", Body: "Body", Level: "loud"}, testMeta)
 	requireCode(t, err, "invalid_level")
+	_, err = e.announcements.Create(operator, service.AnnouncementInput{Title: "Title", Body: "Body", DismissRule: "sometimes"}, testMeta)
+	requireCode(t, err, "invalid_dismiss_rule")
+	_, err = e.announcements.Create(operator, service.AnnouncementInput{Title: "Title", Body: "Body", Status: "loud"}, testMeta)
+	requireCode(t, err, "invalid_status")
+	_, err = e.announcements.SetStatus(operator, draft.ID, "loud", testMeta)
+	requireCode(t, err, "invalid_status")
+	_, err = e.announcements.SetPinned(operator, 999999, true, testMeta)
+	requireCode(t, err, "not_found")
 	_, err = e.announcements.Update(operator, 999999, service.AnnouncementInput{Title: "Title", Body: "Body"}, testMeta)
 	requireCode(t, err, "not_found")
 
@@ -3191,7 +3403,19 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	require.NoError(t, e.db.Model(&model.SystemSetting{}).Where("key = ?", "role_menu_permissions").Update("value", legacyMatrix).Error)
 	require.NoError(t, e.db.Create(&model.SystemSetting{Key: "role_menu_permissions_version", Value: "2"}).Error)
 	legacyPermissions := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour)
-	require.Equal(t, []string{service.MenuAdminOverview}, legacyPermissions.MenuPermissionsForRole(model.RoleOpsAdmin))
+	// The merge adds every menu introduced since version 2, including the
+	// traffic-control menus, while the retired model-comparison entry is gone.
+	require.ElementsMatch(t, []string{
+		service.MenuAdminOverview,
+		service.MenuAdminBranding,
+		service.MenuAdminScheduling,
+		service.MenuAdminTraffic,
+		service.MenuAdminAudit,
+		service.MenuAdminOpsSettings,
+		service.MenuAdminAnnouncementSettings,
+		service.MenuAdminSystemAlerts,
+	}, legacyPermissions.MenuPermissionsForRole(model.RoleOpsAdmin))
+	require.Contains(t, legacyPermissions.OrgMenuPermissions(), service.MenuOrgTraffic)
 	require.Equal(t, []string{service.MenuPersonalOverview}, legacyPermissions.MenuPermissionsForRole(model.RoleNormal))
 
 	_, err = e.settings.UpdateMenuPermissions(alice, map[string][]string{

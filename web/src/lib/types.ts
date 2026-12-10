@@ -365,6 +365,9 @@ export interface APIToken {
   name: string
   key_prefix: string
   rpm: number
+  tpm: number
+  effective_rpm: number
+  effective_tpm: number
   daily_limit: number
   free: boolean
   allowed_models: string[]
@@ -537,8 +540,6 @@ export interface MemberQuota {
   quota_micros: number
   used_micros: number
   remaining_micros: number
-  rpm: number
-  tpm: number
   note: string
 }
 
@@ -548,23 +549,82 @@ export interface OrgQuota {
   can_manage: boolean
   balance_visible: boolean
   balance_micros: number
-  my_rpm: number
-  my_tpm: number
   members: MemberQuota[]
   usage: UsageEntry[]
 }
+
+// Traffic control limits are inherited down a chain: a zero value means the
+// number from the level above applies, never "unlimited".
+export interface TrafficDefaults {
+  tenant_rpm: number
+  tenant_tpm: number
+  user_rpm: number
+  user_tpm: number
+}
+
+export interface TenantTraffic {
+  id: number
+  name: string
+  status: string
+  member_count: number
+  rpm: number
+  tpm: number
+  effective_rpm: number
+  effective_tpm: number
+}
+
+export interface AdminTraffic {
+  defaults: TrafficDefaults
+  tenants: TenantTraffic[]
+}
+
+export interface TenantTrafficOption {
+  id: number
+  name: string
+}
+
+export interface MemberTraffic {
+  user_id: number
+  username: string
+  display_name: string
+  role: OrgRole
+  rpm: number
+  tpm: number
+  effective_rpm: number
+  effective_tpm: number
+}
+
+export interface OrgTraffic {
+  organization_id: number
+  name: string
+  rpm: number
+  tpm: number
+  effective_rpm: number
+  effective_tpm: number
+  can_manage: boolean
+  members: MemberTraffic[]
+}
+
+export type AnnouncementDismissRule = 'never' | 'daily'
+export type AnnouncementStatus = 'pending' | 'published' | 'hidden'
 
 export interface Announcement {
   id: number
   title: string
   body: string
   level: 'info' | 'warning' | 'critical'
-  status: 'active' | 'disabled'
+  dismiss_rule: AnnouncementDismissRule
+  status: AnnouncementStatus
   pinned: boolean
+  published_at: string | null
   created_by: number
-  published_at: string
   created_at: string
   updated_at: string
+}
+
+export interface AnnouncementHistory {
+  items: Announcement[]
+  has_more: boolean
 }
 
 export interface WalletRecord {
@@ -631,6 +691,10 @@ export interface Settings {
   trial_rpm: number
   trial_require_login: boolean
   store_request_payloads: boolean
+  tenant_default_rpm: number
+  tenant_default_tpm: number
+  user_default_rpm: number
+  user_default_tpm: number
 }
 
 export interface Branding {
