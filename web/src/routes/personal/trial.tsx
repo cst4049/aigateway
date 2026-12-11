@@ -45,8 +45,36 @@ function choicesForToken(models: CatalogModel[], routes: CatalogRoute[], token: 
   ]
 }
 
+interface TrialPageProps {
+  // Organization members chat with their own organization keys, so the token
+  // list and the chat endpoint point at the member view of that organization.
+  tokensURL: string
+  chatPath: string
+  tokensPageTo: string
+  variant: 'personal' | 'org'
+}
+
 export function PersonalTrialPage() {
+  return <TrialPage tokensURL="/me/tokens" chatPath="/me/trial/chat" tokensPageTo="/personal/tokens" variant="personal" />
+}
+
+export function OrgMemberTrialPage(props: { orgId: number }) {
+  return (
+    <TrialPage
+      tokensURL={`/orgs/${props.orgId}/tokens?mine=1`}
+      chatPath={`/orgs/${props.orgId}/me/trial/chat`}
+      tokensPageTo={`/orgs/${props.orgId}/me/tokens`}
+      variant="org"
+    />
+  )
+}
+
+function TrialPage(props: TrialPageProps) {
   const { t } = useTranslation()
+  const title = props.variant === 'org' ? t('Online chat') : t('Online trial')
+  const description = props.variant === 'org'
+    ? t('Choose one of your keys in this organization and a model or smart route, then send a real request through the gateway.')
+    : t('Choose one of your API keys and a model or smart route, then send a real request through the gateway.')
   const models = useQuery({
     queryKey: queryKeys.trialModels,
     queryFn: () => api<CatalogModel[]>('/me/trial/models'),
@@ -56,8 +84,8 @@ export function PersonalTrialPage() {
     queryFn: () => api<CatalogRoute[]>('/public/routes'),
   })
   const tokens = useQuery({
-    queryKey: queryKeys.tokens('/me'),
-    queryFn: () => api<APIToken[]>('/me/tokens'),
+    queryKey: queryKeys.tokens(props.tokensURL),
+    queryFn: () => api<APIToken[]>(props.tokensURL),
   })
 
   if (models.isPending || routes.isPending || tokens.isPending) {
@@ -65,7 +93,7 @@ export function PersonalTrialPage() {
   }
   const queryError = models.error ?? routes.error ?? tokens.error
   if (queryError) {
-    return <EmptyState icon={<Sparkles className="size-6" />} title={t('Online trial')} description={errorText(queryError)} />
+    return <EmptyState icon={<Sparkles className="size-6" />} title={title} description={errorText(queryError)} />
   }
 
   const trialModels = models.data ?? []
@@ -78,16 +106,15 @@ export function PersonalTrialPage() {
   if (activeTokens.length === 0) {
     return (
       <div>
-        <PageHeader
-          title={t('Online trial')}
-          description={t('Choose one of your API keys and a model or smart route, then send a real request through the gateway.')}
-        />
+        <PageHeader title={title} description={description} />
         <Card>
           <EmptyState
             icon={<Key className="size-6" />}
             title={t('No API keys yet')}
-            description={t('Create an API token to use the online trial. The selected key authorizes the call and applies its rate limits and billing.')}
-            action={<Button size="sm" asChild><Link to="/personal/tokens">{t('Create API token')}</Link></Button>}
+            description={props.variant === 'org'
+              ? t('Create an API key in this organization to use the online chat. Calls are billed to your assigned allowance.')
+              : t('Create an API token to use the online trial. The selected key authorizes the call and applies its rate limits and billing.')}
+            action={<Button size="sm" asChild><Link to={props.tokensPageTo as never}>{t('Create API token')}</Link></Button>}
           />
         </Card>
       </div>
@@ -97,10 +124,7 @@ export function PersonalTrialPage() {
   if (trialModels.length === 0 && trialRoutes.length === 0) {
     return (
       <div>
-        <PageHeader
-          title={t('Online trial')}
-          description={t('Choose one of your API keys and a model or smart route, then send a real request through the gateway.')}
-        />
+        <PageHeader title={title} description={description} />
         <Card>
           <EmptyState
             icon={<Sparkles className="size-6" />}
@@ -112,10 +136,30 @@ export function PersonalTrialPage() {
     )
   }
 
-  return <TrialWorkspace models={trialModels} routes={trialRoutes} tokens={activeTokens} />
+  return (
+    <TrialWorkspace
+      models={trialModels}
+      routes={trialRoutes}
+      tokens={activeTokens}
+      title={title}
+      description={description}
+      chatPath={props.chatPath}
+      tokensPageTo={props.tokensPageTo}
+      variant={props.variant}
+    />
+  )
 }
 
-function TrialWorkspace(props: { models: CatalogModel[]; routes: CatalogRoute[]; tokens: APIToken[] }) {
+function TrialWorkspace(props: {
+  models: CatalogModel[]
+  routes: CatalogRoute[]
+  tokens: APIToken[]
+  title: string
+  description: string
+  chatPath: string
+  tokensPageTo: string
+  variant: 'personal' | 'org'
+}) {
   const { t } = useTranslation()
   const [tokenId, setTokenId] = useState(props.tokens[0]?.id ?? 0)
   const token = props.tokens.find((item) => item.id === tokenId) ?? props.tokens[0]
@@ -134,10 +178,7 @@ function TrialWorkspace(props: { models: CatalogModel[]; routes: CatalogRoute[];
 
   return (
     <div>
-      <PageHeader
-        title={t('Online trial')}
-        description={t('Choose one of your API keys and a model or smart route, then send a real request through the gateway.')}
-      />
+      <PageHeader title={props.title} description={props.description} />
       <div className="mb-6 grid gap-3 sm:grid-cols-2">
         <label className="text-sm font-medium">
           <span className="mb-1.5 block">{t('Your API key')}</span>
@@ -171,7 +212,7 @@ function TrialWorkspace(props: { models: CatalogModel[]; routes: CatalogRoute[];
             ) : (
               <Badge tone="accent">{t('Platform model')}</Badge>
             )}
-            <Badge>{t('Wallet billing')}</Badge>
+            <Badge>{props.variant === 'org' ? t('Member allowance') : t('Wallet billing')}</Badge>
             <span className="text-xs text-muted-foreground">
               {selected.kind === 'route'
                 ? t('The selected API key controls which models and smart routes you can call and how the request is billed.')
@@ -200,7 +241,7 @@ function TrialWorkspace(props: { models: CatalogModel[]; routes: CatalogRoute[];
                   : t('The request is authorized by the selected API key and follows its rate and daily limits.')
               }
               send={(messages) =>
-                api<ChatReply>('/me/trial/chat', {
+                api<ChatReply>(props.chatPath, {
                   method: 'POST',
                   body: {
                     token_id: token?.id,
@@ -214,9 +255,9 @@ function TrialWorkspace(props: { models: CatalogModel[]; routes: CatalogRoute[];
               {selected.kind === 'route' ? (
                 <RouteFacts key={`route-facts-${selected.route.id}`} route={selected.route} />
               ) : (
-                <ModelFacts key={`facts-${selected.model.id}`} model={selected.model} />
+                <ModelFacts key={`facts-${selected.model.id}`} model={selected.model} variant={props.variant} />
               )}
-              <Snippets modelName={choiceName(selected)} token={token} />
+              <Snippets modelName={choiceName(selected)} token={token} variant={props.variant} />
             </div>
           </div>
         </>
@@ -226,7 +267,7 @@ function TrialWorkspace(props: { models: CatalogModel[]; routes: CatalogRoute[];
             icon={<Sparkles className="size-6" />}
             title={t('No models available for this API key')}
             description={t('This API key cannot call any available platform model or smart route. Choose another key.')}
-            action={<Button variant="outline" size="sm" asChild><Link to="/personal/tokens">{t('My API tokens')}</Link></Button>}
+            action={<Button variant="outline" size="sm" asChild><Link to={props.tokensPageTo as never}>{t('My API tokens')}</Link></Button>}
           />
         </Card>
       )}
@@ -234,8 +275,9 @@ function TrialWorkspace(props: { models: CatalogModel[]; routes: CatalogRoute[];
   )
 }
 
-function ModelFacts(props: { model: CatalogModel }) {
+function ModelFacts(props: { model: CatalogModel; variant: 'personal' | 'org' }) {
   const { t, i18n } = useTranslation()
+  const priceCaption = props.variant === 'org' ? t('per 1M tokens') : t('per 1M tokens (wallet billing)')
   return (
     <Card>
       <CardBody className="space-y-3">
@@ -261,12 +303,12 @@ function ModelFacts(props: { model: CatalogModel }) {
               <div className="rounded-xl border p-3">
                 <p className="text-xs text-muted-foreground">{t('Input')}</p>
                 <p className="mt-1 font-semibold">{formatPrice(props.model.input_price, props.model.currency, i18n.language)}</p>
-                <p className="text-[11px] text-muted-foreground">{t('per 1M tokens (wallet billing)')}</p>
+                <p className="text-[11px] text-muted-foreground">{priceCaption}</p>
               </div>
               <div className="rounded-xl border p-3">
                 <p className="text-xs text-muted-foreground">{t('Output')}</p>
                 <p className="mt-1 font-semibold">{formatPrice(props.model.output_price, props.model.currency, i18n.language)}</p>
-                <p className="text-[11px] text-muted-foreground">{t('per 1M tokens (wallet billing)')}</p>
+                <p className="text-[11px] text-muted-foreground">{priceCaption}</p>
               </div>
             </>
           ) : (
@@ -278,7 +320,9 @@ function ModelFacts(props: { model: CatalogModel }) {
         </div>
         <p className="flex items-start gap-2 text-xs text-muted-foreground">
           <Sparkles className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          {t('This model is served by the platform and charged to your wallet through the selected API key.')}
+          {props.variant === 'org'
+            ? t('This model is served by the platform and charged to your assigned allowance through the selected API key.')
+            : t('This model is served by the platform and charged to your wallet through the selected API key.')}
         </p>
       </CardBody>
     </Card>
@@ -330,7 +374,7 @@ function RouteFacts(props: { route: CatalogRoute }) {
   )
 }
 
-function Snippets(props: { modelName: string; token?: APIToken }) {
+function Snippets(props: { modelName: string; token?: APIToken; variant: 'personal' | 'org' }) {
   const { t } = useTranslation()
   const [language, setLanguage] = useState<SnippetLanguage>('curl')
   const baseURL = `${window.location.origin}/api/v1`
@@ -367,7 +411,9 @@ curl ${baseURL}/chat/completions \\
     <Card>
       <CardHeader
         title={t('Integration examples')}
-        description={t('Use the selected API key. Platform models are charged to your wallet.')}
+        description={props.variant === 'org'
+          ? t('Use the selected API key. Requests are billed to your assigned allowance.')
+          : t('Use the selected API key. Platform models are charged to your wallet.')}
         actions={<Terminal className="size-4 text-muted-foreground" aria-hidden="true" />}
       />
       <CardBody className="space-y-3">

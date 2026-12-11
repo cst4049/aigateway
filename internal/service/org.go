@@ -124,17 +124,20 @@ func (s *OrgService) buildView(tx *gorm.DB, org *model.Organization, member *mod
 		return nil, err
 	}
 	return &OrgView{
-		ID:          org.ID,
-		Name:        org.Name,
-		Description: org.Description,
-		Status:      org.Status,
-		OwnerUserID: org.OwnerUserID,
-		MyRole:      member.Role,
-		MyUnitID:    member.UnitID,
-		MemberCount: memberCount,
-		UnitCount:   unitCount,
-		CreatedAt:   org.CreatedAt,
-		UpdatedAt:   org.UpdatedAt,
+		ID:              org.ID,
+		Name:            org.Name,
+		Description:     org.Description,
+		Status:          org.Status,
+		OwnerUserID:     org.OwnerUserID,
+		MyRole:          member.Role,
+		MyUnitID:        member.UnitID,
+		MemberCount:     memberCount,
+		UnitCount:       unitCount,
+		QuotaMicros:     member.QuotaMicros,
+		UsedMicros:      member.UsedMicros,
+		RemainingMicros: member.RemainingMicros(),
+		CreatedAt:       org.CreatedAt,
+		UpdatedAt:       org.UpdatedAt,
 	}, nil
 }
 

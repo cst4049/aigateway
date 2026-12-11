@@ -33,6 +33,9 @@ export const MenuKeys = {
   personalAlerts: 'personal.alerts',
   personalTrial: 'personal.trial',
   personalWallet: 'personal.wallet',
+  // personal.traffic is a fixed workspace page rather than a configurable
+  // permission, so it is not part of the server's menu matrix.
+  personalTraffic: 'personal.traffic',
 
   orgOverview: 'org.overview',
   orgQuota: 'org.quota',
@@ -42,6 +45,13 @@ export const MenuKeys = {
   orgDepartments: 'org.departments',
   orgInvites: 'org.invites',
   orgTokens: 'org.tokens',
+  // Member-view keys are fixed pages visible to every organization member.
+  // They are not configurable permissions in the server menu matrix.
+  orgMemberOverview: 'org.member_overview',
+  orgMemberTraffic: 'org.member_traffic',
+  orgMemberTokens: 'org.member_tokens',
+  orgMemberChat: 'org.member_chat',
+  orgMemberUsage: 'org.member_usage',
 } as const
 
 export type MenuKey = (typeof MenuKeys)[keyof typeof MenuKeys]

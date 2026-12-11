@@ -156,18 +156,22 @@ func (s *SettingsService) validateTrafficDefaults(tenantRPM, tenantTPM, userRPM,
 			Joins("JOIN organizations AS o ON o.id = m.organization_id").
 			Where("m.status = ? AND o.status <> ? AND o.tpm = 0 AND m.tpm > ?",
 				model.MemberStatusActive, model.OrgStatusArchived, tenantTPM)},
-		{"tenant_default_rpm", s.db.Table("api_tokens AS t").
+		{"tenant_default_rpm", s.db.Table("token_traffic AS tt").
+			Joins("JOIN api_tokens AS t ON t.id = tt.token_id").
 			Joins("JOIN organizations AS o ON o.id = t.organization_id").
-			Where("t.scope = ? AND o.status <> ? AND o.rpm = 0 AND t.rpm > ?",
+			Where("t.scope = ? AND o.status <> ? AND o.rpm = 0 AND tt.rpm > ?",
 				model.TokenScopeOrg, model.OrgStatusArchived, tenantRPM)},
-		{"tenant_default_tpm", s.db.Table("api_tokens AS t").
+		{"tenant_default_tpm", s.db.Table("token_traffic AS tt").
+			Joins("JOIN api_tokens AS t ON t.id = tt.token_id").
 			Joins("JOIN organizations AS o ON o.id = t.organization_id").
-			Where("t.scope = ? AND o.status <> ? AND o.tpm = 0 AND t.tpm > ?",
+			Where("t.scope = ? AND o.status <> ? AND o.tpm = 0 AND tt.tpm > ?",
 				model.TokenScopeOrg, model.OrgStatusArchived, tenantTPM)},
-		{"user_default_rpm", s.db.Model(&model.APIToken{}).
-			Where("scope = ? AND rpm > ?", model.ResourceScopeUser, userRPM)},
-		{"user_default_tpm", s.db.Model(&model.APIToken{}).
-			Where("scope = ? AND tpm > ?", model.ResourceScopeUser, userTPM)},
+		{"user_default_rpm", s.db.Table("token_traffic AS tt").
+			Joins("JOIN api_tokens AS t ON t.id = tt.token_id").
+			Where("t.scope = ? AND tt.rpm > ?", model.ResourceScopeUser, userRPM)},
+		{"user_default_tpm", s.db.Table("token_traffic AS tt").
+			Joins("JOIN api_tokens AS t ON t.id = tt.token_id").
+			Where("t.scope = ? AND tt.tpm > ?", model.ResourceScopeUser, userTPM)},
 	}
 	for _, check := range checks {
 		var conflicts int64

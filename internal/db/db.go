@@ -129,6 +129,7 @@ func Migrate(gdb *gorm.DB) error {
 		&model.SmartRouteTarget{},
 		&model.ModelRoutingPolicy{},
 		&model.APIToken{},
+		&model.TokenTraffic{},
 		&model.ModelProbe{},
 		&model.QuotaAllocation{},
 		&model.UsageLog{},
@@ -143,6 +144,9 @@ func Migrate(gdb *gorm.DB) error {
 	if err := migrateMemberQuotas(gdb); err != nil {
 		return err
 	}
+	if err := migrateTokenTraffic(gdb); err != nil {
+		return err
+	}
 	statements := []string{
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_org_members_single_owner
 		 ON organization_members (organization_id) WHERE role = 'owner' AND status = 'active'`,
@@ -155,6 +159,40 @@ func Migrate(gdb *gorm.DB) error {
 		}
 	}
 	return nil
+}
+
+// migrateTokenTraffic moves per-key limits out of api_tokens. The limits now
+// live in token_traffic, which the traffic-control pages edit directly, so the
+// legacy columns are copied once and then removed. A fresh database has no
+// legacy columns and skips the migration.
+func migrateTokenTraffic(gdb *gorm.DB) error {
+	var legacyColumns int64
+	if err := gdb.Raw(`SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'api_tokens'
+		  AND column_name IN ('rpm', 'tpm', 'daily_limit')`).Scan(&legacyColumns).Error; err != nil {
+		return fmt.Errorf("inspect legacy token traffic schema: %w", err)
+	}
+	if legacyColumns == 0 {
+		return nil
+	}
+	return gdb.Transaction(func(tx *gorm.DB) error {
+		statements := []string{
+			`INSERT INTO token_traffic (token_id, rpm, tpm, daily_limit, updated_at)
+			 SELECT id, rpm, tpm, daily_limit, NOW() FROM api_tokens
+			 WHERE rpm > 0 OR tpm > 0 OR daily_limit > 0
+			 ON CONFLICT (token_id) DO NOTHING`,
+			`ALTER TABLE api_tokens
+			 DROP COLUMN IF EXISTS rpm,
+			 DROP COLUMN IF EXISTS tpm,
+			 DROP COLUMN IF EXISTS daily_limit`,
+		}
+		for _, statement := range statements {
+			if err := tx.Exec(statement).Error; err != nil {
+				return fmt.Errorf("migrate token traffic: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 // migrateMemberQuotas moves the legacy allocation ledger into the fixed

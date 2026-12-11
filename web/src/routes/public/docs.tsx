@@ -10,8 +10,9 @@ import { Badge, Button, Card, CardBody, CardHeader, CopyButton, PageHeader } fro
 export function DocsPage() {
   const { t } = useTranslation()
   const origin = typeof window === 'undefined' ? '' : window.location.origin
+  const endpoint = `${origin}/api/v1/chat/completions`
 
-  const example = `curl ${origin}/v1/chat/completions \\
+  const example = `curl ${endpoint} \\
   -H "Authorization: Bearer $PLATFORM_TOKEN" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -69,9 +70,9 @@ export function DocsPage() {
           <div className="space-y-2">
             <p className="text-sm font-medium">{t('Endpoint')}</p>
             <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-muted/40 px-3 py-2">
-              <code className="min-w-0 flex-1 truncate font-mono text-xs">{origin}/v1/chat/completions</code>
+              <code className="min-w-0 flex-1 truncate font-mono text-xs">{endpoint}</code>
               <Badge tone="neutral">POST</Badge>
-              <CopyButton value={`${origin}/v1/chat/completions`} label={t('Copy')} />
+              <CopyButton value={endpoint} label={t('Copy')} />
             </div>
           </div>
 

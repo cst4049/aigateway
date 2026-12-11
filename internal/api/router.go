@@ -62,6 +62,8 @@ func (a *App) routes() {
 	secured.GET("/me/tokens", a.handleMyTokens)
 	secured.POST("/me/tokens", a.handleCreateMyToken)
 	secured.PATCH("/me/tokens/:tokenId", a.handleUpdateMyToken)
+	secured.PATCH("/me/tokens/:tokenId/traffic", a.handleSetMyTokenTraffic)
+	secured.DELETE("/me/tokens/:tokenId/traffic", a.handleDeleteMyTokenTraffic)
 	secured.PATCH("/me/tokens/:tokenId/status", a.handleSetMyTokenStatus)
 	secured.DELETE("/me/tokens/:tokenId", a.handleDeleteMyToken)
 	secured.GET("/me/wallet", a.handleMyWallet)
@@ -98,6 +100,8 @@ func (a *App) routes() {
 	org.GET("/tokens", a.handleListTokens)
 	org.POST("/tokens", a.handleCreateToken)
 	org.PATCH("/tokens/:tokenId", a.handleUpdateToken)
+	org.PATCH("/tokens/:tokenId/traffic", a.handleSetTokenTraffic)
+	org.DELETE("/tokens/:tokenId/traffic", a.handleDeleteTokenTraffic)
 	org.PATCH("/tokens/:tokenId/status", a.handleSetTokenStatus)
 	org.DELETE("/tokens/:tokenId", a.handleDeleteToken)
 	org.GET("/quota", a.handleOrgQuota)
@@ -106,6 +110,11 @@ func (a *App) routes() {
 	org.PATCH("/traffic/members/:userId", a.handleSetMemberTraffic)
 	org.GET("/usage", a.handleOrgUsage)
 	org.GET("/overview", a.handleOrgOverview)
+	// Member view: the caller's own calls, allowance and online chat inside this
+	// organization, isolated from every other member's data.
+	org.GET("/me/overview", a.handleOrgMemberOverview)
+	org.GET("/me/usage", a.handleOrgMemberUsage)
+	org.POST("/me/trial/chat", a.handleOrgMemberTrialChat)
 
 	admin := secured.Group("/admin", a.requireStaff(), a.requireAdminMenu())
 	admin.GET("/users", a.handleAdminListUsers)
@@ -182,6 +191,8 @@ func (a *App) routes() {
 	admin.GET("/tokens", a.handleListTokens)
 	admin.POST("/tokens", a.handleCreateToken)
 	admin.PATCH("/tokens/:tokenId", a.handleUpdateToken)
+	admin.PATCH("/tokens/:tokenId/traffic", a.handleSetTokenTraffic)
+	admin.DELETE("/tokens/:tokenId/traffic", a.handleDeleteTokenTraffic)
 	admin.PATCH("/tokens/:tokenId/status", a.handleSetTokenStatus)
 	admin.DELETE("/tokens/:tokenId", a.handleDeleteToken)
 

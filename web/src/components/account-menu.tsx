@@ -2,18 +2,16 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Building2, ChevronDown, ChevronRight, LayoutDashboard, LogOut, Mail, UserRound } from 'lucide-react'
+import { ChevronDown, ChevronRight, LayoutDashboard, LogOut, Mail, UserRound, Wallet } from 'lucide-react'
 import { api } from '@/lib/api'
-import type { Membership, User } from '@/lib/types'
-import { capitalize, cn, initials } from '@/lib/utils'
+import type { User } from '@/lib/types'
+import { cn, initials } from '@/lib/utils'
 import { isStaffRole, platformRoleLabel, platformRoleTone } from '@/lib/roles'
 import { notifyError } from '@/lib/notify'
 import { Badge } from '@/components/ui'
 
 interface AccountMenuProps {
   user: User
-  memberships: Membership[]
-  currentOrgId?: number
   consoleTo?: '/dashboard'
   logoutTo?: '/login' | '/'
 }
@@ -107,46 +105,19 @@ export function AccountMenu(props: AccountMenuProps) {
               <span className="flex-1">{t('Personal information')}</span>
               <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
             </Link>
+            {isStaffRole(props.user.role) ? null : (
+              <Link
+                to="/personal/wallet"
+                role="menuitem"
+                className="mt-1 flex items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors hover:bg-muted"
+              >
+                <Wallet className="size-4 text-muted-foreground" aria-hidden="true" />
+                <span className="flex-1">{t('Wallet')}</span>
+                <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
+              </Link>
+            )}
           </div>
 
-          {isStaffRole(props.user.role) ? null : (
-            <div className="border-b p-2">
-              <p className="px-2 py-1 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{t('My organizations')}</p>
-              {props.memberships.length === 0 ? (
-                <p className="px-2 py-1.5 text-xs text-muted-foreground">
-                  {t('No organizations yet. Join one with an invite code or apply to create one.')}
-                </p>
-              ) : (
-                props.memberships.map((membership) => (
-                  <Link
-                    key={membership.organization_id}
-                    to="/orgs/$orgId"
-                    params={{ orgId: String(membership.organization_id) }}
-                    role="menuitem"
-                    aria-current={membership.organization_id === props.currentOrgId ? 'page' : undefined}
-                    className={cn(
-                      'flex items-center gap-2 rounded-lg px-2 py-2 text-sm transition-colors hover:bg-muted',
-                      membership.organization_id === props.currentOrgId && 'bg-muted',
-                    )}
-                  >
-                    <Building2 className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <span className="min-w-0 flex-1 truncate">{membership.name}</span>
-                    <Badge tone={membership.role === 'owner' ? 'success' : membership.role === 'admin' ? 'accent' : 'neutral'}>
-                      {t(capitalize(membership.role))}
-                    </Badge>
-                  </Link>
-                ))
-              )}
-              <Link
-                to="/organizations"
-                role="menuitem"
-                className="mt-1 flex items-center gap-2 rounded-lg px-2 py-2 text-sm text-primary transition-colors hover:bg-muted"
-              >
-                <span className="flex-1">{t('View all organizations')}</span>
-                <ChevronRight className="size-4" aria-hidden="true" />
-              </Link>
-            </div>
-          )}
           <div className="p-2">
             {props.consoleTo ? (
               <Link

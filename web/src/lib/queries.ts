@@ -27,6 +27,10 @@ export const queryKeys = {
   personalUsage: (model: string, page: number) => ['me', 'usage', model, page] as const,
   orgOverview: (orgId: number, window: string) => ['org', orgId, 'overview', window] as const,
   orgUsage: (orgId: number, model: string, page: number) => ['org', orgId, 'usage', model, page] as const,
+  // Member-view keys always describe the caller's own data inside one
+  // organization; they are never shared with the manager overview.
+  orgMemberOverview: (orgId: number, window: string) => ['org', orgId, 'me', 'overview', window] as const,
+  orgMemberUsage: (orgId: number, model: string, page: number) => ['org', orgId, 'me', 'usage', model, page] as const,
   adminOverview: (window: string) => ['admin', 'overview', window] as const,
   adminUsage: (model: string, page: number) => ['admin', 'usage', model, page] as const,
   adminUsagePayload: (usageId: number) => ['admin', 'usage', usageId, 'payload'] as const,

@@ -9,9 +9,7 @@ import {
   Boxes,
   Building2,
   ChevronDown,
-  ChevronRight,
   ClipboardList,
-  CreditCard,
   FileClock,
   Gauge,
   KeyRound,
@@ -26,6 +24,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Ticket,
   UsersRound,
   Wallet,
   X,
@@ -34,12 +33,10 @@ import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import { isStaffRole } from '@/lib/roles'
 import type { Announcement, PlatformRole, SessionResponse } from '@/lib/types'
-import { formatMicros } from '@/lib/format'
-import { cn } from '@/lib/utils'
+import { capitalize, cn } from '@/lib/utils'
 import {
   MenuKeys,
   adminMenuTree,
-  firstAdminPath,
   menuForPath,
   opsAdminMenuTree,
   type MenuDefinition,
@@ -59,6 +56,9 @@ interface NavItem {
   label: string
   icon: ReactNode
   match: (pathname: string) => boolean
+  // Fixed workspace pages that are not part of the configurable permission
+  // matrix stay visible for every role that can open the workspace.
+  alwaysVisible?: boolean
 }
 
 interface NavSection {
@@ -94,41 +94,21 @@ const groupIcons: Record<string, ReactNode> = {
   'Operations management': <ClipboardList className="size-4" />,
   'System settings': <Settings2 className="size-4" />,
   'Platform settings': <Settings2 className="size-4" />,
+  'Organization management': <Building2 className="size-4" />,
+  Mine: <LayoutDashboard className="size-4" />,
 }
 
-const personalNav: NavSection[] = [
-  {
-    title: 'Personal',
-    items: [
-      { key: MenuKeys.personalOverview, to: '/dashboard', label: 'Personal overview', icon: <LayoutDashboard className="size-4" />, match: (p) => p === '/dashboard' },
-    ],
-  },
-  {
-    title: 'System management',
-    items: [
-      { key: MenuKeys.personalTokens, to: '/personal/tokens', label: 'API keys', icon: <KeyRound className="size-4" />, match: (p) => p.startsWith('/personal/tokens') },
-      { key: MenuKeys.personalUsage, to: '/personal/usage', label: 'Call log', icon: <ClipboardList className="size-4" />, match: (p) => p.startsWith('/personal/usage') },
-      { key: MenuKeys.personalOrganizations, to: '/organizations', label: 'My organizations', icon: <Building2 className="size-4" />, match: (p) => p === '/organizations' },
-      { key: MenuKeys.personalAlerts, to: '/alerts', label: 'Alerts', icon: <Bell className="size-4" />, match: (p) => p.startsWith('/alerts') },
-    ],
-  },
-  {
-    title: 'Model services',
-    items: [
-      { key: MenuKeys.personalTrial, to: '/personal/trial', label: 'Online chat', icon: <Sparkles className="size-4" />, match: (p) => p.startsWith('/personal/trial') },
-      { key: MenuKeys.personalWallet, to: '/personal/wallet', label: 'Wallet', icon: <Wallet className="size-4" />, match: (p) => p.startsWith('/personal/wallet') },
-    ],
-  },
+// The personal workspace is a flat list: every page is a first-level menu.
+const personalNavItems: NavItem[] = [
+  { key: MenuKeys.personalOverview, to: '/dashboard', label: 'Personal overview', icon: <LayoutDashboard className="size-4" />, match: (p) => p === '/dashboard' },
+  { key: MenuKeys.personalTraffic, to: '/personal/traffic', label: 'Traffic control', icon: <Gauge className="size-4" />, match: (p) => p.startsWith('/personal/traffic'), alwaysVisible: true },
+  { key: MenuKeys.personalTokens, to: '/personal/tokens', label: 'API keys', icon: <KeyRound className="size-4" />, match: (p) => p.startsWith('/personal/tokens') },
+  { key: MenuKeys.personalTrial, to: '/personal/trial', label: 'Online chat', icon: <Sparkles className="size-4" />, match: (p) => p.startsWith('/personal/trial') },
+  { key: MenuKeys.personalUsage, to: '/personal/usage', label: 'Call log', icon: <ClipboardList className="size-4" />, match: (p) => p.startsWith('/personal/usage') },
+  // "My organizations" belongs to the personal workspace only; the organization
+  // workspace keeps the workspace switcher above the menu instead.
+  { key: MenuKeys.personalOrganizations, to: '/organizations', label: 'My organizations', icon: <Building2 className="size-4" />, match: (p) => p.startsWith('/organizations') },
 ]
-
-const orgWorkspaceItems = personalNav
-  .flatMap((section) => section.items)
-  .filter(
-    (item) =>
-      item.key === MenuKeys.personalOverview ||
-      item.key === MenuKeys.personalOrganizations ||
-      item.key === MenuKeys.personalAlerts,
-  )
 
 interface AppShellProps {
   session: SessionResponse
@@ -138,7 +118,7 @@ interface AppShellProps {
 type ViewMode = 'personal' | 'org' | 'admin'
 
 export function AppShell(props: AppShellProps) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const navigate = useNavigate()
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const [menuOpen, setMenuOpen] = useState(false)
@@ -150,7 +130,6 @@ export function AppShell(props: AppShellProps) {
   const user = props.session.user
   const permissions = props.session.menu_permissions ?? []
   const canOpen = (key: MenuKey) => permissions.includes(key)
-  const adminHome = firstAdminPath(permissions, user.role) ?? '/profile'
 
   const mode: ViewMode = isStaff
     ? 'admin'
@@ -165,49 +144,45 @@ export function AppShell(props: AppShellProps) {
   // Organization menu permissions apply to owners and admins; members keep the
   // basic organization views.
   const orgAllowed = (key: MenuKey) => !canManageOrg || orgPermissions.includes(key)
-  const orgSections: NavSection[] = orgBase
+  // Administrator view: the whole organization. Only owners and admins see it.
+  // The parent expands to the organization settings pages plus the
+  // organization-wide traffic control and call log.
+  const orgAdminSections: NavSection[] = orgBase && canManageOrg
     ? [
         {
-          title: 'Organization',
+          title: 'Organization management',
           items: [
-            { key: MenuKeys.orgOverview, to: orgBase, label: 'Organization overview', icon: <LayoutDashboard className="size-4" />, match: (p) => p === orgBase },
-            { key: MenuKeys.orgQuota, to: `${orgBase}/quota`, label: 'Quota and usage', icon: <Wallet className="size-4" />, match: (p) => p.startsWith(`${orgBase}/quota`) },
+            { key: MenuKeys.orgDepartments, to: `${orgBase}/departments`, label: 'Organization structure', icon: <Building2 className="size-4" />, match: (p) => p.startsWith(`${orgBase}/departments`) },
+            { key: MenuKeys.orgMembers, to: `${orgBase}/members`, label: 'Member management', icon: <UsersRound className="size-4" />, match: (p) => p.startsWith(`${orgBase}/members`) },
+            { key: MenuKeys.orgQuota, to: `${orgBase}/quota`, label: 'Quota management', icon: <Wallet className="size-4" />, match: (p) => p.startsWith(`${orgBase}/quota`) },
+            { key: MenuKeys.orgInvites, to: `${orgBase}/invites`, label: 'Invite codes', icon: <Ticket className="size-4" />, match: (p) => p.startsWith(`${orgBase}/invites`) },
             { key: MenuKeys.orgTraffic, to: `${orgBase}/traffic`, label: 'Traffic control', icon: <Gauge className="size-4" />, match: (p) => p.startsWith(`${orgBase}/traffic`) },
             { key: MenuKeys.orgUsage, to: `${orgBase}/usage`, label: 'Call log', icon: <ClipboardList className="size-4" />, match: (p) => p.startsWith(`${orgBase}/usage`) },
           ],
         },
-        ...(canManageOrg
-          ? [{
-              title: 'Organization management',
-              items: [
-                { key: MenuKeys.orgMembers, to: `${orgBase}/members`, label: 'Member management', icon: <UsersRound className="size-4" />, match: (p: string) => p.startsWith(`${orgBase}/members`) },
-                { key: MenuKeys.orgDepartments, to: `${orgBase}/departments`, label: 'Organization structure', icon: <Building2 className="size-4" />, match: (p: string) => p.startsWith(`${orgBase}/departments`) },
-                { key: MenuKeys.orgInvites, to: `${orgBase}/invites`, label: 'Invite codes', icon: <ClipboardList className="size-4" />, match: (p: string) => p.startsWith(`${orgBase}/invites`) },
-                { key: MenuKeys.orgTokens, to: `${orgBase}/tokens`, label: 'API keys', icon: <KeyRound className="size-4" />, match: (p: string) => p.startsWith(`${orgBase}/tokens`) },
-              ],
-            }]
-          : []),
+      ]
+    : []
+  // Member view: the caller's own keys, traffic and calls inside this
+  // organization. Every member, including owners and admins, can open it, and
+  // its data is always limited to the caller.
+  const orgMemberSections: NavSection[] = orgBase
+    ? [
+        {
+          title: 'Mine',
+          items: [
+            { key: MenuKeys.orgMemberOverview, to: `${orgBase}/me`, label: 'My overview', icon: <LayoutDashboard className="size-4" />, match: (p) => p === `${orgBase}/me`, alwaysVisible: true },
+            { key: MenuKeys.orgMemberTraffic, to: `${orgBase}/me/traffic`, label: 'Traffic control', icon: <Gauge className="size-4" />, match: (p) => p.startsWith(`${orgBase}/me/traffic`), alwaysVisible: true },
+            { key: MenuKeys.orgMemberTokens, to: `${orgBase}/me/tokens`, label: 'API keys', icon: <KeyRound className="size-4" />, match: (p) => p.startsWith(`${orgBase}/me/tokens`), alwaysVisible: true },
+            { key: MenuKeys.orgMemberChat, to: `${orgBase}/me/chat`, label: 'Online chat', icon: <Sparkles className="size-4" />, match: (p) => p.startsWith(`${orgBase}/me/chat`), alwaysVisible: true },
+            { key: MenuKeys.orgMemberUsage, to: `${orgBase}/me/usage`, label: 'Call log', icon: <ClipboardList className="size-4" />, match: (p) => p.startsWith(`${orgBase}/me/usage`), alwaysVisible: true },
+          ],
+        },
       ]
     : []
 
   useEffect(() => {
     setMenuOpen(false)
   }, [pathname])
-
-  function switchView(value: string) {
-    if (value === 'personal') {
-      void navigate({ to: '/dashboard' })
-      return
-    }
-    if (value === 'admin') {
-      void navigate({ to: adminHome as never })
-      return
-    }
-    const orgId = value.replace('org:', '')
-    void navigate({ to: `/orgs/${orgId}` as never })
-  }
-
-  const viewValue = isStaff ? 'admin' : mode === 'admin' ? 'admin' : currentOrg ? `org:${currentOrg.organization_id}` : 'personal'
 
   return (
     <div className="min-h-screen">
@@ -224,31 +199,9 @@ export function AppShell(props: AppShellProps) {
           </button>
         }
         actions={
-          <>
-            {!isStaff ? (
-              <>
-                <div className="hidden items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1.5 md:flex" title={t('Available balance')}>
-                  <Wallet className="size-4 text-muted-foreground" aria-hidden="true" />
-                  <span className="text-sm font-medium">{formatMicros(user.balance_micros, i18n.language)}</span>
-                </div>
-                {canOpen(MenuKeys.personalWallet) ? (
-                  <Button
-                    size="sm"
-                    onClick={() => void navigate({ to: '/personal/wallet' })}
-                    aria-label={t('Recharge')}
-                    title={t('Recharge')}
-                  >
-                    <CreditCard className="size-4" aria-hidden="true" />
-                    <span className="hidden sm:inline">{t('Recharge')}</span>
-                  </Button>
-                ) : null}
-              </>
-            ) : null}
-
-            {!isStaff && canOpen(MenuKeys.personalAlerts) ? <AlertBell /> : null}
-          </>
+          <>{!isStaff && canOpen(MenuKeys.personalAlerts) ? <AlertBell /> : null}</>
         }
-        account={<AccountMenu user={user} memberships={props.session.memberships} currentOrgId={currentOrgId} />}
+        account={<AccountMenu user={user} />}
       />
 
       <div className="lg:grid lg:grid-cols-[260px_minmax(0,1fr)] lg:min-h-[calc(100vh-4rem)]">
@@ -273,26 +226,36 @@ export function AppShell(props: AppShellProps) {
         </div>
 
         {!isStaff ? (
-          <div className="border-b border-border px-3 py-3">
-            <div className="mb-2 flex items-center justify-between gap-2 px-1">
-              <span className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{t('Current view')}</span>
-              <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
-                {t(mode === 'org' ? 'Organization' : 'Personal')}
-              </span>
-            </div>
-            <Select
-              className="h-9 text-sm"
-              aria-label={t('Switch view')}
-              value={viewValue}
-              onChange={(event) => switchView(event.target.value)}
-            >
-              <option value="personal">{t('Personal view')}</option>
-              {props.session.memberships.map((membership) => (
-                <option key={membership.organization_id} value={`org:${membership.organization_id}`}>
-                  {membership.name}
-                </option>
-              ))}
-            </Select>
+          <div className="border-b border-border px-5 py-4">
+            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+              {t(mode === 'org' ? 'Organization workspace' : 'Personal workspace')}
+            </p>
+            {props.session.memberships.length > 0 ? (
+              <Select
+                className="mt-2 h-9"
+                aria-label={t('Switch organization')}
+                value={mode === 'org' && currentOrg ? String(currentOrg.organization_id) : 'personal'}
+                onChange={(event) => {
+                  const value = event.target.value
+                  if (value === 'personal') {
+                    void navigate({ to: '/dashboard' })
+                  } else {
+                    void navigate({ to: '/orgs/$orgId', params: { orgId: value } })
+                  }
+                }}
+              >
+                <option value="personal">{t('Personal space')}</option>
+                {props.session.memberships.map((membership) => (
+                  <option key={membership.organization_id} value={String(membership.organization_id)}>
+                    {membership.name} · {t(capitalize(membership.role))}
+                  </option>
+                ))}
+              </Select>
+            ) : (
+              <p className="mt-1 text-xs text-muted-foreground">
+                {t('No organizations yet. Join one with an invite code or apply to create one.')}
+              </p>
+            )}
           </div>
         ) : null}
 
@@ -301,28 +264,44 @@ export function AppShell(props: AppShellProps) {
             <AdminSidebar role={user.role} allowed={canOpen} pathname={pathname} />
           ) : mode === 'org' && currentOrg && orgBase ? (
             <>
-              <SidebarSections sections={orgSections} allowed={orgAllowed} pathname={pathname} />
-              <SidebarSections
-                sections={[{ title: 'Personal workspace', items: orgWorkspaceItems }]}
-                allowed={canOpen}
-                pathname={pathname}
-              />
+              {canManageOrg ? (
+                <>
+                  {orgAllowed(MenuKeys.orgOverview) ? (
+                    <SidebarLink
+                      to={orgBase}
+                      label={t('Organization overview')}
+                      icon={<LayoutDashboard className="size-4" />}
+                      active={pathname === orgBase}
+                    />
+                  ) : null}
+                  <SidebarSections sections={orgAdminSections} allowed={orgAllowed} pathname={pathname} />
+                </>
+              ) : null}
+              <SidebarSections sections={orgMemberSections} allowed={orgAllowed} pathname={pathname} />
             </>
           ) : (
-            <SidebarSections sections={personalNav} allowed={canOpen} pathname={pathname} />
+            personalNavItems
+              .filter((item) => item.alwaysVisible || canOpen(item.key))
+              .map((item) => (
+                <SidebarLink
+                  key={item.key}
+                  to={item.to}
+                  label={t(item.label)}
+                  icon={item.icon}
+                  active={item.match(pathname)}
+                />
+              ))
           )}
           {/* The console menu already carries the notice center under Permission
-              management, so only the personal and organization workspaces fall
-              back to this standalone group. */}
+              management. The personal and organization workspaces show it as a
+              first-level link, scoped to their own workspace. */}
           {mode === 'admin' ? null : (
-            <SidebarGroup title={t('System')}>
-              <SidebarLink
-                to="/system-announcements"
-                label={t('System announcements')}
-                icon={<Megaphone className="size-4" />}
-                active={pathname === '/system-announcements'}
-              />
-            </SidebarGroup>
+            <SidebarLink
+              to={mode === 'org' && orgBase ? `${orgBase}/announcements` : '/system-announcements'}
+              label={t('System announcements')}
+              icon={<Megaphone className="size-4" />}
+              active={mode === 'org' && orgBase ? pathname === `${orgBase}/announcements` : pathname === '/system-announcements'}
+            />
           )}
         </nav>
       </aside>
@@ -550,45 +529,75 @@ function SidebarMenuGroup(props: {
   )
 }
 
-function SidebarGroup(props: { title: string; children: ReactNode }) {
-  return (
-    <div>
-      <div className="flex items-center justify-between gap-2 px-3">
-        <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">{props.title}</p>
-      </div>
-      <div className="mt-2 space-y-1">{props.children}</div>
-    </div>
-  )
-}
-
-// SidebarSections renders only the menus the signed-in role may open, and
-// drops a group entirely when none of its items survive the filter.
+// SidebarSections renders each section as a collapsible parent. Only menus
+// with children get a disclosure arrow; links stay flat. A parent opens
+// automatically when one of its children is the current page, and a section
+// disappears entirely when none of its items survive the role filter.
 function SidebarSections(props: {
   sections: NavSection[]
   allowed: (key: MenuKey) => boolean
   pathname: string
 }) {
-  const { t } = useTranslation()
   return (
     <>
-      {props.sections.map((section) => {
-        const items = section.items.filter((item) => props.allowed(item.key))
-        if (items.length === 0) return null
-        return (
-          <SidebarGroup key={section.title} title={t(section.title)}>
-            {items.map((item) => (
-              <SidebarLink
-                key={item.key}
-                to={item.to}
-                label={t(item.label)}
-                icon={item.icon}
-                active={item.match(props.pathname)}
-              />
-            ))}
-          </SidebarGroup>
-        )
-      })}
+      {props.sections.map((section) => (
+        <SidebarSection key={section.title} section={section} allowed={props.allowed} pathname={props.pathname} />
+      ))}
     </>
+  )
+}
+
+function SidebarSection(props: {
+  section: NavSection
+  allowed: (key: MenuKey) => boolean
+  pathname: string
+}) {
+  const { t } = useTranslation()
+  const items = props.section.items.filter((item) => item.alwaysVisible || props.allowed(item.key))
+  const active = items.some((item) => item.match(props.pathname))
+  const [open, setOpen] = useState(active)
+
+  useEffect(() => {
+    if (active) setOpen(true)
+  }, [active])
+
+  if (items.length === 0) return null
+
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+        className={cn(
+          'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
+          active ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+        )}
+      >
+        <span className={cn(active ? 'text-foreground' : 'text-muted-foreground')}>
+          {groupIcons[props.section.title] ?? <Settings2 className="size-4" />}
+        </span>
+        <span className="flex-1 truncate text-left">{t(props.section.title)}</span>
+        <ChevronDown
+          className={cn('size-4 text-muted-foreground transition-transform', open ? 'rotate-0' : '-rotate-90')}
+          aria-hidden="true"
+        />
+      </button>
+      {open ? (
+        <div className="ml-4 mt-1 space-y-1 border-l border-border pl-2">
+          {items.map((item) => (
+            <SidebarLink
+              key={item.key}
+              to={item.to}
+              label={t(item.label)}
+              icon={item.icon}
+              active={item.match(props.pathname)}
+              nested
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
   )
 }
 
@@ -605,7 +614,6 @@ function SidebarLink(props: { to: string; label: string; icon: ReactNode; active
     >
       <span className={cn(props.active ? 'text-foreground' : 'text-muted-foreground')}>{props.icon}</span>
       <span className="flex-1 truncate">{props.label}</span>
-      {props.active ? <ChevronRight className="size-3.5 text-muted-foreground" aria-hidden="true" /> : null}
     </Link>
   )
 }

@@ -284,18 +284,43 @@ export function Pagination(props: { page: number; pageSize: number; total: numbe
 export function CopyButton(props: { value: string; label?: string }) {
   const { t } = useTranslation()
   const [copied, setCopied] = useState(false)
+  // The async clipboard API only exists in a secure context, so an installation
+  // reached over plain HTTP on a LAN address needs the selection fallback.
+  const copy = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(props.value)
+        return true
+      }
+    } catch {
+      // Fall through to the legacy path below.
+    }
+    const area = document.createElement('textarea')
+    area.value = props.value
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.top = '-1000px'
+    document.body.appendChild(area)
+    area.select()
+    area.setSelectionRange(0, area.value.length)
+    try {
+      return document.execCommand('copy')
+    } catch {
+      return false
+    } finally {
+      document.body.removeChild(area)
+    }
+  }
   return (
     <Button
       variant="outline"
       size="sm"
       onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(props.value)
-          setCopied(true)
-          window.setTimeout(() => setCopied(false), 1500)
-        } catch {
-          setCopied(false)
+        if (!(await copy())) {
+          return
         }
+        setCopied(true)
+        window.setTimeout(() => setCopied(false), 1500)
       }}
     >
       {copied ? <Check className="size-4" aria-hidden="true" /> : <Copy className="size-4" aria-hidden="true" />}

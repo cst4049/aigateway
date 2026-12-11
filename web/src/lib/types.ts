@@ -69,6 +69,11 @@ export interface OrgView {
   my_unit_id?: number
   member_count: number
   unit_count: number
+  // The caller's own allowance in this organization. Other members'
+  // allocations are never included.
+  quota_micros: number
+  used_micros: number
+  remaining_micros: number
   created_at: string
   updated_at: string
 }
@@ -677,6 +682,9 @@ export interface Overview {
   series: UsagePoint[]
   top_models: ModelUsage[]
   balance_micros?: number
+  quota_micros?: number
+  used_micros?: number
+  remaining_micros?: number
   member_count?: number
   unit_count?: number
   user_count?: number

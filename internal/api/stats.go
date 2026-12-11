@@ -30,6 +30,20 @@ func (a *App) handleOrgUsage(c *gin.Context) {
 	respondList(c, views, total, page, pageSize)
 }
 
+func (a *App) handleOrgMemberUsage(c *gin.Context) {
+	orgID, ok := pathID(c, "orgId")
+	if !ok {
+		return
+	}
+	page, pageSize := pagination(c)
+	views, total, err := a.llm.OrgMemberUsage(currentUser(c).ID, orgID, c.Query("model"), page, pageSize)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respondList(c, views, total, page, pageSize)
+}
+
 func (a *App) handleAdminUsage(c *gin.Context) {
 	page, pageSize := pagination(c)
 	var orgID, userID int64
@@ -87,6 +101,19 @@ func (a *App) handleOrgOverview(c *gin.Context) {
 		return
 	}
 	view, err := a.llm.OrgOverview(currentUser(c).ID, orgID, c.Query("window"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
+func (a *App) handleOrgMemberOverview(c *gin.Context) {
+	orgID, ok := pathID(c, "orgId")
+	if !ok {
+		return
+	}
+	view, err := a.llm.OrgMemberOverview(currentUser(c).ID, orgID, c.Query("window"))
 	if err != nil {
 		fail(c, err)
 		return

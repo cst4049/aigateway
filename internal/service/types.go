@@ -27,17 +27,22 @@ type SessionView struct {
 }
 
 type OrgView struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Status      string    `json:"status"`
-	OwnerUserID int64     `json:"owner_user_id"`
-	MyRole      string    `json:"my_role"`
-	MyUnitID    *int64    `json:"my_unit_id,omitempty"`
-	MemberCount int64     `json:"member_count"`
-	UnitCount   int64     `json:"unit_count"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Status      string `json:"status"`
+	OwnerUserID int64  `json:"owner_user_id"`
+	MyRole      string `json:"my_role"`
+	MyUnitID    *int64 `json:"my_unit_id,omitempty"`
+	MemberCount int64  `json:"member_count"`
+	UnitCount   int64  `json:"unit_count"`
+	// My allowance in this organization, so the member view can show what is
+	// assigned to the caller without exposing other members' allocations.
+	QuotaMicros     int64     `json:"quota_micros"`
+	UsedMicros      int64     `json:"used_micros"`
+	RemainingMicros int64     `json:"remaining_micros"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 type OrgMemberView struct {

@@ -288,12 +288,7 @@ type APIToken struct {
 	Name      string `json:"name" gorm:"size:64;not null"`
 	KeyHash   string `json:"-" gorm:"size:64;not null;uniqueIndex"`
 	KeyPrefix string `json:"key_prefix" gorm:"size:16;not null"`
-	RPM       int    `json:"rpm" gorm:"not null;default:0"`
-	// TPM caps the tokens this key may spend per minute. Zero means the limit
-	// of the member or personal account that owns it applies.
-	TPM        int  `json:"tpm" gorm:"not null;default:0"`
-	DailyLimit int  `json:"daily_limit" gorm:"not null;default:0"`
-	Free       bool `json:"free" gorm:"not null"`
+	Free      bool   `json:"free" gorm:"not null"`
 	// BillingUserID selects the organization member whose quota pays for
 	// calls made with an organization token. Zero falls back to the creator.
 	BillingUserID int64 `json:"billing_user_id" gorm:"not null;default:0"`
@@ -312,4 +307,21 @@ type APIToken struct {
 
 func (APIToken) TableName() string {
 	return "api_tokens"
+}
+
+// TokenTraffic holds the rate limits that traffic control applies to one API
+// key. Limits live outside api_tokens so key management never stores or edits
+// them; every workspace configures them from its traffic-control page. A
+// missing row means the key inherits the limit of its member or personal
+// account.
+type TokenTraffic struct {
+	TokenID    int64     `json:"token_id" gorm:"primaryKey;autoIncrement:false"`
+	RPM        int       `json:"rpm" gorm:"not null;default:0"`
+	TPM        int       `json:"tpm" gorm:"not null;default:0"`
+	DailyLimit int       `json:"daily_limit" gorm:"not null;default:0"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+func (TokenTraffic) TableName() string {
+	return "token_traffic"
 }

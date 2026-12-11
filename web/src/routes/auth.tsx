@@ -10,6 +10,8 @@ import { api, ApiError, setCSRFToken } from '@/lib/api'
 import { queryKeys, useAuthConfig } from '@/lib/queries'
 import type { CaptchaChallenge, LoginResponse, SessionResponse } from '@/lib/types'
 import { BrandCopyright, BrandIcon, useBrandName } from '@/components/brand'
+import { PublicAccountControl } from '@/components/public-shell'
+import { AppTopBar } from '@/components/top-bar'
 import { Button, Field, FieldError, Input } from '@/components/ui'
 import { notifyError, notifySuccess } from '@/lib/notify'
 
@@ -20,36 +22,41 @@ export function AuthLayout(props: { title: string; subtitle: string; children: R
   const { t } = useTranslation()
   const brand = useBrandName()
   return (
-    <div className="grid min-h-screen lg:grid-cols-[1.05fr_1fr]">
-      <div className="relative hidden overflow-hidden bg-sidebar p-12 text-white lg:flex lg:flex-col lg:justify-between">
-        <div className="absolute -left-24 top-24 size-72 rounded-full bg-indigo-600/20 blur-3xl" aria-hidden="true" />
-        <div className="absolute -right-16 bottom-10 size-80 rounded-full bg-cyan-500/10 blur-3xl" aria-hidden="true" />
-        <div className="relative flex items-center gap-3">
-          <BrandIcon boxClassName="size-11 rounded-2xl bg-indigo-500/20 text-indigo-300" glyphClassName="size-6" />
-          <div>
-            <p className="text-sm font-semibold tracking-wide">{brand}</p>
-            <p className="text-xs text-slate-400">{t('Personal workspace')} · {t('Organization workspace')}</p>
+    <div className="flex min-h-screen flex-col">
+      {/* The shared top bar keeps the public pages reachable before signing in,
+          so an account-less visitor is never trapped on the login screen. */}
+      <AppTopBar account={<PublicAccountControl />} />
+      <div className="grid flex-1 lg:grid-cols-[1.05fr_1fr]">
+        <div className="relative hidden overflow-hidden bg-sidebar p-12 text-white lg:flex lg:flex-col lg:justify-between">
+          <div className="absolute -left-24 top-24 size-72 rounded-full bg-indigo-600/20 blur-3xl" aria-hidden="true" />
+          <div className="absolute -right-16 bottom-10 size-80 rounded-full bg-cyan-500/10 blur-3xl" aria-hidden="true" />
+          <div className="relative flex items-center gap-3">
+            <BrandIcon boxClassName="size-11 rounded-2xl bg-indigo-500/20 text-indigo-300" glyphClassName="size-6" />
+            <div>
+              <p className="text-sm font-semibold tracking-wide">{brand}</p>
+              <p className="text-xs text-slate-400">{t('Personal workspace')} · {t('Organization workspace')}</p>
+            </div>
           </div>
+          <div className="relative max-w-md">
+            <h1 className="text-3xl font-semibold leading-tight">{t('Manage your personal space, organizations and access in one place.')}</h1>
+            <div className="mt-8 space-y-4 text-sm text-slate-300">
+              <Feature icon={<ShieldCheck className="size-4" />} text={t('Each account can join at most {{count}} organizations.', { count: 3 })} />
+              <Feature icon={<Building2 className="size-4" />} text={t('Organization workspace')} />
+              <Feature icon={<KeyRound className="size-4" />} text={t('Profile and security')} />
+            </div>
+          </div>
+          <p className="relative text-xs text-slate-500"><BrandCopyright /></p>
         </div>
-        <div className="relative max-w-md">
-          <h1 className="text-3xl font-semibold leading-tight">{t('Manage your personal space, organizations and access in one place.')}</h1>
-          <div className="mt-8 space-y-4 text-sm text-slate-300">
-            <Feature icon={<ShieldCheck className="size-4" />} text={t('Each account can join at most {{count}} organizations.', { count: 3 })} />
-            <Feature icon={<Building2 className="size-4" />} text={t('Organization workspace')} />
-            <Feature icon={<KeyRound className="size-4" />} text={t('Profile and security')} />
+        <div className="flex items-center justify-center px-4 py-10 sm:px-8">
+          <div className="w-full max-w-sm">
+            <div className="mb-8 lg:hidden">
+              <BrandIcon boxClassName="size-11 rounded-2xl bg-accent text-accent-foreground" />
+            </div>
+            <h2 className="text-2xl font-semibold tracking-tight">{props.title}</h2>
+            <p className="mt-1.5 text-sm text-muted-foreground">{props.subtitle}</p>
+            <div className="mt-7">{props.children}</div>
+            {props.footer ? <div className="mt-6 text-sm text-muted-foreground">{props.footer}</div> : null}
           </div>
-        </div>
-        <p className="relative text-xs text-slate-500"><BrandCopyright /></p>
-      </div>
-      <div className="flex items-center justify-center px-4 py-10 sm:px-8">
-        <div className="w-full max-w-sm">
-          <div className="mb-8 lg:hidden">
-            <BrandIcon boxClassName="size-11 rounded-2xl bg-accent text-accent-foreground" />
-          </div>
-          <h2 className="text-2xl font-semibold tracking-tight">{props.title}</h2>
-          <p className="mt-1.5 text-sm text-muted-foreground">{props.subtitle}</p>
-          <div className="mt-7">{props.children}</div>
-          {props.footer ? <div className="mt-6 text-sm text-muted-foreground">{props.footer}</div> : null}
         </div>
       </div>
     </div>

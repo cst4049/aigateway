@@ -48,6 +48,13 @@ type OverviewView struct {
 
 	BalanceMicros int64 `json:"balance_micros,omitempty"`
 
+	// Member allowance, filled for the organization member view. The member
+	// view shows only the caller's own calls and allocation, never another
+	// member's.
+	QuotaMicros     int64 `json:"quota_micros"`
+	UsedMicros      int64 `json:"used_micros"`
+	RemainingMicros int64 `json:"remaining_micros"`
+
 	MemberCount  int64 `json:"member_count,omitempty"`
 	UnitCount    int64 `json:"unit_count,omitempty"`
 	UserCount    int64 `json:"user_count,omitempty"`
@@ -101,6 +108,17 @@ func (s *LLMService) OrgUsage(userID, orgID int64, modelName string, page, pageS
 	if model.OrgRoleRank(member.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
 		query = query.Where("user_id = ?", userID)
 	}
+	return s.usageList(query, modelName, page, pageSize, false)
+}
+
+// OrgMemberUsage lists the caller's own calls inside one organization. It is
+// the member view: even an owner or admin sees only the calls they made here,
+// which keeps the member and administrator views isolated.
+func (s *LLMService) OrgMemberUsage(userID, orgID int64, modelName string, page, pageSize int) ([]UsageView, int64, error) {
+	if _, _, err := s.orgs.Access(userID, orgID); err != nil {
+		return nil, 0, err
+	}
+	query := s.db.Model(&model.UsageLog{}).Where("organization_id = ? AND user_id = ?", orgID, userID)
 	return s.usageList(query, modelName, page, pageSize, false)
 }
 
@@ -202,6 +220,31 @@ func (s *LLMService) OrgOverview(userID, orgID int64, window string) (*OverviewV
 		Where("organization_id = ?", orgID).Count(&overview.UnitCount).Error; err != nil {
 		return nil, err
 	}
+	return overview, nil
+}
+
+// OrgMemberOverview summarizes the caller's own calls and assigned allowance
+// inside one organization. Managers use the organization overview for the
+// whole organization; this view is always limited to the caller.
+func (s *LLMService) OrgMemberOverview(userID, orgID int64, window string) (*OverviewView, error) {
+	_, member, err := s.orgs.Access(userID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	label, start, days, err := usageWindow(window)
+	if err != nil {
+		return nil, err
+	}
+	overview, err := s.buildOverview(
+		s.db.Model(&model.UsageLog{}).Where("organization_id = ? AND user_id = ?", orgID, userID),
+		label, start, days,
+	)
+	if err != nil {
+		return nil, err
+	}
+	overview.QuotaMicros = member.QuotaMicros
+	overview.UsedMicros = member.UsedMicros
+	overview.RemainingMicros = member.RemainingMicros()
 	return overview, nil
 }
 

@@ -170,7 +170,7 @@ function RequestPreview(props: { authenticated: boolean }) {
           <span className="size-2.5 rounded-full bg-rose-400/80" aria-hidden="true" />
           <span className="size-2.5 rounded-full bg-amber-400/80" aria-hidden="true" />
           <span className="size-2.5 rounded-full bg-emerald-400/80" aria-hidden="true" />
-          <span className="ml-2 truncate font-mono text-[11px] text-slate-400">POST /v1/chat/completions</span>
+          <span className="ml-2 truncate font-mono text-[11px] text-slate-400">POST /api/v1/chat/completions</span>
         </div>
         <pre className="overflow-x-auto px-5 py-4 font-mono text-[11px] leading-6 text-slate-300">
 {`Authorization: Bearer <token>

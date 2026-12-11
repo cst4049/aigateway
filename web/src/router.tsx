@@ -28,7 +28,13 @@ import { OrgTokensPage } from '@/routes/org/tokens'
 import { OrgQuotaPage } from '@/routes/org/quota'
 import { OrgTrafficPage } from '@/routes/org/traffic'
 import { OrgUsagePage } from '@/routes/org/usage'
+import { OrgMemberOverviewPage } from '@/routes/org/me'
+import { OrgMemberTrafficPage } from '@/routes/org/me-traffic'
+import { OrgMemberTokensPage } from '@/routes/org/me-tokens'
+import { OrgMemberChatPage } from '@/routes/org/me-chat'
+import { OrgMemberUsagePage } from '@/routes/org/me-usage'
 import { PersonalTokensPage } from '@/routes/personal/tokens'
+import { PersonalTrafficPage } from '@/routes/personal/traffic'
 import { PersonalTrialPage } from '@/routes/personal/trial'
 import { PersonalWalletPage } from '@/routes/personal/wallet'
 import { PersonalUsagePage } from '@/routes/personal/usage'
@@ -338,10 +344,56 @@ const orgUsageRoute = createRoute({
   component: OrgUsagePage,
 })
 
+// Member view: the caller's own data inside this organization. These pages
+// exist for every member, including owners and admins.
+const orgMemberOverviewRoute = createRoute({
+  getParentRoute: () => orgLayoutRoute,
+  path: 'me',
+  component: OrgMemberOverviewPage,
+})
+
+const orgMemberTrafficRoute = createRoute({
+  getParentRoute: () => orgLayoutRoute,
+  path: 'me/traffic',
+  component: OrgMemberTrafficPage,
+})
+
+const orgMemberTokensRoute = createRoute({
+  getParentRoute: () => orgLayoutRoute,
+  path: 'me/tokens',
+  component: OrgMemberTokensPage,
+})
+
+const orgMemberChatRoute = createRoute({
+  getParentRoute: () => orgLayoutRoute,
+  path: 'me/chat',
+  component: OrgMemberChatPage,
+})
+
+const orgMemberUsageRoute = createRoute({
+  getParentRoute: () => orgLayoutRoute,
+  path: 'me/usage',
+  component: OrgMemberUsagePage,
+})
+
+// Organization announcements stay inside the organization workspace, so
+// opening the notice center never drops the caller back into personal space.
+const orgAnnouncementsRoute = createRoute({
+  getParentRoute: () => orgLayoutRoute,
+  path: 'announcements',
+  component: SystemAnnouncementsPage,
+})
+
 const personalTokensRoute = createRoute({
   getParentRoute: () => appLayoutRoute,
   path: '/personal/tokens',
   component: PersonalTokensPage,
+})
+
+const personalTrafficRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: '/personal/traffic',
+  component: PersonalTrafficPage,
 })
 
 const personalTrialRoute = createRoute({
@@ -537,6 +589,7 @@ const routeTree = rootRoute.addChildren([
       organizationsRoute,
       profileRoute,
       personalTokensRoute,
+      personalTrafficRoute,
       personalTrialRoute,
       personalWalletRoute,
       personalUsageRoute,
@@ -551,6 +604,12 @@ const routeTree = rootRoute.addChildren([
         orgQuotaRoute,
         orgTrafficRoute,
         orgUsageRoute,
+        orgMemberOverviewRoute,
+        orgMemberTrafficRoute,
+        orgMemberTokensRoute,
+        orgMemberChatRoute,
+        orgMemberUsageRoute,
+        orgAnnouncementsRoute,
       ]),
       adminLayoutRoute.addChildren([
         adminHomeRoute,
@@ -583,7 +642,10 @@ const routeTree = rootRoute.addChildren([
 export const router = createRouter({
   routeTree,
   context: { queryClient },
-  defaultPreload: 'intent',
+  // Preloading on hover runs each route's beforeLoad, and the session guard
+  // redirects signed-out visitors to /login. That made a mere hover over the
+  // top navigation jump away from the page. Load routes on click instead.
+  defaultPreload: false,
   scrollRestoration: true,
 })
 

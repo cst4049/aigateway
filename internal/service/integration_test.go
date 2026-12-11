@@ -1676,6 +1676,138 @@ func TestMemberQuotaIsAHardCap(t *testing.T) {
 	require.Zero(t, removed.UsedMicros)
 }
 
+// The member view of an organization is isolated to the caller: own keys,
+// own allowance and own calls. Managers keep their organization-wide view
+// through the manager endpoints.
+func TestOrganizationMemberViewIsIsolated(t *testing.T) {
+	e := setupEnv(t)
+	owner := e.register(t, "viewowner")
+	member := e.register(t, "viewmember")
+	other := e.register(t, "viewother")
+	org, err := e.admin.CreateOrganization(e.platformAdmin, "View Org", "", owner.ID, testMeta)
+	require.NoError(t, err)
+	require.NoError(t, e.admin.AddMember(e.platformAdmin, org.ID, member.ID, model.OrgRoleMember, nil, testMeta))
+	require.NoError(t, e.admin.AddMember(e.platformAdmin, org.ID, other.ID, model.OrgRoleMember, nil, testMeta))
+
+	_, err = e.llm.AdjustOrgBalance(e.platformAdmin, org.ID, 10*service.MicrosPerCNY, "test balance", testMeta)
+	require.NoError(t, err)
+
+	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{
+		QuotaMicros: 2 * service.MicrosPerCNY, Note: "member allowance",
+	}, testMeta)
+	require.NoError(t, err)
+	_, err = e.llm.SetMemberQuota(owner, org.ID, other.ID, service.MemberQuotaInput{
+		QuotaMicros: 3 * service.MicrosPerCNY, Note: "other allowance",
+	}, testMeta)
+	require.NoError(t, err)
+
+	// A member may create keys, and the key always bills to its creator even
+	// when the request names another member.
+	memberKey, err := e.llm.CreateToken(member, org.ID, service.TokenInput{
+		Name: "member-key", BillingUserID: other.ID,
+	}, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, member.ID, memberKey.Token.BillingUserID)
+	otherKey, err := e.llm.CreateToken(other, org.ID, service.TokenInput{Name: "other-key"}, testMeta)
+	require.NoError(t, err)
+
+	memberTokens, err := e.llm.ListOrgTokens(member, org.ID, false)
+	require.NoError(t, err)
+	require.Len(t, memberTokens, 1, "a member lists only their own keys")
+	require.Equal(t, member.ID, memberTokens[0].UserID)
+
+	allTokens, err := e.llm.ListOrgTokens(owner, org.ID, false)
+	require.NoError(t, err)
+	require.Len(t, allTokens, 2, "a manager lists every key")
+	ownTokens, err := e.llm.ListOrgTokens(owner, org.ID, true)
+	require.NoError(t, err)
+	require.Empty(t, ownTokens, "mine=1 narrows a manager to their own keys")
+
+	// A member cannot edit, disable or delete another member's key.
+	_, err = e.llm.UpdateToken(member, org.ID, otherKey.Token.ID, service.TokenInput{Name: "hijack"}, testMeta)
+	require.ErrorIs(t, err, service.ErrNotFound)
+	_, err = e.llm.SetTokenStatus(member, org.ID, otherKey.Token.ID, true, testMeta)
+	require.ErrorIs(t, err, service.ErrNotFound)
+	require.ErrorIs(t, e.llm.DeleteToken(member, org.ID, otherKey.Token.ID, testMeta), service.ErrNotFound)
+
+	// Traffic limits live in traffic control, not on the key. A member controls
+	// only their own keys, and renaming a key never changes its limits.
+	_, err = e.llm.SetTokenTraffic(member, org.ID, otherKey.Token.ID, 10, 0, 0, testMeta)
+	require.ErrorIs(t, err, service.ErrNotFound)
+	memberTraffic, err := e.llm.SetTokenTraffic(member, org.ID, memberKey.Token.ID, 10, 20, 30, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, 10, memberTraffic.RPM)
+	require.Equal(t, 20, memberTraffic.TPM)
+	require.Equal(t, 30, memberTraffic.DailyLimit)
+	_, err = e.llm.UpdateToken(member, org.ID, memberKey.Token.ID, service.TokenInput{Name: "renamed-key"}, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, 10, e.llm.TokenTrafficLimits(memberKey.Token.ID).RPM, "renaming a key keeps its traffic limits")
+	// Deleting the rule leaves the key in place and clears its stored limits.
+	_, err = e.llm.DeleteTokenTraffic(member, org.ID, memberKey.Token.ID, testMeta)
+	require.NoError(t, err)
+	require.Zero(t, e.llm.TokenTrafficLimits(memberKey.Token.ID).RPM, "deleting a rule clears the stored limits")
+	// Saving a rule with every limit at zero is the same as deleting it.
+	_, err = e.llm.SetTokenTraffic(member, org.ID, memberKey.Token.ID, 0, 0, 0, testMeta)
+	require.NoError(t, err)
+	require.Zero(t, e.llm.TokenTrafficLimits(memberKey.Token.ID).TPM, "an empty rule stores no limits")
+
+	// Member chat resolves only keys the caller created in this organization.
+	_, err = e.llm.ResolveMemberToken(member.ID, org.ID, otherKey.Token.ID)
+	require.ErrorIs(t, err, service.ErrInvalidToken)
+	resolved, err := e.llm.ResolveMemberToken(member.ID, org.ID, memberKey.Token.ID)
+	require.NoError(t, err)
+	require.Equal(t, member.ID, resolved.UserID)
+	_, err = e.llm.ResolveMemberToken(other.ID, org.ID, memberKey.Token.ID)
+	require.ErrorIs(t, err, service.ErrInvalidToken)
+
+	// Call logs are attributed to the paying member. The member view shows
+	// only that member's organization calls, never another member's or a
+	// personal call.
+	now := time.Now().UTC()
+	require.NoError(t, e.db.Create(&model.UsageLog{
+		UserID: member.ID, CallerUserID: member.ID, OrganizationID: org.ID,
+		TokenID: memberKey.Token.ID, ModelName: "view-model", ChargedMicros: 100,
+		BillingSource: service.BillingSourceOrgBalance, CreatedAt: now,
+	}).Error)
+	require.NoError(t, e.db.Create(&model.UsageLog{
+		UserID: other.ID, CallerUserID: other.ID, OrganizationID: org.ID,
+		TokenID: otherKey.Token.ID, ModelName: "view-model", ChargedMicros: 900,
+		BillingSource: service.BillingSourceOrgBalance, CreatedAt: now,
+	}).Error)
+	require.NoError(t, e.db.Create(&model.UsageLog{
+		UserID: member.ID, CallerUserID: member.ID, OrganizationID: 0,
+		TokenID: 9, ModelName: "view-model", ChargedMicros: 5000,
+		BillingSource: service.BillingSourceUserBalance, CreatedAt: now.Add(-time.Hour),
+	}).Error)
+
+	entries, total, err := e.llm.OrgMemberUsage(member.ID, org.ID, "", 1, 20)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, entries, 1)
+	require.Equal(t, member.ID, entries[0].UserID)
+	require.Equal(t, org.ID, entries[0].OrganizationID)
+
+	// The manager call log still sees both organization calls.
+	managerEntries, managerTotal, err := e.llm.OrgUsage(owner.ID, org.ID, "", 1, 20)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), managerTotal)
+	require.Len(t, managerEntries, 2)
+
+	// The member overview reports the caller's own allowance and usage.
+	overview, err := e.llm.OrgMemberOverview(member.ID, org.ID, "7d")
+	require.NoError(t, err)
+	require.Equal(t, int64(2*service.MicrosPerCNY), overview.QuotaMicros)
+	require.Equal(t, int64(1), overview.Calls)
+	require.Equal(t, int64(100), overview.ChargedMicros)
+
+	// Outsiders cannot read the member view.
+	outsider := e.register(t, "viewoutsider")
+	_, _, err = e.llm.OrgMemberUsage(outsider.ID, org.ID, "", 1, 20)
+	requireCode(t, err, "not_org_member")
+	_, err = e.llm.OrgMemberOverview(outsider.ID, org.ID, "7d")
+	requireCode(t, err, "not_org_member")
+}
+
 // Traffic control stores limits down the chain tenant -> member -> API key.
 // Zero clears an override and inherits the level above, and a child limit can
 // never exceed its parent.

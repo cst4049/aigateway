@@ -199,7 +199,8 @@ func (a *App) handleTokenChat(c *gin.Context) {
 		return
 	}
 	req.Model = modelName
-	if !a.limiter.Allow("token:"+strconv.FormatInt(token.ID, 10), token.RPM, time.Minute) {
+	limit := a.llm.TokenTrafficLimits(token.ID)
+	if !a.limiter.Allow("token:"+strconv.FormatInt(token.ID, 10), limit.RPM, time.Minute) {
 		payloadErr = service.ErrRateLimited
 		trace := requestTrace(c, requestID, nil, stream)
 		trace.HTTPStatus = http.StatusTooManyRequests
@@ -908,7 +909,19 @@ func (a *App) handleListTokens(c *gin.Context) {
 	if !ok {
 		return
 	}
-	views, err := a.llm.ListTokens(currentUser(c), orgID)
+	var (
+		views []service.TokenView
+		err   error
+	)
+	if orgID == 0 {
+		// Administrators list platform tokens.
+		views, err = a.llm.ListTokens(currentUser(c), 0)
+	} else {
+		// The member view asks for its own keys even when the caller manages the
+		// organization.
+		mineOnly := c.Query("mine") == "1" || c.Query("mine") == "true"
+		views, err = a.llm.ListOrgTokens(currentUser(c), orgID, mineOnly)
+	}
 	if err != nil {
 		fail(c, err)
 		return
@@ -1081,6 +1094,80 @@ func (a *App) handleUpdateMyToken(c *gin.Context) {
 	respond(c, http.StatusOK, view)
 }
 
+type tokenTrafficRequest struct {
+	RPM        int `json:"rpm"`
+	TPM        int `json:"tpm"`
+	DailyLimit int `json:"daily_limit"`
+}
+
+func (a *App) handleSetMyTokenTraffic(c *gin.Context) {
+	tokenID, ok := pathID(c, "tokenId")
+	if !ok {
+		return
+	}
+	var req tokenTrafficRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	view, err := a.llm.SetUserTokenTraffic(currentUser(c), tokenID, req.RPM, req.TPM, req.DailyLimit, requestMeta(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
+func (a *App) handleSetTokenTraffic(c *gin.Context) {
+	orgID, ok := channelScopeID(c)
+	if !ok {
+		return
+	}
+	tokenID, ok := pathID(c, "tokenId")
+	if !ok {
+		return
+	}
+	var req tokenTrafficRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	view, err := a.llm.SetTokenTraffic(currentUser(c), orgID, tokenID, req.RPM, req.TPM, req.DailyLimit, requestMeta(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
+func (a *App) handleDeleteMyTokenTraffic(c *gin.Context) {
+	tokenID, ok := pathID(c, "tokenId")
+	if !ok {
+		return
+	}
+	view, err := a.llm.DeleteUserTokenTraffic(currentUser(c), tokenID, requestMeta(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
+func (a *App) handleDeleteTokenTraffic(c *gin.Context) {
+	orgID, ok := channelScopeID(c)
+	if !ok {
+		return
+	}
+	tokenID, ok := pathID(c, "tokenId")
+	if !ok {
+		return
+	}
+	view, err := a.llm.DeleteTokenTraffic(currentUser(c), orgID, tokenID, requestMeta(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
 func (a *App) handleDeleteMyToken(c *gin.Context) {
 	tokenID, ok := pathID(c, "tokenId")
 	if !ok {
@@ -1137,31 +1224,57 @@ func (a *App) handleMyTrialModels(c *gin.Context) {
 	respond(c, http.StatusOK, views)
 }
 
+// trialChatRequest is the console chat body. It selects one API key and either
+// a catalog model or a smart route.
+type trialChatRequest struct {
+	TokenID   int64                 `json:"token_id"`
+	ModelID   int64                 `json:"model_id"`
+	RouteID   int64                 `json:"route_id"`
+	Messages  []service.ChatMessage `json:"messages"`
+	MaxTokens int                   `json:"max_tokens"`
+}
+
 // handleMyTrialChat runs the console trial with one of the caller's personal
 // API keys. The selected key authorizes the model, applies its rate and daily
 // limits, and determines who pays for a platform model.
 func (a *App) handleMyTrialChat(c *gin.Context) {
+	user := currentUser(c)
+	if user.IsStaff() {
+		fail(c, service.ErrAdminPersonal)
+		return
+	}
+	a.serveTrialChat(c, func(req *trialChatRequest) (*model.APIToken, error) {
+		return a.llm.ResolveUserToken(user.ID, req.TokenID)
+	}, "trial:user:"+strconv.FormatInt(user.ID, 10))
+}
+
+// handleOrgMemberTrialChat runs the member-view online chat with one of the
+// caller's own organization API keys. The call is billed to the member's
+// assigned allowance and recorded against this organization.
+func (a *App) handleOrgMemberTrialChat(c *gin.Context) {
+	orgID, ok := pathID(c, "orgId")
+	if !ok {
+		return
+	}
+	user := currentUser(c)
+	a.serveTrialChat(c, func(req *trialChatRequest) (*model.APIToken, error) {
+		return a.llm.ResolveMemberToken(user.ID, orgID, req.TokenID)
+	}, "trial:org:"+strconv.FormatInt(orgID, 10)+":"+strconv.FormatInt(user.ID, 10))
+}
+
+// serveTrialChat parses and runs one console chat request. resolve chooses the
+// API key, which decides who pays and which limits apply.
+func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*model.APIToken, error), trialLimitKey string) {
 	requestID := newRequestID()
 	c.Header("X-Request-Id", requestID)
 	raw, readErr := c.GetRawData()
-	var req struct {
-		TokenID   int64                 `json:"token_id"`
-		ModelID   int64                 `json:"model_id"`
-		RouteID   int64                 `json:"route_id"`
-		Messages  []service.ChatMessage `json:"messages"`
-		MaxTokens int                   `json:"max_tokens"`
-	}
+	var req trialChatRequest
 	if readErr != nil || json.Unmarshal(raw, &req) != nil {
 		fail(c, service.NewError(400, "invalid_request", "The request body is invalid"))
 		return
 	}
 	if req.ModelID > 0 && req.RouteID > 0 {
 		fail(c, service.NewError(400, "invalid_request", "Choose a model or a smart route, not both"))
-		return
-	}
-	user := currentUser(c)
-	if user.IsStaff() {
-		fail(c, service.ErrAdminPersonal)
 		return
 	}
 	var payloadResult *service.ChatResult
@@ -1172,14 +1285,15 @@ func (a *App) handleMyTrialChat(c *gin.Context) {
 		}
 		a.saveUsagePayload(requestID, string(raw), payloadOutput(payloadResult, payloadErr, false), false)
 	}()
-	token, err := a.llm.ResolveUserToken(user.ID, req.TokenID)
+	token, err := resolve(&req)
 	if err != nil {
 		payloadErr = err
 		fail(c, err)
 		return
 	}
 	begin := time.Now()
-	if !a.limiter.Allow("token:"+strconv.FormatInt(token.ID, 10), token.RPM, time.Minute) {
+	limit := a.llm.TokenTrafficLimits(token.ID)
+	if !a.limiter.Allow("token:"+strconv.FormatInt(token.ID, 10), limit.RPM, time.Minute) {
 		payloadErr = service.ErrRateLimited
 		trace := requestTrace(c, requestID, nil, false)
 		trace.HTTPStatus = http.StatusTooManyRequests
@@ -1187,7 +1301,7 @@ func (a *App) handleMyTrialChat(c *gin.Context) {
 		fail(c, payloadErr)
 		return
 	}
-	if !a.limiter.Allow("trial:user:"+strconv.FormatInt(user.ID, 10), a.cfg.ChatRPM, time.Minute) {
+	if !a.limiter.Allow(trialLimitKey, a.cfg.ChatRPM, time.Minute) {
 		payloadErr = service.ErrRateLimited
 		trace := requestTrace(c, requestID, nil, false)
 		trace.HTTPStatus = http.StatusTooManyRequests
@@ -1240,6 +1354,20 @@ func (a *App) handleMyTrialChat(c *gin.Context) {
 		_ = a.llm.RecordFailedCall(token, nil, primary, trace, serviceErrorCode(err, "insufficient_quota"))
 		fail(c, err)
 		return
+	}
+	if plan.Member != nil {
+		tokens := a.llm.EstimateTokens(primary, req.Messages, req.MaxTokens)
+		for i := 1; i < len(items); i++ {
+			tokens = max(tokens, a.llm.EstimateTokens(&items[i], req.Messages, req.MaxTokens))
+		}
+		if err := a.memberWithinLimits(plan.Member.UserID, plan.Member.RPMLimit, plan.Member.TPMLimit, tokens); err != nil {
+			payloadErr = err
+			trace.LatencyMillis = time.Since(begin).Milliseconds()
+			trace.HTTPStatus = serviceErrorStatus(err, http.StatusTooManyRequests)
+			_ = a.llm.RecordFailedCall(token, plan, primary, trace, serviceErrorCode(err, "rate_limited"))
+			fail(c, err)
+			return
+		}
 	}
 	if err := a.llm.ConsumeToken(token.ID); err != nil {
 		payloadErr = err
