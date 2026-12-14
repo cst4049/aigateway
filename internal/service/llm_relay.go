@@ -416,12 +416,7 @@ func clampOutputTokens(item *model.Model, requested int) int {
 }
 
 func normalizeChatProvider(provider string) string {
-	switch provider {
-	case model.ChannelProviderAnthropic, model.ChannelProviderGemini:
-		return provider
-	default:
-		return model.ChannelProviderOpenAI
-	}
+	return model.ChannelProviderProtocol(provider)
 }
 
 // relayMeta builds the conversion context shared by request and response

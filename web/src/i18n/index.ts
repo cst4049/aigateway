@@ -66,7 +66,7 @@ const errorKeys: Record<string, string> = {
   stream_unsupported: 'Streaming is not supported for this endpoint',
   invalid_request: 'The request body is invalid',
   channel_name_taken: 'A channel with this name already exists',
-  invalid_provider: 'Choose an OpenAI or Anthropic compatible channel',
+  invalid_provider: 'Choose a supported channel provider',
   invalid_channel_name: 'Channel name must be 1-64 characters',
   invalid_base_url: 'Base URL must be an http or https URL',
   invalid_api_key: 'The API key is invalid',

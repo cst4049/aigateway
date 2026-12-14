@@ -78,16 +78,72 @@ const (
 	ModelTypeOther = 5
 )
 
-// Channel providers select the upstream protocol. OpenAI-compatible channels
-// accept POST /chat/completions with a bearer key; Anthropic-compatible
-// channels accept POST /v1/messages with an x-api-key header;
-// Gemini-compatible channels accept generateContent with an x-goog-api-key
-// header.
+// Channel providers identify the upstream vendor. The provider selects the
+// request protocol used by the relay: Anthropic channels accept POST
+// /v1/messages with an x-api-key header, Gemini channels accept
+// generateContent with an x-goog-api-key header, and every other provider
+// exposes the OpenAI-compatible POST /chat/completions API with a bearer key.
+// Vendors with a proprietary request shape or credential exchange (Azure,
+// AWS Bedrock, Vertex AI, Baidu, Xunfei, Cohere and similar) are deliberately
+// absent because a channel stores only one API key and one base URL.
 const (
-	ChannelProviderOpenAI    = "openai"
-	ChannelProviderAnthropic = "anthropic"
-	ChannelProviderGemini    = "gemini"
+	ChannelProviderOpenAI      = "openai"
+	ChannelProviderAnthropic   = "anthropic"
+	ChannelProviderGemini      = "gemini"
+	ChannelProviderDeepSeek    = "deepseek"
+	ChannelProviderMoonshot    = "moonshot"
+	ChannelProviderZhipu       = "zhipu"
+	ChannelProviderAli         = "ali"
+	ChannelProviderTencent     = "tencent"
+	ChannelProviderVolcEngine  = "volcengine"
+	ChannelProviderSiliconFlow = "siliconflow"
+	ChannelProviderAI360       = "ai360"
+	ChannelProviderLingYiWanWu = "lingyiwanwu"
+	ChannelProviderMistral     = "mistral"
+	ChannelProviderPerplexity  = "perplexity"
+	ChannelProviderXAI         = "xai"
+	ChannelProviderOpenRouter  = "openrouter"
+	ChannelProviderOllama      = "ollama"
+	ChannelProviderVLLM        = "vllm"
+	ChannelProviderSGLang      = "sglang"
+	ChannelProviderXinference  = "xinference"
+	ChannelProviderSubmodel    = "submodel"
+	ChannelProviderNewAPI      = "newapi"
+	ChannelProviderSub2API     = "sub2api"
 )
+
+// ChannelProviderProtocol returns the relay protocol for a provider. Unknown
+// values fall back to the OpenAI protocol so rows written before a provider
+// was renamed keep working.
+func ChannelProviderProtocol(provider string) string {
+	switch provider {
+	case ChannelProviderAnthropic:
+		return ChannelProviderAnthropic
+	case ChannelProviderGemini:
+		return ChannelProviderGemini
+	default:
+		return ChannelProviderOpenAI
+	}
+}
+
+// IsSupportedChannelProvider reports whether a provider can be configured on a
+// channel.
+func IsSupportedChannelProvider(provider string) bool {
+	switch provider {
+	case ChannelProviderOpenAI, ChannelProviderAnthropic, ChannelProviderGemini,
+		ChannelProviderDeepSeek, ChannelProviderMoonshot, ChannelProviderZhipu,
+		ChannelProviderAli, ChannelProviderTencent, ChannelProviderVolcEngine,
+		ChannelProviderSiliconFlow, ChannelProviderAI360,
+		ChannelProviderLingYiWanWu, ChannelProviderMistral,
+		ChannelProviderPerplexity, ChannelProviderXAI, ChannelProviderOpenRouter,
+		ChannelProviderOllama, ChannelProviderVLLM, ChannelProviderSGLang,
+		ChannelProviderXinference, ChannelProviderSubmodel,
+		ChannelProviderNewAPI, ChannelProviderSub2API:
+		return true
+	default:
+		return false
+	}
+}
 
 // BillingMode selects what a model charges for. Token billing uses
 // InputPrice/OutputPrice per million tokens; image billing charges UnitPrice
@@ -99,9 +155,9 @@ const (
 	BillingModeDuration = "duration"
 )
 
-// Channel is an upstream endpoint speaking either the OpenAI or the Anthropic
-// protocol (see Channel.Provider). Platform channels have OrganizationID 0;
-// organization channels are only usable inside that organization; personal
+// Channel is an upstream endpoint speaking the OpenAI, Anthropic or Gemini
+// chat protocol (see Channel.Provider). Platform channels have OrganizationID
+// 0; organization channels are only usable inside that organization; personal
 // channels are only usable by their owner.
 type Channel struct {
 	ID              int64  `json:"id" gorm:"primaryKey;autoIncrement"`

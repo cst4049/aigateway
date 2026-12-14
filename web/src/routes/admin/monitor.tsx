@@ -6,6 +6,7 @@ import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import { errorText } from '@/i18n'
 import { formatDateTime } from '@/lib/format'
+import { channelProviderOption } from '@/lib/channel-providers'
 import type { HealthStatus, HealthWindow, SystemMonitor } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, EmptyState, PageHeader, Select, Spinner, statusTone } from '@/components/ui'
 import {
@@ -115,11 +116,11 @@ export function AdminMonitorPage() {
                   <Card key={channel.channel_id}>
                     <CardHeader
                       title={channel.channel_display_name || channel.channel_name}
-                      description={`${channel.channel_name} · ${channel.provider}`}
+                      description={`${channel.channel_name} · ${t(channelProviderOption(channel.provider).label)}`}
                       actions={
                         <div className="flex flex-wrap items-center justify-end gap-2">
                           <Badge tone={statusTone(channel.channel_status)}>
-                            {t(channel.channel_status === 'active' ? 'Active' : 'Disabled')}
+                            {t(channel.channel_status === 'active' ? 'Channel enabled' : 'Channel disabled')}
                           </Badge>
                           {channel.probe_enabled ? null : <Badge tone="neutral">{t('Probe disabled')}</Badge>}
                           <HealthStatusBadge status={channel.status} />

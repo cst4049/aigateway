@@ -8,6 +8,7 @@ import { Activity, Network, Pencil, Plus, Trash2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import { billingModeLabel, modelTypeLabel } from '@/lib/format'
+import { channelProviderOption, channelProviderOptions } from '@/lib/channel-providers'
 import type { Channel, ManagedModel } from '@/lib/types'
 import { notifyError, notifySuccess } from '@/lib/notify'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, Textarea, statusTone } from '@/components/ui'
@@ -29,7 +30,9 @@ const channelSchema = z.object({
   name: z.string().trim().min(1, 'Use 1-64 characters').max(64, 'Use 1-64 characters'),
   display_name: z.string().trim().max(64, 'Use 1-64 characters'),
   description: z.string().max(256, 'Use at most 256 characters'),
-  provider: z.enum(['openai', 'anthropic']),
+  provider: z
+    .string()
+    .refine((value) => channelProviderOptions.some((option) => option.value === value), 'Choose a supported channel provider'),
   base_url: z
     .string()
     .trim()
@@ -151,7 +154,7 @@ export function ChannelManager(props: { apiBase: string }) {
       name: channel.name,
       display_name: channel.display_name,
       description: channel.description,
-      provider: channel.provider === 'anthropic' ? 'anthropic' : 'openai',
+      provider: channelProviderOption(channel.provider).value,
       base_url: channel.base_url,
       api_key: '',
       status: channel.status,
@@ -169,6 +172,7 @@ export function ChannelManager(props: { apiBase: string }) {
 
   const selectedLinks = form.watch('model_links')
   const provider = form.watch('provider')
+  const providerInfo = channelProviderOption(provider)
 
   function toggleModel(modelID: number) {
     const current = form.getValues('model_links')
@@ -193,7 +197,7 @@ export function ChannelManager(props: { apiBase: string }) {
     <div>
       <PageHeader
         title={t('Channel management')}
-        description={t('Configure the upstream channels that serve your models. Both OpenAI-compatible and Anthropic-compatible providers are supported. API keys are encrypted at rest.')}
+        description={t('Configure the upstream channels that serve your models. OpenAI-compatible, Anthropic-compatible and Gemini-compatible providers are supported. API keys are encrypted at rest.')}
         actions={
           <Button onClick={openCreate}>
             <Plus className="size-4" aria-hidden="true" />
@@ -234,7 +238,7 @@ export function ChannelManager(props: { apiBase: string }) {
                     </td>
                     <td className="px-5 py-3">
                       <span className="font-mono text-xs text-muted-foreground">•••• {channel.api_key_suffix}</span>
-                      <p className="text-xs text-muted-foreground">{channel.provider}</p>
+                      <p className="text-xs text-muted-foreground">{t(channelProviderOption(channel.provider).label)}</p>
                     </td>
                     <td className="px-5 py-3">
                       {(channel.models ?? []).length === 0 ? (
@@ -251,7 +255,7 @@ export function ChannelManager(props: { apiBase: string }) {
                       )}
                     </td>
                     <td className="px-5 py-3">
-                      <Badge tone={statusTone(channel.status)}>{t(channel.status === 'active' ? 'Active' : 'Disabled')}</Badge>
+                      <Badge tone={statusTone(channel.status)}>{t(channel.status === 'active' ? 'Channel enabled' : 'Channel disabled')}</Badge>
                       {!channel.probe_enabled ? <p className="text-[11px] text-muted-foreground">{t('Probe disabled')}</p> : null}
                     </td>
                     <td className="px-5 py-3">
@@ -306,19 +310,20 @@ export function ChannelManager(props: { apiBase: string }) {
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label={t('Provider')} htmlFor="channel-provider" error={form.formState.errors.provider?.message ? t(form.formState.errors.provider.message) : undefined}>
               <Select id="channel-provider" {...form.register('provider')}>
-                <option value="openai">{t('OpenAI compatible')}</option>
-                <option value="anthropic">{t('Anthropic compatible')}</option>
+                {channelProviderOptions.map((option) => (
+                  <option key={option.value} value={option.value}>{t(option.label)}</option>
+                ))}
               </Select>
             </Field>
             <Field label={t('Status')} htmlFor="channel-status">
               <Select id="channel-status" {...form.register('status')}>
-                <option value="active">{t('Active')}</option>
-                <option value="disabled">{t('Disabled')}</option>
+                <option value="active">{t('Channel enabled')}</option>
+                <option value="disabled">{t('Channel disabled')}</option>
               </Select>
             </Field>
           </div>
-          <Field label={t('Base URL')} htmlFor="channel-base-url" hint={provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.example.com/v1'} error={form.formState.errors.base_url?.message ? t(form.formState.errors.base_url.message) : undefined}>
-            <Input id="channel-base-url" inputMode="url" placeholder="https://api.example.com/v1" {...form.register('base_url')} />
+          <Field label={t('Base URL')} htmlFor="channel-base-url" hint={providerInfo.baseUrl} error={form.formState.errors.base_url?.message ? t(form.formState.errors.base_url.message) : undefined}>
+            <Input id="channel-base-url" inputMode="url" placeholder={providerInfo.baseUrl} {...form.register('base_url')} />
           </Field>
           <Field label={t('Health probe')} htmlFor="channel-probe">
             <label className="flex h-10 items-center gap-2 text-sm">

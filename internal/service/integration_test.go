@@ -861,6 +861,27 @@ func TestModelChannelLinksAndUniqueness(t *testing.T) {
 	require.Len(t, listed, 2)
 }
 
+// A channel accepts any supported vendor. Vendors whose endpoints need extra
+// credentials or signatures stay unsupported because a channel stores only one
+// API key and one base URL.
+func TestChannelProviderValidation(t *testing.T) {
+	e := setupEnv(t)
+
+	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "deepseek-upstream", Provider: "deepseek", BaseURL: "https://api.deepseek.com",
+		APIKey: "sk-deepseek", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, model.ChannelProviderDeepSeek, channel.Provider)
+	require.Equal(t, model.ChannelProviderOpenAI, model.ChannelProviderProtocol(channel.Provider))
+
+	_, err = e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "azure-upstream", Provider: "azure", BaseURL: "https://example.openai.azure.com",
+		APIKey: "sk-azure", Status: "active",
+	}, testMeta)
+	requireCode(t, err, "invalid_provider")
+}
+
 // A single channel serves any number of catalog models, and model records stay
 // untouched when the channel disappears.
 func TestChannelServesManyModels(t *testing.T) {

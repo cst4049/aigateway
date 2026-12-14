@@ -583,10 +583,8 @@ func normalizeChannelInput(input ChannelInput, creating bool) (ChannelInput, err
 	if input.Provider == "" {
 		input.Provider = model.ChannelProviderOpenAI
 	}
-	switch input.Provider {
-	case model.ChannelProviderOpenAI, model.ChannelProviderAnthropic, model.ChannelProviderGemini:
-	default:
-		return input, NewFieldError(400, "invalid_provider", "Choose an OpenAI, Anthropic or Gemini compatible channel", map[string]string{"provider": "Choose OpenAI, Anthropic or Gemini compatible"})
+	if !model.IsSupportedChannelProvider(input.Provider) {
+		return input, NewFieldError(400, "invalid_provider", "Choose a supported channel provider", map[string]string{"provider": "Choose a supported channel provider"})
 	}
 	baseURL, err := normalizeBaseURL(input.BaseURL)
 	if err != nil {

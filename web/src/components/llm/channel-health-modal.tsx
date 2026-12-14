@@ -6,6 +6,7 @@ import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import { errorText } from '@/i18n'
 import { formatDateTime } from '@/lib/format'
+import { channelProviderOption } from '@/lib/channel-providers'
 import type { Channel, ChannelHealth, HealthWindow } from '@/lib/types'
 import { Badge, Button, EmptyState, Modal, Select, Spinner, statusTone } from '@/components/ui'
 import {
@@ -46,11 +47,11 @@ export function ChannelHealthModal(props: {
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <p className="font-medium">{channel.display_name || channel.name}</p>
-              <p className="font-mono text-xs text-muted-foreground">{channel.name} · {channel.provider}</p>
+              <p className="font-mono text-xs text-muted-foreground">{channel.name} · {t(channelProviderOption(channel.provider).label)}</p>
               <p className="mt-1 max-w-xl truncate text-xs text-muted-foreground">{channel.base_url}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Badge tone={statusTone(channel.status)}>{t(channel.status === 'active' ? 'Active' : 'Disabled')}</Badge>
+              <Badge tone={statusTone(channel.status)}>{t(channel.status === 'active' ? 'Channel enabled' : 'Channel disabled')}</Badge>
               <Badge tone={channel.probe_enabled ? 'success' : 'neutral'}>
                 {t(channel.probe_enabled ? 'Probe enabled' : 'Probe disabled')}
               </Badge>

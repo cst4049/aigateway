@@ -425,7 +425,7 @@ export function SchedulingManager() {
                         <p className="truncate text-sm font-medium">{name}</p>
                         <p className="truncate font-mono text-xs text-muted-foreground">{info?.channel_name}</p>
                         {info && info.channel_status !== 'active' ? (
-                          <Badge tone="warning">{t('Disabled')}</Badge>
+                          <Badge tone="warning">{t('Channel disabled')}</Badge>
                         ) : null}
                       </div>
                       {showPriority ? (
