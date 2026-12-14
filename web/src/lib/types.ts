@@ -360,7 +360,55 @@ export interface ModelHealth {
   p99_latency_ms: number
   last_measured_at?: string
   last_success_at?: string
+  last_error_class?: string
   series: HealthPoint[]
+}
+
+export interface ChannelHealthModel {
+  model_id: number
+  name: string
+  display_name: string
+  type: ModelType
+  health: ModelHealth
+}
+
+export interface ChannelHealth {
+  channel_id: number
+  channel_name: string
+  channel_display_name: string
+  provider: string
+  channel_status: ResourceStatus
+  probe_enabled: boolean
+  window: HealthWindow
+  status: HealthStatus
+  samples: number
+  success_samples: number
+  success_rate: number
+  avg_latency_ms: number
+  p95_latency_ms: number
+  p99_latency_ms: number
+  last_measured_at?: string
+  last_success_at?: string
+  last_error_class?: string
+  models: ChannelHealthModel[]
+  series: HealthPoint[]
+}
+
+export interface SystemMonitor {
+  window: HealthWindow
+  generated_at: string
+  status: HealthStatus
+  samples: number
+  success_samples: number
+  success_rate: number
+  avg_latency_ms: number
+  p95_latency_ms: number
+  p99_latency_ms: number
+  last_measured_at?: string
+  last_success_at?: string
+  channel_count: number
+  model_count: number
+  channels: ChannelHealth[]
 }
 
 export interface APIToken {

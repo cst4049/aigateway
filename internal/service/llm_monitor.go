@@ -58,7 +58,62 @@ type ModelHealthView struct {
 	P99LatencyMS   float64           `json:"p99_latency_ms"`
 	LastMeasuredAt *time.Time        `json:"last_measured_at,omitempty"`
 	LastSuccessAt  *time.Time        `json:"last_success_at,omitempty"`
+	LastErrorClass string            `json:"last_error_class,omitempty"`
 	Series         []HealthPointView `json:"series"`
+}
+
+// ChannelHealthModelView is one model's measurements through a single channel.
+// The health object has the same shape as the public model health view, so the
+// console can reuse its status badges, stats and trend charts.
+type ChannelHealthModelView struct {
+	ModelID     int64           `json:"model_id"`
+	Name        string          `json:"name"`
+	DisplayName string          `json:"display_name"`
+	Type        int             `json:"type"`
+	Health      ModelHealthView `json:"health"`
+}
+
+// ChannelHealthView summarises one channel. Its own fields aggregate every
+// model served through the channel, while Models keeps the per-model detail.
+type ChannelHealthView struct {
+	ChannelID          int64                    `json:"channel_id"`
+	ChannelName        string                   `json:"channel_name"`
+	ChannelDisplayName string                   `json:"channel_display_name"`
+	Provider           string                   `json:"provider"`
+	ChannelStatus      string                   `json:"channel_status"`
+	ProbeEnabled       bool                     `json:"probe_enabled"`
+	Window             string                   `json:"window"`
+	Status             string                   `json:"status"`
+	Samples            int64                    `json:"samples"`
+	SuccessSamples     int64                    `json:"success_samples"`
+	SuccessRate        float64                  `json:"success_rate"`
+	AvgLatencyMS       float64                  `json:"avg_latency_ms"`
+	P95LatencyMS       float64                  `json:"p95_latency_ms"`
+	P99LatencyMS       float64                  `json:"p99_latency_ms"`
+	LastMeasuredAt     *time.Time               `json:"last_measured_at,omitempty"`
+	LastSuccessAt      *time.Time               `json:"last_success_at,omitempty"`
+	LastErrorClass     string                   `json:"last_error_class,omitempty"`
+	Models             []ChannelHealthModelView `json:"models"`
+	Series             []HealthPointView        `json:"series"`
+}
+
+// SystemMonitorView powers the platform monitoring page: one aggregate across
+// all channels plus a channel list whose models carry their own trend series.
+type SystemMonitorView struct {
+	Window         string              `json:"window"`
+	GeneratedAt    time.Time           `json:"generated_at"`
+	Status         string              `json:"status"`
+	Samples        int64               `json:"samples"`
+	SuccessSamples int64               `json:"success_samples"`
+	SuccessRate    float64             `json:"success_rate"`
+	AvgLatencyMS   float64             `json:"avg_latency_ms"`
+	P95LatencyMS   float64             `json:"p95_latency_ms"`
+	P99LatencyMS   float64             `json:"p99_latency_ms"`
+	LastMeasuredAt *time.Time          `json:"last_measured_at,omitempty"`
+	LastSuccessAt  *time.Time          `json:"last_success_at,omitempty"`
+	ChannelCount   int                 `json:"channel_count"`
+	ModelCount     int                 `json:"model_count"`
+	Channels       []ChannelHealthView `json:"channels"`
 }
 
 // StartMonitor probes every active platform model once per interval and keeps
@@ -238,12 +293,9 @@ func (s *LLMService) pruneProbes() {
 
 // ModelHealth returns the summary and chart series for one platform model.
 func (s *LLMService) ModelHealth(modelID int64, window string) (*ModelHealthView, error) {
-	if window == "" {
-		window = "24h"
-	}
-	duration, ok := healthWindows[window]
-	if !ok {
-		return nil, NewFieldError(400, "invalid_health_window", "Choose a supported time window", map[string]string{"window": "Use 1h, 6h, 24h or 7d"})
+	window, duration, err := resolveHealthWindow(window, "24h")
+	if err != nil {
+		return nil, err
 	}
 	var item model.Model
 	if err := s.db.Where("id = ? AND scope = ?", modelID, model.ResourceScopePlatform).First(&item).Error; err != nil {
@@ -258,6 +310,165 @@ func (s *LLMService) ModelHealth(modelID int64, window string) (*ModelHealthView
 		return nil, err
 	}
 	return buildModelHealth(item.ID, window, duration, probes), nil
+}
+
+func resolveHealthWindow(window, fallback string) (string, time.Duration, error) {
+	if window == "" {
+		window = fallback
+	}
+	duration, ok := healthWindows[window]
+	if !ok {
+		return "", 0, NewFieldError(400, "invalid_health_window", "Choose a supported time window", map[string]string{"window": "Use 1h, 6h, 24h or 7d"})
+	}
+	return window, duration, nil
+}
+
+// ChannelHealth returns the live measurements for one channel and each model it
+// serves. Channel management is restricted to platform administrators.
+func (s *LLMService) ChannelHealth(actor *model.User, channelID int64, window string) (*ChannelHealthView, error) {
+	scope, owner, err := adminScope(actor)
+	if err != nil {
+		return nil, err
+	}
+	window, duration, err := resolveHealthWindow(window, "1h")
+	if err != nil {
+		return nil, err
+	}
+	channel, err := s.findChannel(scope, owner, channelID)
+	if err != nil {
+		return nil, err
+	}
+	probes, err := s.channelProbes([]int64{channel.ID}, time.Now().Add(-duration))
+	if err != nil {
+		return nil, err
+	}
+	views, err := s.buildChannelHealthViews([]model.Channel{*channel}, window, duration, probes)
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
+// MonitorHealth returns the platform-wide health summary and every channel
+// with its per-model measurements and trend series.
+func (s *LLMService) MonitorHealth(actor *model.User, window string) (*SystemMonitorView, error) {
+	scope, owner, err := adminScope(actor)
+	if err != nil {
+		return nil, err
+	}
+	window, duration, err := resolveHealthWindow(window, "24h")
+	if err != nil {
+		return nil, err
+	}
+	var channels []model.Channel
+	if err := applyScope(s.db.Model(&model.Channel{}), scope, owner).Order("name ASC").Find(&channels).Error; err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(channels))
+	for _, channel := range channels {
+		ids = append(ids, channel.ID)
+	}
+	probes, err := s.channelProbes(ids, time.Now().Add(-duration))
+	if err != nil {
+		return nil, err
+	}
+	views, err := s.buildChannelHealthViews(channels, window, duration, probes)
+	if err != nil {
+		return nil, err
+	}
+	overall := buildModelHealth(0, window, duration, probes)
+	view := &SystemMonitorView{
+		Window:         window,
+		GeneratedAt:    time.Now().UTC(),
+		Status:         overall.Status,
+		Samples:        overall.Samples,
+		SuccessRate:    overall.SuccessRate,
+		AvgLatencyMS:   overall.AvgLatencyMS,
+		P95LatencyMS:   overall.P95LatencyMS,
+		P99LatencyMS:   overall.P99LatencyMS,
+		LastMeasuredAt: overall.LastMeasuredAt,
+		LastSuccessAt:  overall.LastSuccessAt,
+		ChannelCount:   len(channels),
+		Channels:       views,
+	}
+	view.SuccessSamples = overall.SuccessSamples
+	distinctModels := make(map[int64]struct{})
+	for _, channel := range views {
+		for _, item := range channel.Models {
+			distinctModels[item.ModelID] = struct{}{}
+		}
+	}
+	view.ModelCount = len(distinctModels)
+	return view, nil
+}
+
+func (s *LLMService) channelProbes(channelIDs []int64, since time.Time) ([]model.ModelProbe, error) {
+	if len(channelIDs) == 0 {
+		return nil, nil
+	}
+	var probes []model.ModelProbe
+	if err := s.db.Where("channel_id IN ? AND measured_at >= ?", channelIDs, since).
+		Order("channel_id ASC, model_id ASC, measured_at ASC").Find(&probes).Error; err != nil {
+		return nil, err
+	}
+	return probes, nil
+}
+
+func (s *LLMService) buildChannelHealthViews(channels []model.Channel, window string, duration time.Duration, probes []model.ModelProbe) ([]ChannelHealthView, error) {
+	ids := make([]int64, 0, len(channels))
+	for _, channel := range channels {
+		ids = append(ids, channel.ID)
+	}
+	modelsByChannel, err := s.channelModelsByChannel(ids)
+	if err != nil {
+		return nil, err
+	}
+	probesByChannel := make(map[int64][]model.ModelProbe, len(channels))
+	for _, probe := range probes {
+		probesByChannel[probe.ChannelID] = append(probesByChannel[probe.ChannelID], probe)
+	}
+	views := make([]ChannelHealthView, 0, len(channels))
+	for _, channel := range channels {
+		channelProbes := probesByChannel[channel.ID]
+		overall := buildModelHealth(channel.ID, window, duration, channelProbes)
+		view := ChannelHealthView{
+			ChannelID:          channel.ID,
+			ChannelName:        channel.Name,
+			ChannelDisplayName: channel.DisplayName,
+			Provider:           channel.Provider,
+			ChannelStatus:      channel.Status,
+			ProbeEnabled:       channel.ProbeEnabled,
+			Window:             window,
+			Status:             overall.Status,
+			Samples:            overall.Samples,
+			SuccessSamples:     overall.SuccessSamples,
+			SuccessRate:        overall.SuccessRate,
+			AvgLatencyMS:       overall.AvgLatencyMS,
+			P95LatencyMS:       overall.P95LatencyMS,
+			P99LatencyMS:       overall.P99LatencyMS,
+			LastMeasuredAt:     overall.LastMeasuredAt,
+			LastSuccessAt:      overall.LastSuccessAt,
+			LastErrorClass:     overall.LastErrorClass,
+			Models:             []ChannelHealthModelView{},
+			Series:             overall.Series,
+		}
+		probesByModel := make(map[int64][]model.ModelProbe, len(channelProbes))
+		for _, probe := range channelProbes {
+			probesByModel[probe.ModelID] = append(probesByModel[probe.ModelID], probe)
+		}
+		for _, item := range modelsByChannel[channel.ID] {
+			health := buildModelHealth(item.ModelID, window, duration, probesByModel[item.ModelID])
+			view.Models = append(view.Models, ChannelHealthModelView{
+				ModelID:     item.ModelID,
+				Name:        item.Name,
+				DisplayName: item.DisplayName,
+				Type:        item.Type,
+				Health:      *health,
+			})
+		}
+		views = append(views, view)
+	}
+	return views, nil
 }
 
 func buildModelHealth(modelID int64, window string, duration time.Duration, probes []model.ModelProbe) *ModelHealthView {
@@ -277,15 +488,24 @@ func buildModelHealth(modelID int64, window string, duration time.Duration, prob
 	recentTotal := 0
 	recentSuccess := 0
 	var latencySum float64
+	var lastMeasured, lastSuccess time.Time
+	var lastProbe *model.ModelProbe
 	for i := range probes {
 		probe := &probes[i]
 		view.Samples++
-		view.LastMeasuredAt = &probe.MeasuredAt
+		if lastProbe == nil || probe.MeasuredAt.After(lastProbe.MeasuredAt) {
+			lastProbe = probe
+		}
+		if lastMeasured.IsZero() || probe.MeasuredAt.After(lastMeasured) {
+			lastMeasured = probe.MeasuredAt
+		}
 		if probe.Success {
 			view.SuccessSamples++
 			latencySum += float64(probe.LatencyMS)
 			latencies = append(latencies, float64(probe.LatencyMS))
-			view.LastSuccessAt = &probe.MeasuredAt
+			if lastSuccess.IsZero() || probe.MeasuredAt.After(lastSuccess) {
+				lastSuccess = probe.MeasuredAt
+			}
 		}
 		if !probe.MeasuredAt.Before(recentSince) {
 			recentTotal++
@@ -296,6 +516,17 @@ func buildModelHealth(modelID int64, window string, duration time.Duration, prob
 	}
 
 	view.SuccessRate = float64(view.SuccessSamples) / float64(view.Samples)
+	if !lastMeasured.IsZero() {
+		measured := lastMeasured
+		view.LastMeasuredAt = &measured
+	}
+	if !lastSuccess.IsZero() {
+		success := lastSuccess
+		view.LastSuccessAt = &success
+	}
+	if lastProbe != nil && !lastProbe.Success {
+		view.LastErrorClass = lastProbe.ErrorClass
+	}
 	if view.SuccessSamples > 0 {
 		view.AvgLatencyMS = latencySum / float64(view.SuccessSamples)
 		sort.Float64s(latencies)
@@ -363,6 +594,9 @@ func buildHealthSeries(probes []model.ModelProbe, bucket time.Duration) []Health
 		}
 		points = append(points, point)
 	}
+	sort.Slice(points, func(i, j int) bool {
+		return points[i].At.Before(points[j].At)
+	})
 	return points
 }
 

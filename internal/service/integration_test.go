@@ -3273,6 +3273,52 @@ func TestModelProbeHealth(t *testing.T) {
 	require.NotNil(t, empty.LastSuccessAt)
 	require.Len(t, empty.Series, 1)
 
+	// The channel detail view aggregates the channel and keeps one row per
+	// model, including its own series.
+	channelHealth, err := e.llm.ChannelHealth(e.platformAdmin, channel.ID, "1h")
+	require.NoError(t, err)
+	require.Equal(t, channel.ID, channelHealth.ChannelID)
+	require.Equal(t, "operational", channelHealth.Status)
+	require.Equal(t, int64(1), channelHealth.Samples)
+	require.Len(t, channelHealth.Series, 1)
+	require.Len(t, channelHealth.Models, 1)
+	require.Equal(t, healthy.ID, channelHealth.Models[0].ModelID)
+	require.Equal(t, "Probe Model", channelHealth.Models[0].DisplayName)
+	require.Equal(t, "operational", channelHealth.Models[0].Health.Status)
+	require.Len(t, channelHealth.Models[0].Health.Series, 1)
+
+	// The monitoring view returns every channel the caller can manage and the
+	// same per-model detail.
+	monitor, err := e.llm.MonitorHealth(e.platformAdmin, "1h")
+	require.NoError(t, err)
+	require.Equal(t, "1h", monitor.Window)
+	require.GreaterOrEqual(t, monitor.Samples, int64(1))
+	require.GreaterOrEqual(t, monitor.ChannelCount, 1)
+	require.GreaterOrEqual(t, monitor.ModelCount, 1)
+	var monitored *service.ChannelHealthView
+	for i := range monitor.Channels {
+		if monitor.Channels[i].ChannelID == channel.ID {
+			monitored = &monitor.Channels[i]
+			break
+		}
+	}
+	require.NotNil(t, monitored)
+	require.Len(t, monitored.Models, 1)
+	require.Equal(t, "operational", monitored.Models[0].Health.Status)
+
+	// Health views are platform-admin only and reject unsupported windows.
+	outsider := e.register(t, "probeoutsider")
+	_, err = e.llm.ChannelHealth(outsider, channel.ID, "1h")
+	requireCode(t, err, "forbidden")
+	_, err = e.llm.MonitorHealth(outsider, "1h")
+	requireCode(t, err, "forbidden")
+	_, err = e.llm.ChannelHealth(e.platformAdmin, 999999, "1h")
+	requireCode(t, err, "not_found")
+	_, err = e.llm.ChannelHealth(e.platformAdmin, channel.ID, "90d")
+	requireCode(t, err, "invalid_health_window")
+	_, err = e.llm.MonitorHealth(e.platformAdmin, "90d")
+	requireCode(t, err, "invalid_health_window")
+
 	// An upstream HTTP failure is still a successful measurement: it is stored
 	// with one of the fixed error classes and never leaks the upstream body.
 	failChannel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{

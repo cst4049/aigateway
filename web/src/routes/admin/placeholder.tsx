@@ -39,16 +39,6 @@ function AdminPlaceholderPage(props: {
   )
 }
 
-export function AdminMonitorPage() {
-  return (
-    <AdminPlaceholderPage
-      title="System monitoring"
-      description="Watch platform health, capacity and upstream availability."
-      planned={['Service and database health', 'Request latency and error rates', 'Channel availability and capacity trends']}
-    />
-  )
-}
-
 export function AdminSystemAlertsPage() {
   return (
     <AdminPlaceholderPage

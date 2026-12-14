@@ -571,6 +571,28 @@ func (a *App) handleListChannels(c *gin.Context) {
 	respond(c, http.StatusOK, views)
 }
 
+func (a *App) handleChannelHealth(c *gin.Context) {
+	channelID, ok := pathID(c, "channelId")
+	if !ok {
+		return
+	}
+	view, err := a.llm.ChannelHealth(currentUser(c), channelID, c.Query("window"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
+func (a *App) handleMonitorHealth(c *gin.Context) {
+	view, err := a.llm.MonitorHealth(currentUser(c), c.Query("window"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
 type channelRequest struct {
 	Name             string  `json:"name"`
 	DisplayName      string  `json:"display_name"`

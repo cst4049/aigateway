@@ -61,10 +61,8 @@ import { AdminOpsSettingsPage } from '@/routes/admin/ops-settings'
 import { AdminTokensPage } from '@/routes/admin/tokens'
 import { AdminUsagePage } from '@/routes/admin/usage'
 import { AdminAnnouncementSettingsPage } from '@/routes/admin/announcement-settings'
-import {
-  AdminMonitorPage,
-  AdminSystemAlertsPage,
-} from '@/routes/admin/placeholder'
+import { AdminMonitorPage } from '@/routes/admin/monitor'
+import { AdminSystemAlertsPage } from '@/routes/admin/placeholder'
 
 export const queryClient = new QueryClient({
   defaultOptions: {

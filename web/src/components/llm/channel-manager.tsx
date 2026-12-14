@@ -4,13 +4,14 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useTranslation } from 'react-i18next'
-import { Network, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Activity, Network, Pencil, Plus, Trash2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import { billingModeLabel, modelTypeLabel } from '@/lib/format'
 import type { Channel, ManagedModel } from '@/lib/types'
 import { notifyError, notifySuccess } from '@/lib/notify'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, Textarea, statusTone } from '@/components/ui'
+import { ChannelHealthModal } from './channel-health-modal'
 
 const channelSchema = z.object({
   name: z.string().trim().min(1, 'Use 1-64 characters').max(64, 'Use 1-64 characters'),
@@ -61,6 +62,7 @@ export function ChannelManager(props: { apiBase: string }) {
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<Channel | null>(null)
   const [deleting, setDeleting] = useState<Channel | null>(null)
+  const [detail, setDetail] = useState<Channel | null>(null)
 
   const form = useForm<ChannelValues>({
     resolver: zodResolver(channelSchema),
@@ -249,6 +251,10 @@ export function ChannelManager(props: { apiBase: string }) {
                     </td>
                     <td className="px-5 py-3">
                       <div className="flex justify-end gap-1">
+                        <Button variant="ghost" size="sm" onClick={() => setDetail(channel)} aria-label={t('Details')} title={t('Details')}>
+                          <Activity className="size-4" aria-hidden="true" />
+                          {t('Details')}
+                        </Button>
                         <Button variant="ghost" size="sm" onClick={() => openEdit(channel)} aria-label={t('Edit')}>
                           <Pencil className="size-4" aria-hidden="true" />
                         </Button>
@@ -373,6 +379,12 @@ export function ChannelManager(props: { apiBase: string }) {
           </Field>
         </form>
       </Modal>
+
+      <ChannelHealthModal
+        apiBase={props.apiBase}
+        channel={detail}
+        onClose={() => setDetail(null)}
+      />
 
       <ConfirmDialog
         open={deleting !== null}

@@ -12,6 +12,8 @@ export const queryKeys = {
   catalogModel: (modelId: number) => ['public', 'models', modelId] as const,
   catalogRoute: (routeId: number) => ['public', 'routes', routeId] as const,
   modelHealth: (modelId: number, window: string) => ['public', 'models', modelId, 'health', window] as const,
+  channelHealth: (channelId: number, window: string) => ['admin', 'channels', channelId, 'health', window] as const,
+  monitorHealth: (window: string) => ['admin', 'monitor', 'health', window] as const,
   channels: (apiBase: string) => ['llm', 'channels', apiBase] as const,
   managedModels: (apiBase: string) => ['llm', 'models', apiBase] as const,
   smartRoutes: ['llm', 'routes'] as const,
