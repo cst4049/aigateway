@@ -531,12 +531,8 @@ func (s *AdminService) SetOrganizationStatus(actor *model.User, orgID int64, sta
 	}
 	switch status {
 	case model.OrgStatusActive, model.OrgStatusSuspended:
-	case model.OrgStatusArchived:
-		if !actor.IsAdmin() {
-			return ErrForbidden
-		}
 	default:
-		return NewFieldError(400, "invalid_status", "Invalid organization status", map[string]string{"status": "Choose active, suspended or archived"})
+		return NewFieldError(400, "invalid_status", "Invalid organization status", map[string]string{"status": "Choose enabled or disabled"})
 	}
 	result := s.db.Model(&model.Organization{}).Where("id = ?", orgID).Update("status", status)
 	if result.Error != nil {

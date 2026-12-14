@@ -6,11 +6,11 @@ import { z } from 'zod'
 import { useTranslation } from 'react-i18next'
 import { Building2, ClipboardList, Plus, Search, UserPlus } from 'lucide-react'
 import { api, apiList } from '@/lib/api'
-import { buildQuery, queryKeys, useSession } from '@/lib/queries'
+import { buildQuery, queryKeys } from '@/lib/queries'
 import { formatDate, formatMicros } from '@/lib/format'
 import { notifyError, notifySuccess } from '@/lib/notify'
 import type { AdminOrg, AdminUser } from '@/lib/types'
-import { Badge, Button, Card, EmptyState, Field, FieldError, Input, Modal, PageHeader, Pagination, Select, Spinner, statusTone, Textarea } from '@/components/ui'
+import { Badge, Button, Card, EmptyState, Field, FieldError, Input, Modal, PageHeader, Pagination, Select, Spinner, Textarea } from '@/components/ui'
 import { capitalize, cn } from '@/lib/utils'
 import { AdminApplicationsPage } from './applications'
 
@@ -20,7 +20,7 @@ const orgSchema = z.object({
 })
 type OrgValues = z.infer<typeof orgSchema>
 
-const STATUSES = ['all', 'active', 'suspended', 'archived'] as const
+const STATUSES = ['all', 'active', 'suspended'] as const
 
 type OrganizationTab = 'organizations' | 'applications'
 
@@ -71,7 +71,6 @@ export function AdminOrganizationsPage() {
 function OrganizationsTable() {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
-  const session = useSession()
   const [search, setSearch] = useState('')
   const [appliedSearch, setAppliedSearch] = useState('')
   const [status, setStatus] = useState<string>('all')
@@ -152,9 +151,6 @@ function OrganizationsTable() {
     onError: (error) => notifyError(error),
   })
 
-  const isAdmin = session.data?.user.role === 'admin'
-  const allowedStatuses = isAdmin ? STATUSES : STATUSES.filter((value) => value !== 'archived')
-
   return (
     <div>
       <Card>
@@ -180,7 +176,7 @@ function OrganizationsTable() {
                 setPage(1)
               }}
             >
-              {allowedStatuses.map((value) => (
+              {STATUSES.map((value) => (
                 <option key={value} value={value}>{t(capitalize(value))}</option>
               ))}
             </Select>
@@ -224,21 +220,20 @@ function OrganizationsTable() {
                     <td className="px-5 py-3 tabular-nums">{org.member_count}</td>
                     <td className="px-5 py-3 tabular-nums">{formatMicros(org.balance_micros, i18n.language)}</td>
                     <td className="px-5 py-3">
-                      {org.status === 'archived' && !isAdmin ? (
-                        <Badge tone={statusTone(org.status)}>{t(capitalize(org.status))}</Badge>
-                      ) : (
-                        <Select
-                          className="h-8 w-32 text-xs"
-                          aria-label={t('Status')}
-                          value={org.status}
-                          disabled={setOrgStatus.isPending}
-                          onChange={(event) => setOrgStatus.mutate({ orgId: org.id, status: event.target.value })}
-                        >
-                          {allowedStatuses.filter((value) => value !== 'all').map((value) => (
-                            <option key={value} value={value}>{t(capitalize(value))}</option>
-                          ))}
-                        </Select>
-                      )}
+                      {/* Archived organizations predate the enabled/disabled
+                          statuses; show them as disabled so an administrator can
+                          move them to a current status. */}
+                      <Select
+                        className="h-8 w-32 text-xs"
+                        aria-label={t('Status')}
+                        value={org.status === 'archived' ? 'suspended' : org.status}
+                        disabled={setOrgStatus.isPending}
+                        onChange={(event) => setOrgStatus.mutate({ orgId: org.id, status: event.target.value })}
+                      >
+                        {STATUSES.filter((value) => value !== 'all').map((value) => (
+                          <option key={value} value={value}>{t(capitalize(value))}</option>
+                        ))}
+                      </Select>
                     </td>
                     <td className="px-5 py-3 text-muted-foreground">{formatDate(org.created_at, i18n.language)}</td>
                     <td className="px-5 py-3">
