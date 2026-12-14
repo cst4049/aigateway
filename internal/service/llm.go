@@ -194,6 +194,7 @@ type TokenView struct {
 	Scope           string     `json:"scope"`
 	OrganizationID  int64      `json:"organization_id"`
 	UnitID          int64      `json:"unit_id"`
+	UnitCode        string     `json:"unit_code,omitempty"`
 	UnitName        string     `json:"unit_name,omitempty"`
 	UserID          int64      `json:"user_id"`
 	UserName        string     `json:"user_name,omitempty"`

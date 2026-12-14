@@ -45,6 +45,9 @@ export const MenuKeys = {
   orgDepartments: 'org.departments',
   orgInvites: 'org.invites',
   orgTokens: 'org.tokens',
+  // The department administrator's read-only department page. It is a fixed
+  // workspace page rather than a configurable permission.
+  orgDepartment: 'org.department',
   // Member-view keys are fixed pages visible to every organization member.
   // They are not configurable permissions in the server menu matrix.
   orgMemberOverview: 'org.member_overview',
@@ -246,6 +249,7 @@ const orgRouteMenus: { path: string; menu: MenuKey }[] = [
   { path: '/departments', menu: MenuKeys.orgDepartments },
   { path: '/invites', menu: MenuKeys.orgInvites },
   { path: '/tokens', menu: MenuKeys.orgTokens },
+  { path: '/department', menu: MenuKeys.orgDepartment },
 ]
 
 // orgMenuForPath returns the organization menu that owns a route. It accepts

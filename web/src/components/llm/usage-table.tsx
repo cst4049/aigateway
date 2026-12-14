@@ -58,10 +58,28 @@ function UserCell(props: { entry: UsageEntry; t: TFunction }) {
   )
 }
 
+function DepartmentCell(props: { entry: UsageEntry }) {
+  const { entry } = props
+  // The hierarchical code is the department id; the surrogate row id is only a
+  // fallback for records written before codes existed. Personal calls have no
+  // department and render an empty cell.
+  const code = entry.unit_code || (entry.unit_id > 0 ? `#${entry.unit_id}` : '')
+  if (!code && !entry.unit_name) {
+    return <td className="px-5 py-3 text-xs text-muted-foreground">—</td>
+  }
+  return (
+    <td className="px-5 py-3 text-xs">
+      {code ? <p className="font-mono">{code}</p> : null}
+      {entry.unit_name ? <p className={code ? 'mt-1 text-muted-foreground' : ''}>{entry.unit_name}</p> : null}
+    </td>
+  )
+}
+
 export function UsageTable(props: {
   entries: UsageEntry[]
   showUser?: boolean
   showOrg?: boolean
+  showDepartment?: boolean
   showRequestID?: boolean
   onDetails?: (entry: UsageEntry) => void
 }) {
@@ -79,6 +97,7 @@ export function UsageTable(props: {
             {props.showUser ? <th className="px-5 py-3 font-medium">{t('User')}</th> : null}
             {props.showRequestID ? <th className="px-5 py-3 font-medium">{t('API key')}</th> : null}
             {props.showOrg ? <th className="px-5 py-3 font-medium">{t('Tenant')}</th> : null}
+            {props.showDepartment ? <th className="px-5 py-3 font-medium">{t('Department')}</th> : null}
             <th className="px-5 py-3 font-medium">{t('Status')}</th>
             <th className="px-5 py-3 font-medium">{t('Usage')}</th>
             <th className="px-5 py-3 font-medium">{t('Channel')}</th>
@@ -128,6 +147,7 @@ export function UsageTable(props: {
                   {entry.organization_name || (entry.organization_id > 0 ? `#${entry.organization_id}` : '—')}
                 </td>
               ) : null}
+              {props.showDepartment ? <DepartmentCell entry={entry} /> : null}
               <StatusCell entry={entry} t={t} />
               <td className="px-5 py-3 text-xs text-muted-foreground">{usageLabel(entry, t)}</td>
               <td className="px-5 py-3 text-xs">

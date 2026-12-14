@@ -3,7 +3,7 @@ import { Outlet, createRootRouteWithContext, createRoute, createRouter, redirect
 import type { SessionResponse } from '@/lib/types'
 import { queryKeys, sessionQuery, useSession } from '@/lib/queries'
 import { firstAdminPath, firstOrgMenuPath, firstPersonalPath, menuForPath, orgMenuForPath } from '@/lib/menus'
-import { isStaffRole } from '@/lib/roles'
+import { isOrgManagerRole, isStaffRole } from '@/lib/roles'
 import { Spinner } from '@/components/ui'
 import { BrandDocumentTitle } from '@/components/brand'
 import { AppShell } from '@/components/app-shell'
@@ -23,6 +23,7 @@ import { OrgLayout } from '@/routes/org/layout'
 import { OrgOverviewPage } from '@/routes/org/overview'
 import { OrgMembersPage } from '@/routes/org/members'
 import { OrgDepartmentsPage } from '@/routes/org/departments'
+import { OrgDepartmentPage } from '@/routes/org/department'
 import { OrgInvitesPage } from '@/routes/org/invites'
 import { OrgTokensPage } from '@/routes/org/tokens'
 import { OrgQuotaPage } from '@/routes/org/quota'
@@ -254,7 +255,7 @@ const appLayoutRoute = createRoute({
       const membership = session.memberships.find((item) => item.organization_id === orgId)
       const menu = orgMenuForPath(location.pathname)
       const orgPermissions = session.org_menu_permissions ?? []
-      if (membership && membership.role !== 'member' && menu && !orgPermissions.includes(menu)) {
+      if (membership && isOrgManagerRole(membership.role) && menu && !orgPermissions.includes(menu)) {
         throw redirect({ to: (firstOrgMenuPath(orgId, orgPermissions) ?? '/organizations') as never })
       }
     }
@@ -312,6 +313,14 @@ const orgDepartmentsRoute = createRoute({
   getParentRoute: () => orgLayoutRoute,
   path: 'departments',
   component: OrgDepartmentsPage,
+})
+
+// Department administrators get a fixed read-only workspace for their own
+// department. The page reserves the location for future management actions.
+const orgDepartmentRoute = createRoute({
+  getParentRoute: () => orgLayoutRoute,
+  path: 'department',
+  component: OrgDepartmentPage,
 })
 
 const orgInvitesRoute = createRoute({
@@ -599,6 +608,7 @@ const routeTree = rootRoute.addChildren([
         orgOverviewRoute,
         orgMembersRoute,
         orgDepartmentsRoute,
+        orgDepartmentRoute,
         orgInvitesRoute,
         orgTokensRoute,
         orgQuotaRoute,

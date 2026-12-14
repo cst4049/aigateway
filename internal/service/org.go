@@ -18,11 +18,15 @@ var (
 	ErrInviteInvalid = NewError(400, "invite_invalid", "This invite code is invalid or has expired")
 	ErrUnitNotFound  = NewError(404, "unit_not_found", "Department not found")
 	ErrUnitNotEmpty  = NewError(400, "unit_has_children", "Remove child departments first")
+	ErrUnitHasAdmin  = NewError(400, "unit_has_admin", "Reassign or demote the department administrator first")
+	ErrUnitCodeLimit = NewError(400, "unit_code_exhausted", "This department cannot hold more sub-departments")
 	ErrOwnerRequired = NewError(403, "owner_required", "Only the organization owner can perform this action")
 )
 
 const (
-	maxUnitDepth = 8
+	// maxUnitDepth is the deepest zero-based level. The code has at most
+	// UnitCodeMaxDepth segments, so the deepest root-to-leaf chain is 8 levels.
+	maxUnitDepth = model.UnitCodeMaxDepth - 1
 	maxInviteUse = 1000
 )
 
@@ -133,25 +137,37 @@ func (s *OrgService) buildView(tx *gorm.DB, org *model.Organization, member *mod
 	if err := tx.Model(&model.OrganizationUnit{}).Where("organization_id = ?", org.ID).Count(&unitCount).Error; err != nil {
 		return nil, err
 	}
+	myUnitCode := ""
+	myUnitName := ""
+	if member.UnitID != nil && *member.UnitID > 0 {
+		var unit model.OrganizationUnit
+		if err := tx.Select("id", "code", "name").First(&unit, *member.UnitID).Error; err == nil {
+			myUnitCode = unit.Code
+			myUnitName = unit.Name
+		}
+	}
 	return &OrgView{
-		ID:              org.ID,
-		Name:            org.Name,
-		Description:     org.Description,
-		Status:          org.Status,
-		OwnerUserID:     org.OwnerUserID,
-		MyRole:          member.Role,
-		MyUnitID:        member.UnitID,
-		MemberCount:     memberCount,
-		UnitCount:       unitCount,
-		QuotaMicros:     member.QuotaMicros,
-		UsedMicros:      member.UsedMicros,
-		RemainingMicros: member.RemainingMicros(),
-		CreatedAt:       org.CreatedAt,
-		UpdatedAt:       org.UpdatedAt,
+		ID:                     org.ID,
+		Name:                   org.Name,
+		Description:            org.Description,
+		Status:                 org.Status,
+		OwnerUserID:            org.OwnerUserID,
+		MyRole:                 member.Role,
+		MyUnitID:               member.UnitID,
+		MyUnitCode:             myUnitCode,
+		MyUnitName:             myUnitName,
+		UnitAdminManageSubtree: org.UnitAdminManageSubtree,
+		MemberCount:            memberCount,
+		UnitCount:              unitCount,
+		QuotaMicros:            member.QuotaMicros,
+		UsedMicros:             member.UsedMicros,
+		RemainingMicros:        member.RemainingMicros(),
+		CreatedAt:              org.CreatedAt,
+		UpdatedAt:              org.UpdatedAt,
 	}, nil
 }
 
-func (s *OrgService) UpdateOrg(actor *model.User, orgID int64, name, description string, meta RequestMeta) (*OrgView, error) {
+func (s *OrgService) UpdateOrg(actor *model.User, orgID int64, name, description string, unitAdminManageSubtree *bool, meta RequestMeta) (*OrgView, error) {
 	org, member, err := s.Access(actor.ID, orgID)
 	if err != nil {
 		return nil, err
@@ -183,6 +199,10 @@ func (s *OrgService) UpdateOrg(actor *model.User, orgID int64, name, description
 			updates["name_key"] = key
 		}
 		updates["description"] = description
+		if unitAdminManageSubtree != nil {
+			updates["unit_admin_manage_subtree"] = *unitAdminManageSubtree
+			org.UnitAdminManageSubtree = *unitAdminManageSubtree
+		}
 		return tx.Model(org).Updates(updates).Error
 	})
 	if err != nil {
@@ -193,8 +213,16 @@ func (s *OrgService) UpdateOrg(actor *model.User, orgID int64, name, description
 }
 
 func (s *OrgService) ListMembers(userID, orgID int64) ([]OrgMemberView, error) {
-	if _, _, err := s.Access(userID, orgID); err != nil {
+	org, member, err := s.Access(userID, orgID)
+	if err != nil {
 		return nil, err
+	}
+	unitIDs, _, scoped, err := unitAdminScope(s.db, org, member)
+	if err != nil {
+		return nil, err
+	}
+	if scoped && len(unitIDs) == 0 {
+		return []OrgMemberView{}, nil
 	}
 	type row struct {
 		UserID      int64
@@ -203,23 +231,28 @@ func (s *OrgService) ListMembers(userID, orgID int64) ([]OrgMemberView, error) {
 		Email       *string
 		Role        string
 		UnitID      *int64
+		UnitCode    *string
 		Status      string
 		JoinedAt    time.Time
 		InvitedBy   *int64
 	}
 	var rows []row
-	err := s.db.Table("organization_members AS m").
-		Select("m.user_id, u.username, u.display_name, u.email, m.role, m.unit_id, m.status, m.joined_at, m.invited_by").
+	query := s.db.Table("organization_members AS m").
+		Select("m.user_id, u.username, u.display_name, u.email, m.role, m.unit_id, ou.code AS unit_code, m.status, m.joined_at, m.invited_by").
 		Joins("JOIN users AS u ON u.id = m.user_id").
-		Where("m.organization_id = ? AND m.status = ?", orgID, model.MemberStatusActive).
-		Order("CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, m.joined_at ASC").
+		Joins("LEFT JOIN organization_units AS ou ON ou.id = m.unit_id").
+		Where("m.organization_id = ? AND m.status = ?", orgID, model.MemberStatusActive)
+	if scoped {
+		query = query.Where("m.unit_id IN ?", unitIDs)
+	}
+	err = query.Order("CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'unit_admin' THEN 2 ELSE 3 END, m.joined_at ASC").
 		Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
 	views := make([]OrgMemberView, 0, len(rows))
 	for _, item := range rows {
-		views = append(views, OrgMemberView{
+		view := OrgMemberView{
 			UserID:      item.UserID,
 			Username:    item.Username,
 			DisplayName: item.DisplayName,
@@ -229,14 +262,18 @@ func (s *OrgService) ListMembers(userID, orgID int64) ([]OrgMemberView, error) {
 			Status:      item.Status,
 			JoinedAt:    item.JoinedAt,
 			InvitedBy:   item.InvitedBy,
-		})
+		}
+		if item.UnitCode != nil {
+			view.UnitCode = *item.UnitCode
+		}
+		views = append(views, view)
 	}
 	return views, nil
 }
 
 func (s *OrgService) SetMemberRole(actor *model.User, orgID, targetUserID int64, role string, meta RequestMeta) error {
-	if role != model.OrgRoleAdmin && role != model.OrgRoleMember {
-		return NewFieldError(400, "invalid_role", "Role must be admin or member", map[string]string{"role": "Choose admin or member"})
+	if !model.ValidOrgMemberRole(role) {
+		return NewFieldError(400, "invalid_role", "Role must be admin, unit_admin or member", map[string]string{"role": "Choose admin, unit_admin or member"})
 	}
 	_, actorMember, err := s.Access(actor.ID, orgID)
 	if err != nil {
@@ -259,6 +296,9 @@ func (s *OrgService) SetMemberRole(actor *model.User, orgID, targetUserID int64,
 		}
 		if model.OrgRoleRank(role) > actorRank {
 			return ErrForbidden
+		}
+		if role == model.OrgRoleUnitAdmin && (target.UnitID == nil || *target.UnitID == 0) {
+			return NewFieldError(400, "unit_required", "Choose a department before assigning the department administrator role", map[string]string{"role": "Assign a department first"})
 		}
 		if err := tx.Model(target).Update("role", role).Error; err != nil {
 			return err
@@ -288,6 +328,9 @@ func (s *OrgService) SetMemberUnit(actor *model.User, orgID, targetUserID int64,
 			if err := ensureUnitInOrg(tx, orgID, *unitID); err != nil {
 				return err
 			}
+		}
+		if target.Role == model.OrgRoleUnitAdmin && (unitID == nil || *unitID == 0) {
+			return NewFieldError(400, "unit_required", "A department administrator must belong to a department", map[string]string{"unit_id": "Choose a department"})
 		}
 		if err := tx.Model(target).Update("unit_id", unitID).Error; err != nil {
 			return err
@@ -427,6 +470,7 @@ func (s *OrgService) ListUnits(userID, orgID int64) ([]UnitView, error) {
 		views = append(views, UnitView{
 			ID:        unit.ID,
 			ParentID:  unit.ParentID,
+			Code:      unit.Code,
 			Name:      unit.Name,
 			Path:      unit.Path,
 			Depth:     unit.Depth,
@@ -457,9 +501,25 @@ func (s *OrgService) CreateUnit(actor *model.User, orgID, parentID int64, name s
 	err = s.db.Transaction(func(tx *gorm.DB) error {
 		parentPath := ""
 		depth := 0
-		if parentID != 0 {
+		if parentID == 0 {
+			var lockedOrg model.Organization
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Select("id", "next_unit_root_seq").First(&lockedOrg, org.ID).Error; err != nil {
+				return err
+			}
+			lockedOrg.NextUnitRootSeq++
+			segment, codeErr := model.FormatUnitCodeSegment(lockedOrg.NextUnitRootSeq)
+			if codeErr != nil {
+				return ErrUnitCodeLimit
+			}
+			if err := tx.Model(&lockedOrg).Update("next_unit_root_seq", lockedOrg.NextUnitRootSeq).Error; err != nil {
+				return err
+			}
+			unit.Code = segment
+		} else {
 			var parent model.OrganizationUnit
-			if err := tx.Where("id = ? AND organization_id = ?", parentID, org.ID).First(&parent).Error; err != nil {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("id = ? AND organization_id = ?", parentID, org.ID).First(&parent).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return ErrUnitNotFound
 				}
@@ -470,6 +530,18 @@ func (s *OrgService) CreateUnit(actor *model.User, orgID, parentID int64, name s
 			if depth > maxUnitDepth {
 				return NewError(400, "unit_too_deep", "Department nesting is limited to 8 levels")
 			}
+			if !model.ValidUnitCode(parent.Code) {
+				return NewError(400, "unit_code_missing", "This department has no code and cannot be extended")
+			}
+			parent.NextChildSeq++
+			segment, codeErr := model.FormatUnitCodeSegment(parent.NextChildSeq)
+			if codeErr != nil {
+				return ErrUnitCodeLimit
+			}
+			if err := tx.Model(&parent).Update("next_child_seq", parent.NextChildSeq).Error; err != nil {
+				return err
+			}
+			unit.Code = parent.Code + segment
 		}
 		var count int64
 		if err := tx.Model(&model.OrganizationUnit{}).
@@ -491,7 +563,7 @@ func (s *OrgService) CreateUnit(actor *model.User, orgID, parentID int64, name s
 		return nil, err
 	}
 	s.audit.Record(actor, &org.ID, "org.unit_create", "unit", itoa(unit.ID), map[string]any{"path": unit.Path}, meta)
-	return &UnitView{ID: unit.ID, ParentID: unit.ParentID, Name: unit.Name, Path: unit.Path, Depth: unit.Depth, CreatedAt: unit.CreatedAt}, nil
+	return &UnitView{ID: unit.ID, ParentID: unit.ParentID, Code: unit.Code, Name: unit.Name, Path: unit.Path, Depth: unit.Depth, CreatedAt: unit.CreatedAt}, nil
 }
 
 func (s *OrgService) RenameUnit(actor *model.User, orgID, unitID int64, name string, meta RequestMeta) (*UnitView, error) {
@@ -569,7 +641,7 @@ func (s *OrgService) RenameUnit(actor *model.User, orgID, unitID int64, name str
 		return nil, err
 	}
 	s.audit.Record(actor, &orgID, "org.unit_rename", "unit", itoa(unitID), map[string]any{"path": updated.Path}, meta)
-	return &UnitView{ID: updated.ID, ParentID: updated.ParentID, Name: updated.Name, Path: updated.Path, Depth: updated.Depth, CreatedAt: updated.CreatedAt}, nil
+	return &UnitView{ID: updated.ID, ParentID: updated.ParentID, Code: updated.Code, Name: updated.Name, Path: updated.Path, Depth: updated.Depth, CreatedAt: updated.CreatedAt}, nil
 }
 
 func (s *OrgService) DeleteUnit(actor *model.User, orgID, unitID int64, meta RequestMeta) error {
@@ -594,6 +666,17 @@ func (s *OrgService) DeleteUnit(actor *model.User, orgID, unitID int64, meta Req
 		}
 		if children > 0 {
 			return ErrUnitNotEmpty
+		}
+		// A department administrator is bound to this department. Moving them
+		// to the parent would silently widen their scope, so block instead.
+		var administrators int64
+		if err := tx.Model(&model.OrganizationMember{}).
+			Where("organization_id = ? AND unit_id = ? AND status = ? AND role = ?", orgID, unitID, model.MemberStatusActive, model.OrgRoleUnitAdmin).
+			Count(&administrators).Error; err != nil {
+			return err
+		}
+		if administrators > 0 {
+			return ErrUnitHasAdmin
 		}
 		var parentID *int64
 		if unit.ParentID != 0 {
@@ -845,6 +928,33 @@ func activeMembership(tx *gorm.DB, orgID, userID int64, lock bool) (*model.Organ
 		return nil, err
 	}
 	return &member, nil
+}
+
+// unitAdminScope describes the departments a department administrator may
+// read. scoped is false for organization managers and regular members.
+func unitAdminScope(tx *gorm.DB, org *model.Organization, member *model.OrganizationMember) (unitIDs []int64, unitCode string, scoped bool, err error) {
+	if member == nil || member.Role != model.OrgRoleUnitAdmin {
+		return nil, "", false, nil
+	}
+	if member.UnitID == nil || *member.UnitID == 0 {
+		return []int64{}, "", true, nil
+	}
+	var unit model.OrganizationUnit
+	if err := tx.Select("id", "code").Where("id = ? AND organization_id = ?", *member.UnitID, org.ID).First(&unit).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return []int64{}, "", true, nil
+		}
+		return nil, "", true, err
+	}
+	if org.UnitAdminManageSubtree {
+		if err := tx.Model(&model.OrganizationUnit{}).
+			Where("organization_id = ? AND code LIKE ?", org.ID, model.UnitCodeSubtreePattern(unit.Code)).
+			Pluck("id", &unitIDs).Error; err != nil {
+			return nil, "", true, err
+		}
+		return unitIDs, unit.Code, true, nil
+	}
+	return []int64{unit.ID}, unit.Code, true, nil
 }
 
 func ensureUnitInOrg(tx *gorm.DB, orgID, unitID int64) error {

@@ -204,7 +204,10 @@ function UnitRow(props: {
         {props.depth > 0 ? <ChevronRight className="size-3.5 text-muted-foreground" aria-hidden="true" /> : <FolderTree className="size-4 text-muted-foreground" aria-hidden="true" />}
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium">{props.node.name}</p>
-          <p className="text-xs text-muted-foreground">{props.node.path}</p>
+          <p className="text-xs text-muted-foreground">
+            {props.node.code ? <span className="mr-2 font-mono">{props.node.code}</span> : null}
+            {props.node.path}
+          </p>
         </div>
         {props.canManage ? (
           <div className="flex items-center gap-1">

@@ -7,9 +7,10 @@ const (
 	OrgStatusSuspended = "suspended"
 	OrgStatusArchived  = "archived"
 
-	OrgRoleOwner  = "owner"
-	OrgRoleAdmin  = "admin"
-	OrgRoleMember = "member"
+	OrgRoleOwner     = "owner"
+	OrgRoleAdmin     = "admin"
+	OrgRoleUnitAdmin = "unit_admin"
+	OrgRoleMember    = "member"
 
 	MemberStatusActive  = "active"
 	MemberStatusRemoved = "removed"
@@ -51,10 +52,17 @@ type Organization struct {
 	// until the first reset, and it also anchors the next reset to a calendar
 	// month boundary rather than to the first request of the month.
 	QuotaResetAt *time.Time `json:"quota_reset_at,omitempty"`
-	OwnerUserID  int64      `json:"owner_user_id" gorm:"index;not null"`
-	CreatedBy    int64      `json:"created_by" gorm:"index;not null"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	// UnitAdminManageSubtree controls whether a department administrator can
+	// read the department and all of its descendants (true) or only the direct
+	// members of its own department (false).
+	UnitAdminManageSubtree bool `json:"unit_admin_manage_subtree" gorm:"not null;default:false"`
+	// NextUnitRootSeq allocates top-level department codes. Codes are immutable
+	// and never reused, so the counter only grows.
+	NextUnitRootSeq int       `json:"-" gorm:"not null;default:0"`
+	OwnerUserID     int64     `json:"owner_user_id" gorm:"index;not null"`
+	CreatedBy       int64     `json:"created_by" gorm:"index;not null"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 func (Organization) TableName() string {
@@ -109,15 +117,21 @@ func (m *OrganizationMember) RemainingMicros() int64 {
 }
 
 type OrganizationUnit struct {
-	ID             int64     `json:"id" gorm:"primaryKey;autoIncrement"`
-	OrganizationID int64     `json:"organization_id" gorm:"not null;uniqueIndex:idx_org_unit_name,priority:1"`
-	ParentID       int64     `json:"parent_id" gorm:"not null;default:0;uniqueIndex:idx_org_unit_name,priority:2"`
-	Name           string    `json:"name" gorm:"size:64;not null"`
-	NameKey        string    `json:"-" gorm:"size:64;not null;uniqueIndex:idx_org_unit_name,priority:3"`
-	Path           string    `json:"path" gorm:"size:255;not null"`
-	Depth          int       `json:"depth" gorm:"not null;default:0"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             int64 `json:"id" gorm:"primaryKey;autoIncrement"`
+	OrganizationID int64 `json:"organization_id" gorm:"not null;uniqueIndex:idx_org_unit_name,priority:1"`
+	ParentID       int64 `json:"parent_id" gorm:"not null;default:0;uniqueIndex:idx_org_unit_name,priority:2"`
+	// Code is the hierarchical department identifier. Two Base36 characters per
+	// level make the prefix encode ancestry, so usage can be aggregated at any
+	// level with a prefix match. (organization_id, code) is unique.
+	Code string `json:"code" gorm:"size:16;not null;default:''"`
+	// NextChildSeq allocates child department codes under this department.
+	NextChildSeq int       `json:"-" gorm:"not null;default:0"`
+	Name         string    `json:"name" gorm:"size:64;not null"`
+	NameKey      string    `json:"-" gorm:"size:64;not null;uniqueIndex:idx_org_unit_name,priority:3"`
+	Path         string    `json:"path" gorm:"size:255;not null"`
+	Depth        int       `json:"depth" gorm:"not null;default:0"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 func (OrganizationUnit) TableName() string {
@@ -163,12 +177,27 @@ func (OrganizationApplication) TableName() string {
 func OrgRoleRank(role string) int {
 	switch role {
 	case OrgRoleOwner:
-		return 3
+		return 4
 	case OrgRoleAdmin:
+		return 3
+	case OrgRoleUnitAdmin:
 		return 2
 	case OrgRoleMember:
 		return 1
 	default:
 		return 0
 	}
+}
+
+// IsOrgManager reports whether a role manages the whole organization. A
+// department administrator is intentionally not a manager: it only reads its
+// own department.
+func IsOrgManager(role string) bool {
+	return role == OrgRoleOwner || role == OrgRoleAdmin
+}
+
+// ValidOrgMemberRole reports whether a role may be assigned to an organization
+// member. The owner role is transferred, never assigned directly.
+func ValidOrgMemberRole(role string) bool {
+	return role == OrgRoleAdmin || role == OrgRoleUnitAdmin || role == OrgRoleMember
 }

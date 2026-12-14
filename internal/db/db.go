@@ -147,11 +147,23 @@ func Migrate(gdb *gorm.DB) error {
 	if err := migrateTokenTraffic(gdb); err != nil {
 		return err
 	}
+	if err := migrateUnitCodes(gdb); err != nil {
+		return err
+	}
 	statements := []string{
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_org_members_single_owner
 		 ON organization_members (organization_id) WHERE role = 'owner' AND status = 'active'`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_org_applications_one_pending
 		 ON organization_applications (applicant_user_id) WHERE status = 'pending'`,
+		// The department code is the hierarchical business key. The partial
+		// index lets the migration fill existing rows before the constraint
+		// applies; every row created from now on has a code.
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_org_unit_code
+		 ON organization_units (organization_id, code) WHERE code <> ''`,
+		// Prefix aggregation for department statistics, e.g.
+		// unit_code LIKE '42%'. text_pattern_ops makes the prefix usable.
+		`CREATE INDEX IF NOT EXISTS idx_usage_logs_org_unit_code
+		 ON usage_logs (organization_id, unit_code text_pattern_ops, created_at)`,
 	}
 	for _, statement := range statements {
 		if err := gdb.Exec(statement).Error; err != nil {
@@ -195,7 +207,130 @@ func migrateTokenTraffic(gdb *gorm.DB) error {
 	})
 }
 
-// migrateMemberQuotas moves the legacy allocation ledger into the fixed
+// migrateUnitCodes assigns hierarchical codes to departments that predate the
+// code column. Codes are allocated top-down from the organization and parent
+// counters, are immutable, and are never reused. Tokens and usage rows that
+// only carry a unit id are backfilled from the newly assigned code.
+func migrateUnitCodes(gdb *gorm.DB) error {
+	return gdb.Transaction(func(tx *gorm.DB) error {
+		var orgIDs []int64
+		if err := tx.Model(&model.Organization{}).Order("id ASC").Pluck("id", &orgIDs).Error; err != nil {
+			return fmt.Errorf("migrate unit codes: list organizations: %w", err)
+		}
+		for _, orgID := range orgIDs {
+			if err := migrateOrgUnitCodes(tx, orgID); err != nil {
+				return err
+			}
+		}
+		statements := []string{
+			`UPDATE api_tokens AS t SET unit_code = u.code
+			 FROM organization_units AS u
+			 WHERE t.unit_id = u.id AND t.unit_code = '' AND u.code <> ''`,
+			`UPDATE usage_logs AS l SET unit_code = u.code
+			 FROM organization_units AS u
+			 WHERE l.unit_id = u.id AND l.unit_code = '' AND u.code <> ''`,
+		}
+		for _, statement := range statements {
+			if err := tx.Exec(statement).Error; err != nil {
+				return fmt.Errorf("migrate unit codes: backfill snapshots: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+func migrateOrgUnitCodes(tx *gorm.DB, orgID int64) error {
+	var units []model.OrganizationUnit
+	if err := tx.Where("organization_id = ?", orgID).Order("depth ASC, id ASC").Find(&units).Error; err != nil {
+		return fmt.Errorf("migrate unit codes: load organization %d: %w", orgID, err)
+	}
+	if len(units) == 0 {
+		return nil
+	}
+	var org model.Organization
+	if err := tx.Select("id", "next_unit_root_seq").First(&org, orgID).Error; err != nil {
+		return fmt.Errorf("migrate unit codes: load organization %d: %w", orgID, err)
+	}
+	byID := make(map[int64]*model.OrganizationUnit, len(units))
+	for i := range units {
+		byID[units[i].ID] = &units[i]
+	}
+	// Only rows whose code or child counter actually changes are written, so
+	// restarting the server does not rewrite every department row.
+	dirty := make(map[int64]bool, len(units))
+	// Keep counters at least as high as the sequences already present, so a
+	// partially migrated database never hands out a duplicate code.
+	rootSeq := org.NextUnitRootSeq
+	for i := range units {
+		unit := &units[i]
+		if unit.Code == "" {
+			continue
+		}
+		seq := model.DecodeUnitCodeSegment(unit.Code[len(unit.Code)-model.UnitCodeSegmentLen:])
+		if unit.ParentID == 0 {
+			if seq > rootSeq {
+				rootSeq = seq
+			}
+			continue
+		}
+		if parent := byID[unit.ParentID]; parent != nil && seq > parent.NextChildSeq {
+			parent.NextChildSeq = seq
+			dirty[parent.ID] = true
+		}
+	}
+	for i := range units {
+		unit := &units[i]
+		if unit.Code != "" {
+			continue
+		}
+		if unit.ParentID == 0 {
+			rootSeq++
+			segment, err := model.FormatUnitCodeSegment(rootSeq)
+			if err != nil {
+				return fmt.Errorf("migrate unit codes: organization %d is out of root codes: %w", orgID, err)
+			}
+			unit.Code = segment
+			dirty[unit.ID] = true
+			continue
+		}
+		parent := byID[unit.ParentID]
+		if parent == nil || parent.Code == "" {
+			return fmt.Errorf("migrate unit codes: organization %d unit %d has no coded parent", orgID, unit.ID)
+		}
+		parent.NextChildSeq++
+		segment, err := model.FormatUnitCodeSegment(parent.NextChildSeq)
+		if err != nil {
+			return fmt.Errorf("migrate unit codes: department %d is out of child codes: %w", parent.ID, err)
+		}
+		unit.Code = parent.Code + segment
+		if len(unit.Code) > model.UnitCodeMaxLen {
+			return fmt.Errorf("migrate unit codes: department %d exceeds %d levels", unit.ID, model.UnitCodeMaxDepth)
+		}
+		dirty[unit.ID] = true
+		dirty[parent.ID] = true
+	}
+	// Parents appear before children in depth order, so a parent's code is
+	// final before its children are allocated.
+	for i := range units {
+		unit := &units[i]
+		if !dirty[unit.ID] {
+			continue
+		}
+		if err := tx.Model(&model.OrganizationUnit{}).Where("id = ?", unit.ID).
+			Updates(map[string]any{"code": unit.Code, "next_child_seq": unit.NextChildSeq}).Error; err != nil {
+			return fmt.Errorf("migrate unit codes: store unit %d: %w", unit.ID, err)
+		}
+	}
+	if rootSeq != org.NextUnitRootSeq {
+		if err := tx.Model(&model.Organization{}).Where("id = ?", orgID).
+			Update("next_unit_root_seq", rootSeq).Error; err != nil {
+			return fmt.Errorf("migrate unit codes: store organization %d counter: %w", orgID, err)
+		}
+	}
+	return nil
+}
+
+
 // allowance columns on organization_members. Member allocations keep their
 // consumed and remaining amounts; unclaimed department allowances return to
 // the organization wallet because departments no longer hold quota. Every

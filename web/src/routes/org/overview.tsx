@@ -10,6 +10,7 @@ import { api, ApiError } from '@/lib/api'
 import { queryKeys, useSession } from '@/lib/queries'
 import { formatDate } from '@/lib/format'
 import { notifyError, notifySuccess } from '@/lib/notify'
+import { orgRoleLabel } from '@/lib/roles'
 import type { OrgMember, OrgView, Overview, OverviewWindow, Unit } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, Field, Input, Modal } from '@/components/ui'
 import { OverviewPanel } from '@/components/overview/overview-panel'
@@ -18,6 +19,7 @@ import { useOrg } from './layout'
 const settingsSchema = z.object({
   name: z.string().min(2, 'Enter a name').max(64, 'Organization name must be 2-64 characters'),
   description: z.string().max(500, 'Enter a description').optional(),
+  unit_admin_manage_subtree: z.boolean(),
 })
 type SettingsValues = z.infer<typeof settingsSchema>
 
@@ -48,7 +50,11 @@ export function OrgOverviewPage() {
 
   const settingsForm = useForm<SettingsValues>({
     resolver: zodResolver(settingsSchema),
-    values: { name: org.name, description: org.description },
+    values: {
+      name: org.name,
+      description: org.description,
+      unit_admin_manage_subtree: org.unit_admin_manage_subtree ?? false,
+    },
   })
 
   const saveSettings = useMutation({
@@ -110,7 +116,7 @@ export function OrgOverviewPage() {
       </div>
 
       <Card>
-        <CardHeader title={t('Organization overview')} description={t('You are viewing this organization as {{role}}.', { role: t(org.my_role === 'owner' ? 'Owner' : org.my_role === 'admin' ? 'Admin' : 'Member') })} />
+        <CardHeader title={t('Organization overview')} description={t('You are viewing this organization as {{role}}.', { role: t(orgRoleLabel(org.my_role)) })} />
         <CardBody className="grid gap-3 text-sm sm:grid-cols-2">
           <InfoRow label={t('Organization name')} value={org.name} />
           <InfoRow label={t('Status')} value={<Badge tone={org.status === 'active' ? 'success' : 'warning'}>{t(org.status === 'active' ? 'Active' : org.status === 'suspended' ? 'Suspended' : 'Archived')}</Badge>} />
@@ -131,6 +137,17 @@ export function OrgOverviewPage() {
                 <Field label={t('Description')} htmlFor="org-description" error={settingsForm.formState.errors.description?.message ? t(settingsForm.formState.errors.description.message) : undefined}>
                   <Input id="org-description" {...settingsForm.register('description')} />
                 </Field>
+              </div>
+              <div className="rounded-lg border bg-muted/30 p-3">
+                <label className="flex items-start gap-3 text-sm">
+                  <input type="checkbox" className="mt-0.5 size-4 rounded border" {...settingsForm.register('unit_admin_manage_subtree')} />
+                  <span>
+                    <span className="font-medium">{t('Department administrators manage sub-departments')}</span>
+                    <span className="mt-1 block text-xs text-muted-foreground">
+                      {t('When enabled, a department administrator manages their department and all of its sub-departments. When disabled, they only manage the direct members of their own department.')}
+                    </span>
+                  </span>
+                </label>
               </div>
               <Button type="submit" loading={saveSettings.isPending}>
                 <Save className="size-4" aria-hidden="true" />

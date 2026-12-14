@@ -19,6 +19,7 @@ import { Badge, Button, Card, CardBody, CardHeader, EmptyState, Field, Input, Mo
 import { UsageTable } from '@/components/llm/usage-table'
 import { TrendChart } from '@/components/charts/trend-chart'
 import { cn } from '@/lib/utils'
+import { orgRoleLabel } from '@/lib/roles'
 import { useOrg } from './layout'
 
 type QuotaTab = 'overview' | 'usage' | 'settings'
@@ -334,7 +335,7 @@ function QuotaOverviewTab(props: {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-medium">{member.display_name || member.username}</span>
                         <span className="text-xs text-muted-foreground">@{member.username}</span>
-                        <Badge tone={member.role === 'member' ? 'neutral' : 'accent'}>{t(capitalize(member.role))}</Badge>
+                        <Badge tone={member.role === 'owner' ? 'success' : member.role === 'admin' ? 'accent' : member.role === 'unit_admin' ? 'warning' : 'neutral'}>{t(orgRoleLabel(member.role))}</Badge>
                       </div>
                     </td>
                     <td className="px-5 py-3 text-xs text-muted-foreground">{member.unit_name || '—'}</td>
@@ -371,7 +372,7 @@ function QuotaOverviewTab(props: {
 
       <Card>
         <CardHeader title={t('Usage history')} description={props.canManage ? t('Requests billed to this organization.') : t('Your requests billed to this organization.')} />
-        <UsageTable entries={data.usage} showUser={props.canManage} />
+        <UsageTable entries={data.usage} showUser={props.canManage} showDepartment />
       </Card>
     </div>
   )
@@ -764,8 +765,4 @@ function quotaCycleText(data: OrgQuota, language: string, t: TFunction) {
     })
   }
   return t('Member allowances reset every month: the consumed part is cleared at the start of each month, so the configured allowance is available again.')
-}
-
-function capitalize(value: string): string {
-  return value ? value[0].toUpperCase() + value.slice(1) : value
 }

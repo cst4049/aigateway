@@ -34,8 +34,14 @@ type OrgView struct {
 	OwnerUserID int64  `json:"owner_user_id"`
 	MyRole      string `json:"my_role"`
 	MyUnitID    *int64 `json:"my_unit_id,omitempty"`
-	MemberCount int64  `json:"member_count"`
-	UnitCount   int64  `json:"unit_count"`
+	MyUnitCode  string `json:"my_unit_code,omitempty"`
+	MyUnitName  string `json:"my_unit_name,omitempty"`
+	// UnitAdminManageSubtree reports the organization-wide setting that decides
+	// whether a department administrator sees its whole subtree or only its
+	// direct members.
+	UnitAdminManageSubtree bool  `json:"unit_admin_manage_subtree"`
+	MemberCount            int64 `json:"member_count"`
+	UnitCount              int64 `json:"unit_count"`
 	// My allowance in this organization, so the member view can show what is
 	// assigned to the caller without exposing other members' allocations.
 	QuotaMicros     int64     `json:"quota_micros"`
@@ -52,6 +58,8 @@ type OrgMemberView struct {
 	Email       *string   `json:"email,omitempty"`
 	Role        string    `json:"role"`
 	UnitID      *int64    `json:"unit_id,omitempty"`
+	UnitCode    string    `json:"unit_code,omitempty"`
+	UnitName    string    `json:"unit_name,omitempty"`
 	Status      string    `json:"status"`
 	JoinedAt    time.Time `json:"joined_at"`
 	InvitedBy   *int64    `json:"invited_by,omitempty"`
@@ -60,6 +68,7 @@ type OrgMemberView struct {
 type UnitView struct {
 	ID        int64     `json:"id"`
 	ParentID  int64     `json:"parent_id"`
+	Code      string    `json:"code"`
 	Name      string    `json:"name"`
 	Path      string    `json:"path"`
 	Depth     int       `json:"depth"`

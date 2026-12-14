@@ -72,6 +72,7 @@ type MemberUsageView struct {
 	DisplayName     string `json:"display_name"`
 	Role            string `json:"role"`
 	UnitID          *int64 `json:"unit_id,omitempty"`
+	UnitCode        string `json:"unit_code,omitempty"`
 	UnitName        string `json:"unit_name,omitempty"`
 	Calls           int64  `json:"calls"`
 	Tokens          int64  `json:"tokens"`
@@ -138,12 +139,20 @@ func (s *LLMService) PersonalUsage(actor *model.User, modelName string, page, pa
 // OrgUsage lists calls billed inside one organization. Managers see the whole
 // organization; members see only their own calls.
 func (s *LLMService) OrgUsage(userID, orgID int64, modelName string, page, pageSize int) ([]UsageView, int64, error) {
-	_, member, err := s.orgs.Access(userID, orgID)
+	org, member, err := s.orgs.Access(userID, orgID)
+	if err != nil {
+		return nil, 0, err
+	}
+	unitIDs, _, unitScoped, err := unitAdminScope(s.db, org, member)
 	if err != nil {
 		return nil, 0, err
 	}
 	query := s.db.Model(&model.UsageLog{}).Where("organization_id = ?", orgID)
-	if model.OrgRoleRank(member.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
+	switch {
+	case model.IsOrgManager(member.Role):
+	case unitScoped:
+		query = query.Where("unit_id IN ?", unitIDs)
+	default:
 		query = query.Where("user_id = ?", userID)
 	}
 	return s.usageList(query, modelName, page, pageSize, false)
@@ -237,9 +246,17 @@ func (s *LLMService) OrgOverview(userID, orgID int64, window string) (*OverviewV
 	if err != nil {
 		return nil, err
 	}
-	canManage := model.OrgRoleRank(member.Role) >= model.OrgRoleRank(model.OrgRoleAdmin)
+	canManage := model.IsOrgManager(member.Role)
+	unitIDs, _, unitScoped, err := unitAdminScope(s.db, org, member)
+	if err != nil {
+		return nil, err
+	}
 	query := s.db.Model(&model.UsageLog{}).Where("organization_id = ?", orgID)
-	if !canManage {
+	switch {
+	case canManage:
+	case unitScoped:
+		query = query.Where("unit_id IN ?", unitIDs)
+	default:
 		query = query.Where("user_id = ?", userID)
 	}
 	overview, err := s.buildOverview(query, label, start, days)
@@ -249,13 +266,17 @@ func (s *LLMService) OrgOverview(userID, orgID int64, window string) (*OverviewV
 	if canManage {
 		overview.BalanceMicros = org.BalanceMicros
 	}
-	if err := s.db.Model(&model.OrganizationMember{}).
-		Where("organization_id = ? AND status = ?", orgID, model.MemberStatusActive).
-		Count(&overview.MemberCount).Error; err != nil {
+	memberCountQuery := s.db.Model(&model.OrganizationMember{}).
+		Where("organization_id = ? AND status = ?", orgID, model.MemberStatusActive)
+	unitCountQuery := s.db.Model(&model.OrganizationUnit{}).Where("organization_id = ?", orgID)
+	if unitScoped {
+		memberCountQuery = memberCountQuery.Where("unit_id IN ?", unitIDs)
+		unitCountQuery = unitCountQuery.Where("id IN ?", unitIDs)
+	}
+	if err := memberCountQuery.Count(&overview.MemberCount).Error; err != nil {
 		return nil, err
 	}
-	if err := s.db.Model(&model.OrganizationUnit{}).
-		Where("organization_id = ?", orgID).Count(&overview.UnitCount).Error; err != nil {
+	if err := unitCountQuery.Count(&overview.UnitCount).Error; err != nil {
 		return nil, err
 	}
 	return overview, nil
@@ -308,9 +329,17 @@ func (s *LLMService) OrgUsageOverview(userID, orgID int64, window string) (*OrgU
 	if err != nil {
 		return nil, err
 	}
-	canManage := model.OrgRoleRank(member.Role) >= model.OrgRoleRank(model.OrgRoleAdmin)
+	canManage := model.IsOrgManager(member.Role)
+	unitIDs, _, unitScoped, err := unitAdminScope(s.db, org, member)
+	if err != nil {
+		return nil, err
+	}
 	query := s.db.Model(&model.UsageLog{}).Where("organization_id = ?", orgID)
-	if !canManage {
+	switch {
+	case canManage:
+	case unitScoped:
+		query = query.Where("unit_id IN ?", unitIDs)
+	default:
 		query = query.Where("user_id = ?", userID)
 	}
 	overview, err := s.buildOverview(query, label, start, days)
@@ -346,7 +375,11 @@ func (s *LLMService) OrgUsageOverview(userID, orgID int64, window string) (*OrgU
 			COALESCE(SUM(cost_micros), 0) AS cost_micros,
 			COALESCE(SUM(charged_micros), 0) AS charged_micros`).
 		Where("organization_id = ? AND created_at >= ?", orgID, start)
-	if !canManage {
+	switch {
+	case canManage:
+	case unitScoped:
+		usageQuery = usageQuery.Where("unit_id IN ?", unitIDs)
+	default:
 		usageQuery = usageQuery.Where("user_id = ?", userID)
 	}
 	if err := usageQuery.Group("user_id").Scan(&rows).Error; err != nil {
@@ -358,10 +391,15 @@ func (s *LLMService) OrgUsageOverview(userID, orgID int64, window string) (*OrgU
 	}
 
 	onlyUserID := int64(0)
-	if !canManage {
+	var unitFilter []int64
+	switch {
+	case canManage:
+	case unitScoped:
+		unitFilter = unitIDs
+	default:
 		onlyUserID = userID
 	}
-	members, err := s.memberQuotaViews(orgID, onlyUserID)
+	members, err := s.memberQuotaViews(orgID, onlyUserID, unitFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -374,6 +412,7 @@ func (s *LLMService) OrgUsageOverview(userID, orgID int64, window string) (*OrgU
 			DisplayName:     item.DisplayName,
 			Role:            item.Role,
 			UnitID:          item.UnitID,
+			UnitCode:        item.UnitCode,
 			UnitName:        item.UnitName,
 			Calls:           row.Calls,
 			Tokens:          row.Tokens,

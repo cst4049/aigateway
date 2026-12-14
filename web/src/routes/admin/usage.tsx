@@ -101,6 +101,7 @@ export function AdminUsagePage() {
             entries={usage.data?.data ?? []}
             showUser
             showOrg
+            showDepartment
             showRequestID
             onDetails={setSelected}
           />
@@ -165,9 +166,21 @@ export function AdminUsagePage() {
                 <dt className="text-muted-foreground">{t('Tenant')}</dt>
                 <dd className="mt-1">
                   {selected.organization_name || (selected.organization_id > 0 ? `#${selected.organization_id}` : '—')}
-                  {selected.unit_name ? <span className="ml-2 text-muted-foreground">{selected.unit_name}</span> : null}
                 </dd>
               </div>
+              {selected.organization_id > 0 ? (
+                <div>
+                  <dt className="text-muted-foreground">{t('Department')}</dt>
+                  <dd className="mt-1">
+                    {selected.unit_name || t('Unassigned')}
+                    {selected.unit_code || selected.unit_id > 0 ? (
+                      <span className="ml-2 font-mono text-muted-foreground">
+                        {selected.unit_code || `#${selected.unit_id}`}
+                      </span>
+                    ) : null}
+                  </dd>
+                </div>
+              ) : null}
               <div>
                 <dt className="text-muted-foreground">{t('Billing account')}</dt>
                 <dd className="mt-1">{selected.username || `#${selected.user_id}`}</dd>

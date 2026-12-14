@@ -127,7 +127,7 @@ func (s *LLMService) tokenViews(tokens []model.APIToken) []TokenView {
 	units := make(map[int64]model.OrganizationUnit, len(unitIDs))
 	if len(unitIDs) > 0 {
 		var rows []model.OrganizationUnit
-		if err := s.db.Select("id", "name").Where("id IN ?", unitIDs).Find(&rows).Error; err != nil {
+		if err := s.db.Select("id", "name", "code").Where("id IN ?", unitIDs).Find(&rows).Error; err != nil {
 			rows = nil
 		}
 		for _, unit := range rows {
@@ -154,6 +154,9 @@ func (s *LLMService) tokenViews(tokens []model.APIToken) []TokenView {
 		}
 		if unit, ok := units[view.UnitID]; ok {
 			view.UnitName = unit.Name
+			if view.UnitCode == "" {
+				view.UnitCode = unit.Code
+			}
 		}
 		views = append(views, view)
 	}
@@ -306,6 +309,7 @@ func (s *LLMService) createToken(actor *model.User, scope string, owner int64, i
 		return nil, err
 	}
 	unitID := int64(0)
+	unitCode := ""
 	organizationID := int64(0)
 	if scope == model.ResourceScopeOrg {
 		organizationID = owner
@@ -321,6 +325,10 @@ func (s *LLMService) createToken(actor *model.User, scope string, owner int64, i
 		}
 		if member.UnitID != nil && *member.UnitID > 0 {
 			unitID = *member.UnitID
+			var unit model.OrganizationUnit
+			if err := s.db.Select("code").First(&unit, unitID).Error; err == nil {
+				unitCode = unit.Code
+			}
 		}
 	}
 	raw := tokenKeyPrefix + mustRandomToken(tokenKeyBytes)
@@ -328,6 +336,7 @@ func (s *LLMService) createToken(actor *model.User, scope string, owner int64, i
 		Scope:          scope,
 		OrganizationID: organizationID,
 		UnitID:         unitID,
+		UnitCode:       unitCode,
 		UserID:         actor.ID,
 		BillingUserID:  billingUserID,
 		Name:           input.Name,
@@ -780,6 +789,7 @@ func tokenView(token *model.APIToken) TokenView {
 		Scope:          token.Scope,
 		OrganizationID: token.OrganizationID,
 		UnitID:         token.UnitID,
+		UnitCode:       token.UnitCode,
 		UserID:         token.UserID,
 		BillingUserID:  token.BillingUserID,
 		Name:           token.Name,

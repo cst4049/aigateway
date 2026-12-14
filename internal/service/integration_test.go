@@ -1020,6 +1020,9 @@ func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	require.Equal(t, org.Name, log.OrganizationName)
 	require.Equal(t, int64(1_000_000), log.ChargedMicros)
 	require.Equal(t, service.BillingSourceMemberQuota, log.BillingSource)
+	require.Equal(t, childUnit.ID, log.UnitID, "an organization call records the billing member's department id")
+	require.Equal(t, childUnit.Code, log.UnitCode)
+	require.Equal(t, childUnit.Name, log.UnitName)
 
 	// Rejected organization calls snapshot the tenant name as well.
 	require.NoError(t, e.llm.RecordFailedCall(orgResolved, nil, resolvedItem, service.CallTrace{}, "upstream_error"))
@@ -1027,6 +1030,8 @@ func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	require.NoError(t, e.db.Where("token_id = ? AND status = ?", orgResolved.ID, service.CallStatusError).Order("id DESC").First(&rejected).Error)
 	require.Equal(t, org.ID, rejected.OrganizationID)
 	require.Equal(t, org.Name, rejected.OrganizationName)
+	require.Equal(t, childUnit.ID, rejected.UnitID, "a rejected organization call also records the department")
+	require.Equal(t, childUnit.Name, rejected.UnitName)
 
 	quotaView, err := e.llm.OrgQuota(owner.ID, org.ID)
 	require.NoError(t, err)

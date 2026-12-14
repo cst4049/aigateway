@@ -7,7 +7,7 @@ import { api } from '@/lib/api'
 import { queryKeys, useSession } from '@/lib/queries'
 import { formatDate, formatMicros } from '@/lib/format'
 import { notifyError, notifySuccess } from '@/lib/notify'
-import { capitalize } from '@/lib/utils'
+import { orgRoleLabel } from '@/lib/roles'
 import type { Overview, OverviewWindow } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, Modal, PageHeader } from '@/components/ui'
 import { OverviewPanel } from '@/components/overview/overview-panel'
@@ -129,7 +129,7 @@ export function OrgMemberOverviewPage() {
         <InfoCard
           icon={<LayoutDashboard className="size-5" />}
           label={t('Your role')}
-          value={t(capitalize(org.my_role))}
+          value={t(orgRoleLabel(org.my_role))}
         />
         <InfoCard
           icon={<ClipboardList className="size-5" />}

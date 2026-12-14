@@ -68,7 +68,7 @@ export function OrgMemberUsagePage() {
             description={t('Usage appears here after you send your first request in this organization.')}
           />
         ) : (
-          <UsageTable entries={usage.data?.data ?? []} />
+          <UsageTable entries={usage.data?.data ?? []} showDepartment />
         )}
         <Pagination page={page} pageSize={PAGE_SIZE} total={usage.data?.meta.total ?? 0} onPage={setPage} />
       </Card>

@@ -283,7 +283,10 @@ type APIToken struct {
 	// for personal and platform tokens and is kept even if the membership later
 	// moves, so usage can always be traced back to the department that created
 	// the token.
-	UnitID    int64  `json:"unit_id" gorm:"not null;default:0;index"`
+	UnitID int64 `json:"unit_id" gorm:"not null;default:0;index"`
+	// UnitCode snapshots the creator's hierarchical department code so usage
+	// can be grouped by any department prefix without joining the unit table.
+	UnitCode  string `json:"unit_code" gorm:"size:16;not null;default:'';index"`
 	UserID    int64  `json:"user_id" gorm:"not null;index"`
 	Name      string `json:"name" gorm:"size:64;not null"`
 	KeyHash   string `json:"-" gorm:"size:64;not null;uniqueIndex"`

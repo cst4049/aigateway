@@ -1891,5 +1891,19 @@
   "Your usage": "我的用量",
   "{{count}} active members": "{{count}} 名活跃成员",
   "{{percent}}% of the total quota limit is allocated": "已分配总额度上限的 {{percent}}%",
-  "Calls in the selected period and the current allowance state.": "所选周期内的调用与当前额度状态。"
+  "Calls in the selected period and the current allowance state.": "所选周期内的调用与当前额度状态。",
+  "My department": "我的部门",
+  "Read-only view of your department. Management actions will be added later.": "部门信息的只读视图，管理操作将在后续版本提供。",
+  "This view covers your department and all of its sub-departments.": "此视图包含本部门及其所有下级部门。",
+  "This view covers the direct members of your department.": "此视图仅包含本部门的直属成员。",
+  "Calls in the last 30 days": "近 30 天调用次数",
+  "Used allowance": "已使用额度",
+  "Remaining allowance": "剩余额度",
+  "Department members": "部门成员",
+  "Allowances are assigned by organization administrators.": "额度由组织管理员分配。",
+  "No members in this department yet.": "本部门暂无成员。",
+  "Department code": "部门编码",
+  "Department administrator": "部门管理员",
+  "Department administrators manage sub-departments": "部门管理员管理下级部门",
+  "When enabled, a department administrator manages their department and all of its sub-departments. When disabled, they only manage the direct members of their own department.": "开启后，部门管理员可管理本部门及其所有下级部门；关闭后，仅能管理本部门的直属成员。"
 }

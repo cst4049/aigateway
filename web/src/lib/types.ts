@@ -1,4 +1,4 @@
-export type OrgRole = 'owner' | 'admin' | 'member'
+export type OrgRole = 'owner' | 'admin' | 'unit_admin' | 'member'
 
 // Platform roles are an enum of named capabilities. Store and compare them by
 // name; they carry no ordering.
@@ -24,6 +24,7 @@ export interface Membership {
   role: OrgRole
   status: string
   unit_id?: number
+  unit_code?: string
   joined_at: string
 }
 
@@ -67,6 +68,9 @@ export interface OrgView {
   owner_user_id: number
   my_role: OrgRole
   my_unit_id?: number
+  my_unit_code?: string
+  my_unit_name?: string
+  unit_admin_manage_subtree: boolean
   member_count: number
   unit_count: number
   // The caller's own allowance in this organization. Other members'
@@ -85,6 +89,7 @@ export interface OrgMember {
   email?: string
   role: OrgRole
   unit_id?: number
+  unit_code?: string
   unit_name?: string
   status: string
   quota_micros: number
@@ -100,6 +105,7 @@ export interface OrgMember {
 export interface Unit {
   id: number
   parent_id: number
+  code: string
   name: string
   path: string
   depth: number
@@ -362,6 +368,7 @@ export interface APIToken {
   scope: ResourceScope
   organization_id: number
   unit_id: number
+  unit_code?: string
   unit_name?: string
   user_id: number
   user_name?: string
@@ -460,6 +467,7 @@ export interface UsageEntry {
   organization_id: number
   organization_name?: string
   unit_id: number
+  unit_code?: string
   unit_name?: string
   token_id: number
   token_name?: string
@@ -541,6 +549,7 @@ export interface MemberQuota {
   display_name: string
   role: OrgRole
   unit_id?: number
+  unit_code?: string
   unit_name?: string
   quota_micros: number
   used_micros: number
@@ -575,6 +584,7 @@ export interface MemberUsage {
   display_name: string
   role: OrgRole
   unit_id?: number
+  unit_code?: string
   unit_name?: string
   calls: number
   tokens: number

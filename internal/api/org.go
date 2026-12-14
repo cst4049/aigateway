@@ -25,13 +25,14 @@ func (a *App) handleUpdateOrganization(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
+		Name                   string `json:"name"`
+		Description            string `json:"description"`
+		UnitAdminManageSubtree *bool  `json:"unit_admin_manage_subtree"`
 	}
 	if !bindJSON(c, &req) {
 		return
 	}
-	view, err := a.orgs.UpdateOrg(currentUser(c), orgID, req.Name, req.Description, requestMeta(c))
+	view, err := a.orgs.UpdateOrg(currentUser(c), orgID, req.Name, req.Description, req.UnitAdminManageSubtree, requestMeta(c))
 	if err != nil {
 		fail(c, err)
 		return

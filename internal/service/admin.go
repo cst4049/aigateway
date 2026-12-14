@@ -556,8 +556,11 @@ func (s *AdminService) AddMember(actor *model.User, orgID, userID int64, role st
 	if role == "" {
 		role = model.OrgRoleMember
 	}
-	if role != model.OrgRoleAdmin && role != model.OrgRoleMember {
-		return NewFieldError(400, "invalid_role", "Role must be admin or member", map[string]string{"role": "Choose admin or member"})
+	if !model.ValidOrgMemberRole(role) {
+		return NewFieldError(400, "invalid_role", "Role must be admin, unit_admin or member", map[string]string{"role": "Choose admin, unit_admin or member"})
+	}
+	if role == model.OrgRoleUnitAdmin && (unitID == nil || *unitID == 0) {
+		return NewFieldError(400, "unit_required", "Choose a department for the department administrator", map[string]string{"unit_id": "Choose a department"})
 	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		var org model.Organization

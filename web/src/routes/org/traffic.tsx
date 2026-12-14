@@ -8,6 +8,7 @@ import { notifyError, notifySuccess } from '@/lib/notify'
 import { queryKeys } from '@/lib/queries'
 import type { MemberTraffic, OrgMember, OrgTraffic } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner } from '@/components/ui'
+import { orgRoleLabel } from '@/lib/roles'
 import { useOrg } from './layout'
 
 interface TrafficDraft {
@@ -223,7 +224,7 @@ export function OrgTrafficPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-medium">{member.display_name || member.username}</span>
                         <span className="text-xs text-muted-foreground">@{member.username}</span>
-                        <Badge tone={member.role === 'member' ? 'neutral' : 'accent'}>{t(capitalize(member.role))}</Badge>
+                        <Badge tone={member.role === 'owner' ? 'success' : member.role === 'admin' ? 'accent' : member.role === 'unit_admin' ? 'warning' : 'neutral'}>{t(orgRoleLabel(member.role))}</Badge>
                       </div>
                     </td>
                     <td className="px-5 py-3 tabular-nums">
@@ -335,8 +336,4 @@ export function OrgTrafficPage() {
       />
     </div>
   )
-}
-
-function capitalize(value: string): string {
-  return value ? value[0].toUpperCase() + value.slice(1) : value
 }

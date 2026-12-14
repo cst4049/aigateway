@@ -7,7 +7,7 @@ import { api, apiList, ApiError } from '@/lib/api'
 import { buildQuery, queryKeys, useSession } from '@/lib/queries'
 import { formatDateTime, formatMicros, MICROS_PER_CNY, yuanToMicros } from '@/lib/format'
 import { notifyError, notifySuccess } from '@/lib/notify'
-import { isStaffRole } from '@/lib/roles'
+import { isOrgManagerRole, isStaffRole } from '@/lib/roles'
 import type { AlertEntry, AlertMetric, AlertRule, ListResult, Membership } from '@/lib/types'
 import {
   Badge,
@@ -162,7 +162,7 @@ export function AlertsPage() {
 
   const memberships = activeMemberships(session.data?.memberships ?? [])
   const memberOrgs = memberships
-  const managedOrgs = memberships.filter((membership) => membership.role !== 'member')
+  const managedOrgs = memberships.filter((membership) => isOrgManagerRole(membership.role))
   const canPersonal = session.data ? !isStaffRole(session.data.user.role) : false
   const metricOptions: { value: AlertMetric; label: string }[] = [
     ...(canPersonal ? [{ value: 'balance' as const, label: t('Personal balance') }] : []),

@@ -8,7 +8,8 @@ import { formatDate } from '@/lib/format'
 import { notifyError, notifySuccess } from '@/lib/notify'
 import type { OrgMember, Unit } from '@/lib/types'
 import { Badge, Button, Card, EmptyState, Input, Modal, Select, Spinner } from '@/components/ui'
-import { capitalize, cn } from '@/lib/utils'
+import { cn } from '@/lib/utils'
+import { orgRoleLabel, orgRoleRank } from '@/lib/roles'
 import { useOrg } from './layout'
 
 export function OrgMembersPage() {
@@ -35,7 +36,7 @@ export function OrgMembersPage() {
   }
 
   const setRole = useMutation({
-    mutationFn: (input: { userId: number; role: 'admin' | 'member' }) =>
+    mutationFn: (input: { userId: number; role: 'admin' | 'unit_admin' | 'member' }) =>
       api<{ ok: boolean }>(`/orgs/${org.id}/members/${input.userId}/role`, { method: 'PATCH', body: { role: input.role } }),
     onSuccess: () => {
       notifySuccess(t('Role updated'))
@@ -77,7 +78,7 @@ export function OrgMembersPage() {
   }, [members.data, search])
 
   const currentUserId = session.data?.user.id
-  const actorRank = org.my_role === 'owner' ? 3 : org.my_role === 'admin' ? 2 : 1
+  const actorRank = orgRoleRank(org.my_role)
 
   return (
     <Card>
@@ -110,7 +111,7 @@ export function OrgMembersPage() {
             </thead>
             <tbody className="divide-y">
               {rows.map((member) => {
-                const targetRank = member.role === 'owner' ? 3 : member.role === 'admin' ? 2 : 1
+                const targetRank = orgRoleRank(member.role)
                 const editable = canManage && member.role !== 'owner' && targetRank < actorRank
                 return (
                   <tr key={member.user_id} className={cn('align-middle', member.user_id === currentUserId && 'bg-accent/30')}>
@@ -131,14 +132,15 @@ export function OrgMembersPage() {
                           aria-label={t('Change role')}
                           value={member.role}
                           disabled={setRole.isPending}
-                          onChange={(event) => setRole.mutate({ userId: member.user_id, role: event.target.value as 'admin' | 'member' })}
+                          onChange={(event) => setRole.mutate({ userId: member.user_id, role: event.target.value as 'admin' | 'unit_admin' | 'member' })}
                         >
                           <option value="member">{t('Member')}</option>
+                          <option value="unit_admin" disabled={!member.unit_id}>{t('Department administrator')}</option>
                           <option value="admin">{t('Admin')}</option>
                         </Select>
                       ) : (
-                        <Badge tone={member.role === 'owner' ? 'success' : member.role === 'admin' ? 'accent' : 'neutral'}>
-                          {t(capitalize(member.role))}
+                        <Badge tone={member.role === 'owner' ? 'success' : member.role === 'admin' ? 'accent' : member.role === 'unit_admin' ? 'warning' : 'neutral'}>
+                          {t(orgRoleLabel(member.role))}
                         </Badge>
                       )}
                     </td>

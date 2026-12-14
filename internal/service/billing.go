@@ -83,6 +83,7 @@ type UsageView struct {
 	OrganizationID    int64     `json:"organization_id"`
 	OrganizationName  string    `json:"organization_name,omitempty"`
 	UnitID            int64     `json:"unit_id"`
+	UnitCode          string    `json:"unit_code,omitempty"`
 	UnitName          string    `json:"unit_name,omitempty"`
 	TokenID           int64     `json:"token_id"`
 	TokenName         string    `json:"token_name,omitempty"`
@@ -140,6 +141,7 @@ type MemberQuotaView struct {
 	DisplayName     string `json:"display_name"`
 	Role            string `json:"role"`
 	UnitID          *int64 `json:"unit_id,omitempty"`
+	UnitCode        string `json:"unit_code,omitempty"`
 	UnitName        string `json:"unit_name,omitempty"`
 	QuotaMicros     int64  `json:"quota_micros"`
 	UsedMicros      int64  `json:"used_micros"`
@@ -533,6 +535,36 @@ func (s *LLMService) usageLogEntry(token *model.APIToken, plan *ChargePlan, item
 			orgName = org.Name
 		}
 	}
+	// Department snapshots belong to organization calls only; personal and
+	// platform calls leave them empty. The token carries the creator's
+	// department, and a token that predates the assignment falls back to the
+	// billing member's current department so the call still has a department.
+	unitID := int64(0)
+	unitCode := ""
+	if plan.OrgID > 0 {
+		unitID = token.UnitID
+		if unitID == 0 && plan.Member != nil && plan.Member.UnitID != nil {
+			unitID = *plan.Member.UnitID
+		}
+		// A rejected call has no charge plan and its token may predate the
+		// department assignment; fall back to the billing member's unit so the
+		// log still records the department.
+		if unitID == 0 {
+			billingUserID := token.BillingUserID
+			if billingUserID == 0 {
+				billingUserID = usageUserID(token, plan)
+			}
+			var member model.OrganizationMember
+			if err := s.db.Select("unit_id").
+				Where("organization_id = ? AND user_id = ? AND status = ?", plan.OrgID, billingUserID, model.MemberStatusActive).
+				First(&member).Error; err == nil && member.UnitID != nil {
+				unitID = *member.UnitID
+			}
+		}
+		if unitID == token.UnitID {
+			unitCode = token.UnitCode
+		}
+	}
 	entry := model.UsageLog{
 		RequestID:         truncateRunes(strings.TrimSpace(trace.RequestID), 64),
 		UpstreamRequestID: truncateRunes(strings.TrimSpace(trace.UpstreamRequestID), 128),
@@ -540,7 +572,8 @@ func (s *LLMService) usageLogEntry(token *model.APIToken, plan *ChargePlan, item
 		CallerUserID:      token.UserID,
 		OrganizationID:    plan.OrgID,
 		OrganizationName:  truncateRunes(orgName, 128),
-		UnitID:            token.UnitID,
+		UnitID:            unitID,
+		UnitCode:          unitCode,
 		TokenID:           token.ID,
 		TokenName:         truncateRunes(token.Name, 64),
 		TokenPrefix:       truncateRunes(token.KeyPrefix, 16),
@@ -573,10 +606,11 @@ func (s *LLMService) usageLogEntry(token *model.APIToken, plan *ChargePlan, item
 			entry.CallerUserDisplay = truncateRunes(caller.DisplayName, 64)
 		}
 	}
-	if token.UnitID > 0 {
+	if unitID > 0 {
 		var unit model.OrganizationUnit
-		if err := s.db.Select("name").First(&unit, token.UnitID).Error; err == nil {
+		if err := s.db.Select("name", "code").First(&unit, unitID).Error; err == nil {
 			entry.UnitName = truncateRunes(unit.Name, 64)
+			entry.UnitCode = unit.Code
 		}
 	}
 	if entry.ChannelName == "" && entry.ChannelID > 0 {
@@ -822,13 +856,15 @@ func (s *LLMService) usageViews(query *gorm.DB, limit int, withPayload bool) ([]
 		}
 	}
 	units := map[int64]string{}
+	unitCodes := map[int64]string{}
 	if len(unitIDs) > 0 {
 		var rows []model.OrganizationUnit
-		if err := s.db.Select("id", "name").Where("id IN ?", unitIDs).Find(&rows).Error; err != nil {
+		if err := s.db.Select("id", "name", "code").Where("id IN ?", unitIDs).Find(&rows).Error; err != nil {
 			return nil, err
 		}
 		for _, unit := range rows {
 			units[unit.ID] = unit.Name
+			unitCodes[unit.ID] = unit.Code
 		}
 	}
 	storedPayloads := map[string]struct{}{}
@@ -861,6 +897,10 @@ func (s *LLMService) usageViews(query *gorm.DB, limit int, withPayload bool) ([]
 		if unitName == "" {
 			unitName = units[log.UnitID]
 		}
+		unitCode := log.UnitCode
+		if unitCode == "" {
+			unitCode = unitCodes[log.UnitID]
+		}
 		channelName := log.ChannelName
 		if channelName == "" {
 			channelName = channels[log.ChannelID]
@@ -882,6 +922,7 @@ func (s *LLMService) usageViews(query *gorm.DB, limit int, withPayload bool) ([]
 			OrganizationID:    log.OrganizationID,
 			OrganizationName:  orgName,
 			UnitID:            log.UnitID,
+			UnitCode:          unitCode,
 			UnitName:          unitName,
 			TokenID:           log.TokenID,
 			TokenName:         log.TokenName,
@@ -931,16 +972,25 @@ func (s *LLMService) OrgQuota(userID, orgID int64) (*OrgQuotaView, error) {
 		}
 	}
 	canManage := model.OrgRoleRank(member.Role) >= model.OrgRoleRank(model.OrgRoleAdmin)
+	unitIDs, _, unitScoped, err := unitAdminScope(s.db, org, member)
+	if err != nil {
+		return nil, err
+	}
 	view := &OrgQuotaView{
 		OrganizationID: orgID,
 		Currency:       "CNY",
 		CanManage:      canManage,
 	}
 	onlyUserID := int64(0)
-	if !canManage {
+	var unitFilter []int64
+	switch {
+	case canManage:
+	case unitScoped:
+		unitFilter = unitIDs
+	default:
 		onlyUserID = userID
 	}
-	members, err := s.memberQuotaViews(orgID, onlyUserID)
+	members, err := s.memberQuotaViews(orgID, onlyUserID, unitFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -966,9 +1016,19 @@ func (s *LLMService) OrgQuota(userID, orgID int64) (*OrgQuotaView, error) {
 		view.TotalUsedMicros = totalUsed
 	} else {
 		view.TotalUsedMicros = member.UsedMicros
+		for _, item := range view.Members {
+			if item.UserID == member.UserID {
+				continue
+			}
+			view.TotalUsedMicros += item.UsedMicros
+		}
 	}
 	usageQuery := s.db.Model(&model.UsageLog{}).Where("organization_id = ?", orgID)
-	if !canManage {
+	switch {
+	case canManage:
+	case unitScoped:
+		usageQuery = usageQuery.Where("unit_id IN ?", unitIDs)
+	default:
 		usageQuery = usageQuery.Where("user_id = ?", userID)
 	}
 	usage, err := s.usageViews(usageQuery, usagePageSize, false)
@@ -1050,14 +1110,16 @@ func activeAllocatedMicros(db *gorm.DB, orgID int64) (int64, error) {
 }
 
 // memberQuotaViews lists active members with their allowance. onlyUserID
-// limits the result to one member for non-managers.
-func (s *LLMService) memberQuotaViews(orgID, onlyUserID int64) ([]MemberQuotaView, error) {
+// limits the result to one member for the member view, while unitIDs limits it
+// to the departments a unit administrator may read.
+func (s *LLMService) memberQuotaViews(orgID, onlyUserID int64, unitIDs []int64) ([]MemberQuotaView, error) {
 	type row struct {
 		UserID      int64
 		Username    string
 		DisplayName string
 		Role        string
 		UnitID      *int64
+		UnitCode    *string
 		UnitName    *string
 		QuotaMicros int64
 		UsedMicros  int64
@@ -1065,7 +1127,7 @@ func (s *LLMService) memberQuotaViews(orgID, onlyUserID int64) ([]MemberQuotaVie
 	}
 	var rows []row
 	query := s.db.Table("organization_members AS m").
-		Select(`m.user_id, u.username, u.display_name, m.role, m.unit_id, ou.name AS unit_name,
+		Select(`m.user_id, u.username, u.display_name, m.role, m.unit_id, ou.code AS unit_code, ou.name AS unit_name,
 			m.quota_micros, m.used_micros, m.quota_note`).
 		Joins("JOIN users AS u ON u.id = m.user_id").
 		Joins("LEFT JOIN organization_units AS ou ON ou.id = m.unit_id").
@@ -1073,7 +1135,10 @@ func (s *LLMService) memberQuotaViews(orgID, onlyUserID int64) ([]MemberQuotaVie
 	if onlyUserID > 0 {
 		query = query.Where("m.user_id = ?", onlyUserID)
 	}
-	if err := query.Order("CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, m.joined_at ASC").
+	if unitIDs != nil {
+		query = query.Where("m.unit_id IN ?", unitIDs)
+	}
+	if err := query.Order("CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'unit_admin' THEN 2 ELSE 3 END, m.joined_at ASC").
 		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -1090,6 +1155,9 @@ func (s *LLMService) memberQuotaViews(orgID, onlyUserID int64) ([]MemberQuotaVie
 			Note:        item.QuotaNote,
 		}
 		view.RemainingMicros = maxInt64(view.QuotaMicros-view.UsedMicros, 0)
+		if item.UnitCode != nil {
+			view.UnitCode = *item.UnitCode
+		}
 		if item.UnitName != nil {
 			view.UnitName = *item.UnitName
 		}
@@ -1185,7 +1253,7 @@ func (s *LLMService) SetMemberQuota(actor *model.User, orgID, targetUserID int64
 		s.alerts.EvaluateOrg(orgID)
 		s.alerts.EvaluateUser(targetUserID)
 	}
-	views, err := s.memberQuotaViews(orgID, targetUserID)
+	views, err := s.memberQuotaViews(orgID, targetUserID, nil)
 	if err != nil {
 		return nil, err
 	}

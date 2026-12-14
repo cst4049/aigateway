@@ -73,6 +73,7 @@ type UsageLog struct {
 	CallerUsername    string `json:"caller_username" gorm:"size:64;not null;default:''"`
 	CallerUserDisplay string `json:"caller_user_display" gorm:"size:64;not null;default:''"`
 	UnitID            int64  `json:"unit_id" gorm:"not null;default:0;index"`
+	UnitCode          string `json:"unit_code" gorm:"size:16;not null;default:''"`
 	UnitName          string `json:"unit_name" gorm:"size:64;not null;default:''"`
 	TokenID           int64  `json:"token_id" gorm:"not null;default:0;index"`
 	TokenName         string `json:"token_name" gorm:"size:64;not null;default:''"`

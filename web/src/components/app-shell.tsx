@@ -31,9 +31,9 @@ import {
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
-import { isStaffRole } from '@/lib/roles'
+import { isStaffRole, isOrgManagerRole, orgRoleLabel } from '@/lib/roles'
 import type { Announcement, PlatformRole, SessionResponse } from '@/lib/types'
-import { capitalize, cn } from '@/lib/utils'
+import { cn } from '@/lib/utils'
 import {
   MenuKeys,
   adminMenuTree,
@@ -138,7 +138,8 @@ export function AppShell(props: AppShellProps) {
       : currentOrg
         ? 'org'
         : 'personal'
-  const canManageOrg = currentOrg ? currentOrg.role !== 'member' : false
+  const canManageOrg = currentOrg ? isOrgManagerRole(currentOrg.role) : false
+  const isUnitAdmin = currentOrg?.role === 'unit_admin'
   const orgBase = currentOrg ? `/orgs/${currentOrg.organization_id}` : undefined
   const orgPermissions = props.session.org_menu_permissions ?? []
   // Organization menu permissions apply to owners and admins; members keep the
@@ -158,6 +159,18 @@ export function AppShell(props: AppShellProps) {
             { key: MenuKeys.orgInvites, to: `${orgBase}/invites`, label: 'Invite codes', icon: <Ticket className="size-4" />, match: (p) => p.startsWith(`${orgBase}/invites`) },
             { key: MenuKeys.orgTraffic, to: `${orgBase}/traffic`, label: 'Traffic control', icon: <Gauge className="size-4" />, match: (p) => p.startsWith(`${orgBase}/traffic`) },
             { key: MenuKeys.orgUsage, to: `${orgBase}/usage`, label: 'Call log', icon: <ClipboardList className="size-4" />, match: (p) => p.startsWith(`${orgBase}/usage`) },
+          ],
+        },
+      ]
+    : []
+  // Department administrator view: a fixed read-only entry point. The
+  // management actions will be added here later.
+  const orgUnitAdminSections: NavSection[] = orgBase && isUnitAdmin
+    ? [
+        {
+          title: 'My department',
+          items: [
+            { key: MenuKeys.orgDepartment, to: `${orgBase}/department`, label: 'My department', icon: <Building2 className="size-4" />, match: (p) => p.startsWith(`${orgBase}/department`), alwaysVisible: true },
           ],
         },
       ]
@@ -247,7 +260,7 @@ export function AppShell(props: AppShellProps) {
                 <option value="personal">{t('Personal space')}</option>
                 {props.session.memberships.map((membership) => (
                   <option key={membership.organization_id} value={String(membership.organization_id)}>
-                    {membership.name} · {t(capitalize(membership.role))}
+                    {membership.name} · {t(orgRoleLabel(membership.role))}
                   </option>
                 ))}
               </Select>
@@ -276,6 +289,9 @@ export function AppShell(props: AppShellProps) {
                   ) : null}
                   <SidebarSections sections={orgAdminSections} allowed={orgAllowed} pathname={pathname} />
                 </>
+              ) : null}
+              {isUnitAdmin ? (
+                <SidebarSections sections={orgUnitAdminSections} allowed={orgAllowed} pathname={pathname} />
               ) : null}
               <SidebarSections sections={orgMemberSections} allowed={orgAllowed} pathname={pathname} />
             </>

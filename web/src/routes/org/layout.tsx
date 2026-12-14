@@ -7,7 +7,7 @@ import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import type { OrgView } from '@/lib/types'
 import { Badge, EmptyState, PageHeader, Spinner } from '@/components/ui'
-import { capitalize } from '@/lib/utils'
+import { isOrgManagerRole, orgRoleLabel } from '@/lib/roles'
 
 interface OrgContextValue {
   org: OrgView
@@ -57,12 +57,24 @@ export function OrgLayout(props: { orgId: number }) {
     )
   }
 
-  const canManage = org.data.my_role === 'owner' || org.data.my_role === 'admin'
+  const canManage = isOrgManagerRole(org.data.my_role)
+  const isUnitAdmin = org.data.my_role === 'unit_admin'
   const base = `/orgs/${props.orgId}`
-  // The organization entry point is the administrator overview for managers
-  // and the member overview for everyone else. The member view is always
-  // limited to the caller's own data.
+  const defaultPage = isUnitAdmin ? `${base}/department` : `${base}/me`
+  // The organization entry point is the administrator overview for managers,
+  // the department page for department administrators and the member overview
+  // for everyone else.
   if (!canManage && pathname === base) {
+    return <Navigate to={defaultPage as never} replace />
+  }
+  // Organization-wide management pages belong to owners and admins. Department
+  // administrators only get their fixed read-only department workspace.
+  const managerOnly = ['/members', '/departments', '/invites', '/tokens', '/quota', '/traffic', '/usage']
+  const suffix = pathname.slice(base.length)
+  if (!canManage && managerOnly.some((page) => suffix === page || suffix.startsWith(`${page}/`))) {
+    return <Navigate to={defaultPage as never} replace />
+  }
+  if (pathname === `${base}/department` && !isUnitAdmin) {
     return <Navigate to={`${base}/me` as never} replace />
   }
 
@@ -73,8 +85,8 @@ export function OrgLayout(props: { orgId: number }) {
         description={org.data.description || t('Organization overview')}
         actions={
           <div className="flex items-center gap-2">
-            <Badge tone={org.data.my_role === 'owner' ? 'success' : org.data.my_role === 'admin' ? 'accent' : 'neutral'}>
-              {t(capitalize(org.data.my_role))}
+            <Badge tone={org.data.my_role === 'owner' ? 'success' : org.data.my_role === 'admin' ? 'accent' : org.data.my_role === 'unit_admin' ? 'warning' : 'neutral'}>
+              {t(orgRoleLabel(org.data.my_role))}
             </Badge>
             <Badge>{t('{{count}} members', { count: org.data.member_count })}</Badge>
             <Badge>{t('{{count}} departments', { count: org.data.unit_count })}</Badge>
