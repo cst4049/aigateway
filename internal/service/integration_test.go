@@ -3613,7 +3613,7 @@ func TestModelSeriesManagement(t *testing.T) {
 	created, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
 		SeriesID: series.ID, Name: "deepseek-chat",
 		DisplayName: "DeepSeek Chat", InputPrice: 1, OutputPrice: 2,
-		Currency: "CNY", Status: "active",
+		RPM: 60, TPM: 120000, Currency: "CNY", Status: "active",
 	}, testMeta)
 	require.NoError(t, err)
 	require.Equal(t, series.ID, created.SeriesID)
@@ -3623,6 +3623,27 @@ func TestModelSeriesManagement(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
 	require.Equal(t, "DeepSeek", listed[0].SeriesName)
+
+	// The public catalog carries the series and the rate limits the plaza uses
+	// to filter and sort models.
+	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "series-upstream", Provider: "openai", BaseURL: "https://upstream.invalid",
+		APIKey: "sk-series", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	linkModels(t, e, channel, created.ID)
+	catalog, err := e.llm.ListCatalog()
+	require.NoError(t, err)
+	require.Len(t, catalog, 1)
+	require.Equal(t, series.ID, catalog[0].SeriesID)
+	require.Equal(t, "DeepSeek", catalog[0].SeriesName)
+	require.Equal(t, 60, catalog[0].RPM)
+	require.Equal(t, 120000, catalog[0].TPM)
+	detail, _, _, err := e.llm.CatalogModel(created.ID)
+	require.NoError(t, err)
+	require.Equal(t, "DeepSeek", detail.SeriesName)
+	require.Equal(t, 60, detail.RPM)
+	require.Equal(t, 120000, detail.TPM)
 
 	seriesList, err := e.llm.ListModelSeries(e.platformAdmin)
 	require.NoError(t, err)

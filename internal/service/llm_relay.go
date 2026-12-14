@@ -201,8 +201,8 @@ func (s *LLMService) relayStream(ctx context.Context, channel *model.Channel, it
 	defer response.Body.Close()
 	upstreamRequestID := upstreamResponseRequestID(response.Header)
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		drainUpstreamError(response.Body)
-		log.Printf("channel %d upstream returned HTTP %d", channel.ID, response.StatusCode)
+		preview := readUpstreamError(response.Body)
+		log.Printf("channel %d upstream returned HTTP %d: %s", channel.ID, response.StatusCode, preview)
 		return nil, &Error{
 			Status:            502,
 			Code:              "upstream_error",
@@ -742,8 +742,11 @@ func relayCompletionID() string {
 	return "chatcmpl-" + strings.ReplaceAll(uuid.NewString(), "-", "")
 }
 
-// drainUpstreamError consumes a bounded amount of an error body so the
-// connection can be reused; the body itself is not logged.
-func drainUpstreamError(body io.Reader) {
-	_, _ = io.Copy(io.Discard, io.LimitReader(body, 8<<10))
+// readUpstreamError consumes a bounded amount of an error body so the
+// connection can be reused and returns a single-line preview for logs.
+// Providers explain rejections in this body (an unactivated model, a bad
+// parameter, a quota problem), so without it an upstream 5xx is opaque.
+func readUpstreamError(body io.Reader) string {
+	raw, _ := io.ReadAll(io.LimitReader(body, 8<<10))
+	return truncateRunes(strings.Join(strings.Fields(string(raw)), " "), 512)
 }

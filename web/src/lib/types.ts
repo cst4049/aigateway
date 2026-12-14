@@ -270,6 +270,8 @@ export interface CatalogModel {
   display_name: string
   description: string
   type: ModelType
+  series_id: number
+  series_name: string
   labels: string
   provider: string
   input_price: number
@@ -279,6 +281,8 @@ export interface CatalogModel {
   currency: Currency
   context_length: number
   max_output: number
+  rpm: number
+  tpm: number
   channel_count: number
   organization_id: number
   organization_name?: string

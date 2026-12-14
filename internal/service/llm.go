@@ -178,6 +178,8 @@ type CatalogRouteTargetView struct {
 }
 
 // CatalogModelView is a model exposed on the public plaza or in the console.
+// Series, RPM and TPM are display metadata that let the plaza group and sort
+// models; they carry no routing or billing meaning on their own.
 type CatalogModelView struct {
 	ID               int64   `json:"id"`
 	Scope            string  `json:"scope"`
@@ -185,6 +187,8 @@ type CatalogModelView struct {
 	DisplayName      string  `json:"display_name"`
 	Description      string  `json:"description"`
 	Type             int     `json:"type"`
+	SeriesID         int64   `json:"series_id"`
+	SeriesName       string  `json:"series_name"`
 	Labels           string  `json:"labels"`
 	Provider         string  `json:"provider"`
 	InputPrice       float64 `json:"input_price"`
@@ -194,6 +198,8 @@ type CatalogModelView struct {
 	Currency         string  `json:"currency"`
 	ContextLength    int     `json:"context_length"`
 	MaxOutput        int     `json:"max_output"`
+	RPM              int     `json:"rpm"`
+	TPM              int     `json:"tpm"`
 	ChannelCount     int     `json:"channel_count"`
 	OrganizationID   int64   `json:"organization_id"`
 	OrganizationName string  `json:"organization_name,omitempty"`

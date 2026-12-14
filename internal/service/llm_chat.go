@@ -53,9 +53,13 @@ func (s *LLMService) ListCatalog() ([]CatalogModelView, error) {
 	if err != nil {
 		return nil, err
 	}
+	seriesNames, err := s.seriesNames()
+	if err != nil {
+		return nil, err
+	}
 	views := make([]CatalogModelView, 0, len(models))
 	for _, item := range models {
-		views = append(views, makeCatalogModelView(&item, providers[item.ID], counts[item.ID]))
+		views = append(views, makeCatalogModelView(&item, providers[item.ID], counts[item.ID], seriesNames[item.SeriesID]))
 	}
 	return views, nil
 }
@@ -90,7 +94,7 @@ func (s *LLMService) modelChannelSummary(modelIDs []int64) (map[int64]string, ma
 	return providers, counts, nil
 }
 
-func makeCatalogModelView(item *model.Model, provider string, channelCount int) CatalogModelView {
+func makeCatalogModelView(item *model.Model, provider string, channelCount int, seriesName string) CatalogModelView {
 	return CatalogModelView{
 		ID:               item.ID,
 		Scope:            item.Scope,
@@ -98,6 +102,8 @@ func makeCatalogModelView(item *model.Model, provider string, channelCount int) 
 		DisplayName:      item.DisplayName,
 		Description:      item.Description,
 		Type:             item.Type,
+		SeriesID:         item.SeriesID,
+		SeriesName:       seriesName,
 		Labels:           item.Labels,
 		Provider:         provider,
 		InputPrice:       item.InputPrice,
@@ -107,6 +113,8 @@ func makeCatalogModelView(item *model.Model, provider string, channelCount int) 
 		Currency:         item.Currency,
 		ContextLength:    item.ContextLength,
 		MaxOutput:        item.MaxOutput,
+		RPM:              item.RPM,
+		TPM:              item.TPM,
 		ChannelCount:     channelCount,
 		OrganizationID:   item.OrganizationID,
 		OrganizationName: "",
@@ -399,7 +407,11 @@ func (s *LLMService) CatalogModel(modelID int64) (*CatalogModelView, *model.Mode
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	view := makeCatalogModelView(&item, channel.Provider, counts[item.ID])
+	seriesNames, err := s.seriesNames()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	view := makeCatalogModelView(&item, channel.Provider, counts[item.ID], seriesNames[item.SeriesID])
 	return &view, &item, channel, nil
 }
 
@@ -443,7 +455,11 @@ func (s *LLMService) TrialModelForToken(token *model.APIToken, modelID int64) (*
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	view := makeCatalogModelView(&item, channel.Provider, counts[item.ID])
+	seriesNames, err := s.seriesNames()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	view := makeCatalogModelView(&item, channel.Provider, counts[item.ID], seriesNames[item.SeriesID])
 	return &view, &item, channel, nil
 }
 
@@ -513,7 +529,8 @@ func (s *LLMService) postUpstreamLimited(ctx context.Context, channel *model.Cha
 	defer response.Body.Close()
 	upstreamRequestID := upstreamResponseRequestID(response.Header)
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		log.Printf("channel %d upstream returned HTTP %d", channel.ID, response.StatusCode)
+		preview := readUpstreamError(response.Body)
+		log.Printf("channel %d upstream returned HTTP %d: %s", channel.ID, response.StatusCode, preview)
 		return nil, response.StatusCode, upstreamRequestID, &Error{
 			Status:            502,
 			Code:              "upstream_error",
