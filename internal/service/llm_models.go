@@ -94,6 +94,8 @@ func (s *LLMService) createModel(actor *model.User, scope string, owner int64, i
 		Currency:       input.Currency,
 		ContextLength:  input.ContextLength,
 		MaxOutput:      input.MaxOutput,
+		RPM:            input.RPM,
+		TPM:            input.TPM,
 		Status:         input.Status,
 		CreatedBy:      actor.ID,
 	}
@@ -153,6 +155,8 @@ func (s *LLMService) updateModel(actor *model.User, scope string, owner, modelID
 			"currency":       input.Currency,
 			"context_length": input.ContextLength,
 			"max_output":     input.MaxOutput,
+			"rpm":            input.RPM,
+			"tpm":            input.TPM,
 			"status":         input.Status,
 		}
 		if err := tx.Model(&item).Updates(updates).Error; err != nil {
@@ -179,6 +183,8 @@ func (s *LLMService) updateModel(actor *model.User, scope string, owner, modelID
 		item.Currency = input.Currency
 		item.ContextLength = input.ContextLength
 		item.MaxOutput = input.MaxOutput
+		item.RPM = input.RPM
+		item.TPM = input.TPM
 		item.Status = input.Status
 		updated = item
 		s.audit.Record(actor, s.orgPtr(scope, owner), "model.update", "model", itoa(item.ID), map[string]any{
@@ -353,6 +359,12 @@ func normalizeModelInput(input ModelInput) (ModelInput, error) {
 	if input.ContextLength < 0 || input.ContextLength > maxModelTokens || input.MaxOutput < 0 || input.MaxOutput > maxModelTokens {
 		return input, NewFieldError(400, "invalid_context", "Context length is out of range", map[string]string{"context_length": "Use 0-10000000"})
 	}
+	if input.RPM < 0 || input.RPM > MaxTrafficRPM {
+		return input, NewFieldError(400, "invalid_rpm", "Rate limit must be between 0 and 1000000", map[string]string{"rpm": "Use 0-1000000 requests per minute; 0 means no model-specific limit"})
+	}
+	if input.TPM < 0 || input.TPM > MaxTrafficTPM {
+		return input, NewFieldError(400, "invalid_tpm", "Token rate limit must be between 0 and 1000000000", map[string]string{"tpm": "Use 0-1000000000 tokens per minute; 0 means no model-specific limit"})
+	}
 	input.Status = normalizeStatus(input.Status)
 	return input, nil
 }
@@ -380,6 +392,8 @@ func modelView(item *model.Model, seriesName string, channels []ModelChannelView
 		Currency:       item.Currency,
 		ContextLength:  item.ContextLength,
 		MaxOutput:      item.MaxOutput,
+		RPM:            item.RPM,
+		TPM:            item.TPM,
 		Status:         item.Status,
 		Channels:       channels,
 		CreatedAt:      item.CreatedAt,

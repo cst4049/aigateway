@@ -593,34 +593,56 @@ func (a *App) handleMonitorHealth(c *gin.Context) {
 	respond(c, http.StatusOK, view)
 }
 
+type channelModelRequest struct {
+	ModelID       int64  `json:"model_id"`
+	UpstreamModel string `json:"upstream_model"`
+	RPM           int    `json:"rpm"`
+	TPM           int    `json:"tpm"`
+	ContextLength int    `json:"context_length"`
+}
+
 type channelRequest struct {
-	Name             string  `json:"name"`
-	DisplayName      string  `json:"display_name"`
-	Description      string  `json:"description"`
-	Provider         string  `json:"provider"`
-	BaseURL          string  `json:"base_url"`
-	APIKey           string  `json:"api_key"`
-	Status           string  `json:"status"`
-	ProbeEnabled     *bool   `json:"probe_enabled"`
-	PurchaseDiscount float64 `json:"purchase_discount"`
-	SaleMultiplier   float64 `json:"sale_multiplier"`
-	Models           []int64 `json:"models"`
+	Name         string                `json:"name"`
+	DisplayName  string                `json:"display_name"`
+	Description  string                `json:"description"`
+	Provider     string                `json:"provider"`
+	BaseURL      string                `json:"base_url"`
+	APIKey       string                `json:"api_key"`
+	Status       string                `json:"status"`
+	ProbeEnabled *bool                 `json:"probe_enabled"`
+	Models       []int64               `json:"models"`
+	ModelLinks   []channelModelRequest `json:"model_links"`
 }
 
 func (req channelRequest) input() service.ChannelInput {
-	return service.ChannelInput{
-		Name:             req.Name,
-		DisplayName:      req.DisplayName,
-		Description:      req.Description,
-		Provider:         req.Provider,
-		BaseURL:          req.BaseURL,
-		APIKey:           req.APIKey,
-		Status:           req.Status,
-		ProbeEnabled:     req.ProbeEnabled,
-		PurchaseDiscount: req.PurchaseDiscount,
-		SaleMultiplier:   req.SaleMultiplier,
-		Models:           req.Models,
+	var modelLinks []service.ChannelModelInput
+	if req.ModelLinks != nil {
+		modelLinks = make([]service.ChannelModelInput, 0, len(req.ModelLinks))
+		for _, link := range req.ModelLinks {
+			modelLinks = append(modelLinks, service.ChannelModelInput{
+				ModelID:       link.ModelID,
+				UpstreamModel: link.UpstreamModel,
+				RPM:           link.RPM,
+				TPM:           link.TPM,
+				ContextLength: link.ContextLength,
+			})
+		}
 	}
+	input := service.ChannelInput{
+		Name:         req.Name,
+		DisplayName:  req.DisplayName,
+		Description:  req.Description,
+		Provider:     req.Provider,
+		BaseURL:      req.BaseURL,
+		APIKey:       req.APIKey,
+		Status:       req.Status,
+		ProbeEnabled: req.ProbeEnabled,
+		Models:       req.Models,
+	}
+	if req.ModelLinks != nil {
+		input.ModelLinks = modelLinks
+	}
+	return input
 }
 
 func (a *App) handleCreateChannel(c *gin.Context) {
@@ -688,6 +710,8 @@ type modelRequest struct {
 	Currency      string  `json:"currency"`
 	ContextLength int     `json:"context_length"`
 	MaxOutput     int     `json:"max_output"`
+	RPM           int     `json:"rpm"`
+	TPM           int     `json:"tpm"`
 	Status        string  `json:"status"`
 }
 
@@ -706,6 +730,8 @@ func (req modelRequest) input() service.ModelInput {
 		Currency:      req.Currency,
 		ContextLength: req.ContextLength,
 		MaxOutput:     req.MaxOutput,
+		RPM:           req.RPM,
+		TPM:           req.TPM,
 		Status:        req.Status,
 	}
 }

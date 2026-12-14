@@ -59,33 +59,41 @@ var (
 )
 
 type ChannelView struct {
-	ID               int64              `json:"id"`
-	Scope            string             `json:"scope"`
-	OwnerUserID      int64              `json:"owner_user_id"`
-	OrganizationID   int64              `json:"organization_id"`
-	Name             string             `json:"name"`
-	DisplayName      string             `json:"display_name"`
-	Description      string             `json:"description"`
-	Provider         string             `json:"provider"`
-	BaseURL          string             `json:"base_url"`
-	APIKeySuffix     string             `json:"api_key_suffix"`
-	Status           string             `json:"status"`
-	ProbeEnabled     bool               `json:"probe_enabled"`
-	ModelCount       int64              `json:"model_count"`
-	Models           []ChannelModelView `json:"models"`
-	PurchaseDiscount float64            `json:"purchase_discount"`
-	SaleMultiplier   float64            `json:"sale_multiplier"`
-	CreatedAt        time.Time          `json:"created_at"`
-	UpdatedAt        time.Time          `json:"updated_at"`
+	ID             int64              `json:"id"`
+	Scope          string             `json:"scope"`
+	OwnerUserID    int64              `json:"owner_user_id"`
+	OrganizationID int64              `json:"organization_id"`
+	Name           string             `json:"name"`
+	DisplayName    string             `json:"display_name"`
+	Description    string             `json:"description"`
+	Provider       string             `json:"provider"`
+	BaseURL        string             `json:"base_url"`
+	APIKeySuffix   string             `json:"api_key_suffix"`
+	Status         string             `json:"status"`
+	ProbeEnabled   bool               `json:"probe_enabled"`
+	ModelCount     int64              `json:"model_count"`
+	Models         []ChannelModelView `json:"models"`
+	CreatedAt      time.Time          `json:"created_at"`
+	UpdatedAt      time.Time          `json:"updated_at"`
 }
 
 // ChannelModelView describes one catalog model served by a channel. Channel
 // configuration owns this relation; the model form never selects channels.
+// The override fields are empty or zero when the link inherits the catalog
+// model's own value; the effective fields show the value the gateway uses.
 type ChannelModelView struct {
-	ModelID     int64  `json:"model_id"`
-	Name        string `json:"name"`
-	DisplayName string `json:"display_name"`
-	Type        int    `json:"type"`
+	ModelID                int64  `json:"model_id"`
+	Name                   string `json:"name"`
+	DisplayName            string `json:"display_name"`
+	Type                   int    `json:"type"`
+	UpstreamModel          string `json:"upstream_model"`
+	RPM                    int    `json:"rpm"`
+	TPM                    int    `json:"tpm"`
+	ContextLength          int    `json:"context_length"`
+	EffectiveUpstreamModel string `json:"effective_upstream_model"`
+	EffectiveRPM           int    `json:"effective_rpm"`
+	EffectiveTPM           int    `json:"effective_tpm"`
+	EffectiveContextLength int    `json:"effective_context_length"`
 }
 
 // ModelChannelView describes one channel that serves a catalog model. The
@@ -120,6 +128,8 @@ type ModelView struct {
 	Currency       string             `json:"currency"`
 	ContextLength  int                `json:"context_length"`
 	MaxOutput      int                `json:"max_output"`
+	RPM            int                `json:"rpm"`
+	TPM            int                `json:"tpm"`
 	Status         string             `json:"status"`
 	Channels       []ModelChannelView `json:"channels"`
 	CreatedAt      time.Time          `json:"created_at"`
@@ -221,20 +231,34 @@ type TokenCreatedView struct {
 	Key   string    `json:"key"`
 }
 
+// ChannelInput describes one upstream channel. Models selects the catalog
+// models it serves; ModelLinks is the same selection with per-link overrides.
 type ChannelInput struct {
-	Name             string
-	DisplayName      string
-	Description      string
-	Provider         string
-	BaseURL          string
-	APIKey           string
-	Status           string
-	ProbeEnabled     *bool
-	PurchaseDiscount float64
-	SaleMultiplier   float64
-	// Models are the catalog models this channel serves. A nil slice leaves
-	// the existing links unchanged on update; an empty slice clears them.
+	Name         string
+	DisplayName  string
+	Description  string
+	Provider     string
+	BaseURL      string
+	APIKey       string
+	Status       string
+	ProbeEnabled *bool
+	// Models are model IDs with no overrides. A nil slice leaves the existing
+	// links unchanged on update; an empty slice clears them. When ModelLinks is
+	// non-nil it takes precedence.
 	Models []int64
+	// ModelLinks configures each linked model. A nil slice follows Models;
+	// on update an empty slice clears every link.
+	ModelLinks []ChannelModelInput
+}
+
+// ChannelModelInput is one channel-model link. Empty or zero override fields
+// inherit the catalog model's own value.
+type ChannelModelInput struct {
+	ModelID       int64
+	UpstreamModel string
+	RPM           int
+	TPM           int
+	ContextLength int
 }
 
 // ModelInput describes the model itself. Channels are configured on the
@@ -253,7 +277,11 @@ type ModelInput struct {
 	Currency      string
 	ContextLength int
 	MaxOutput     int
-	Status        string
+	// RPM and TPM are default upstream limits for this model. Channel links
+	// may override them.
+	RPM    int
+	TPM    int
+	Status string
 }
 
 // SmartRouteInput describes an administrator-managed model fallback route.

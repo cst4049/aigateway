@@ -129,8 +129,6 @@ const errorKeys: Record<string, string> = {
   note_required: 'Add a note describing the recharge',
   invalid_voucher: 'The voucher must be a PNG, JPEG or WebP image of at most 512 KB',
   invalid_billing_user: 'The selected member is not active in this organization',
-  invalid_purchase_discount: 'Purchase discount must be between 0.01 and 1',
-  invalid_sale_multiplier: 'Sale multiplier must be between 0.01 and 10',
   series_not_found: 'The selected model series does not exist',
   series_name_taken: 'A model series with this name already exists',
   invalid_series: 'The selected model series is invalid',

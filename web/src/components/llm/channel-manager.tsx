@@ -13,6 +13,18 @@ import { notifyError, notifySuccess } from '@/lib/notify'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, Textarea, statusTone } from '@/components/ui'
 import { ChannelHealthModal } from './channel-health-modal'
 
+const channelModelSchema = z.object({
+  model_id: z.number().int().positive(),
+  upstream_model: z
+    .string()
+    .trim()
+    .max(128, 'Use at most 128 characters')
+    .regex(/^[A-Za-z0-9._:/@+-]*$/, "Use the provider's model identifier"),
+  rpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000').max(1000000, 'Use 0-1000000'),
+  tpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000000').max(1000000000, 'Use 0-1000000000'),
+  context_length: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-10000000').max(10000000, 'Use 0-10000000'),
+})
+
 const channelSchema = z.object({
   name: z.string().trim().min(1, 'Use 1-64 characters').max(64, 'Use 1-64 characters'),
   display_name: z.string().trim().max(64, 'Use 1-64 characters'),
@@ -33,9 +45,7 @@ const channelSchema = z.object({
   api_key: z.string(),
   status: z.enum(['active', 'disabled']),
   probe_enabled: z.boolean(),
-  purchase_discount: z.number({ message: 'Enter a number' }).min(0.01, 'Use a multiplier between 0.01 and 1').max(1, 'Use a multiplier between 0.01 and 1'),
-  sale_multiplier: z.number({ message: 'Enter a number' }).min(0.01, 'Use a multiplier between 0.01 and 10').max(10, 'Use a multiplier between 0.01 and 10'),
-  models: z.array(z.number().int().positive()).max(200, 'Use at most 200 models'),
+  model_links: z.array(channelModelSchema).max(200, 'Use at most 200 models'),
 })
 
 type ChannelValues = z.infer<typeof channelSchema>
@@ -49,12 +59,10 @@ const emptyChannel: ChannelValues = {
   api_key: '',
   status: 'active',
   probe_enabled: true,
-  purchase_discount: 1,
-  sale_multiplier: 1,
-  models: [],
+  model_links: [],
 }
 
-const number = (value: unknown) => (value === '' || value === null ? 1 : Number(value))
+const overrideNumber = (value: unknown) => (value === '' || value === null ? 0 : Number(value))
 
 export function ChannelManager(props: { apiBase: string }) {
   const { t } = useTranslation()
@@ -94,9 +102,7 @@ export function ChannelManager(props: { apiBase: string }) {
         api_key: values.api_key.trim(),
         status: values.status,
         probe_enabled: values.probe_enabled,
-        purchase_discount: values.purchase_discount,
-        sale_multiplier: values.sale_multiplier,
-        models: values.models,
+        model_links: values.model_links,
       }
       if (editing) {
         return api<Channel>(`${props.apiBase}/channels/${editing.id}`, { method: 'PATCH', body })
@@ -150,21 +156,27 @@ export function ChannelManager(props: { apiBase: string }) {
       api_key: '',
       status: channel.status,
       probe_enabled: channel.probe_enabled,
-      purchase_discount: channel.purchase_discount,
-      sale_multiplier: channel.sale_multiplier,
-      models: (channel.models ?? []).map((item) => item.model_id),
+      model_links: (channel.models ?? []).map((item) => ({
+        model_id: item.model_id,
+        upstream_model: item.upstream_model ?? '',
+        rpm: item.rpm ?? 0,
+        tpm: item.tpm ?? 0,
+        context_length: item.context_length ?? 0,
+      })),
     })
     setFormOpen(true)
   }
 
-  const selectedModels = form.watch('models')
+  const selectedLinks = form.watch('model_links')
   const provider = form.watch('provider')
 
   function toggleModel(modelID: number) {
-    const current = form.getValues('models')
+    const current = form.getValues('model_links')
     form.setValue(
-      'models',
-      current.includes(modelID) ? current.filter((id) => id !== modelID) : [...current, modelID],
+      'model_links',
+      current.some((link) => link.model_id === modelID)
+        ? current.filter((link) => link.model_id !== modelID)
+        : [...current, { model_id: modelID, upstream_model: '', rpm: 0, tpm: 0, context_length: 0 }],
       { shouldValidate: form.formState.isSubmitted },
     )
   }
@@ -208,8 +220,6 @@ export function ChannelManager(props: { apiBase: string }) {
                   <th className="px-5 py-3 font-medium">{t('Channel')}</th>
                   <th className="px-5 py-3 font-medium">{t('API key')}</th>
                   <th className="px-5 py-3 font-medium">{t('Models')}</th>
-                  <th className="px-5 py-3 font-medium">{t('Purchase discount')}</th>
-                  <th className="px-5 py-3 font-medium">{t('Sale multiplier')}</th>
                   <th className="px-5 py-3 font-medium">{t('Status')}</th>
                   <th className="px-5 py-3 text-right font-medium">{t('Actions')}</th>
                 </tr>
@@ -234,16 +244,11 @@ export function ChannelManager(props: { apiBase: string }) {
                           {(channel.models ?? []).map((item) => (
                             <Badge key={item.model_id} tone="neutral">
                               {item.display_name || item.name}
+                              {item.upstream_model ? ` → ${item.upstream_model}` : ''}
                             </Badge>
                           ))}
                         </div>
                       )}
-                    </td>
-                    <td className="px-5 py-3 tabular-nums">
-                      <Badge tone={channel.purchase_discount < 1 ? 'success' : 'neutral'}>× {channel.purchase_discount.toFixed(2)}</Badge>
-                    </td>
-                    <td className="px-5 py-3 tabular-nums">
-                      <Badge tone={channel.sale_multiplier > 1 ? 'accent' : 'neutral'}>× {channel.sale_multiplier.toFixed(2)}</Badge>
                     </td>
                     <td className="px-5 py-3">
                       <Badge tone={statusTone(channel.status)}>{t(channel.status === 'active' ? 'Active' : 'Disabled')}</Badge>
@@ -321,51 +326,96 @@ export function ChannelManager(props: { apiBase: string }) {
               {t('Probe enabled')}
             </label>
           </Field>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field
-              label={t('Purchase discount')}
-              htmlFor="channel-purchase-discount"
-              hint={t('Multiplier paid to the upstream, for example 0.9 for a 10% discount.')}
-              error={form.formState.errors.purchase_discount?.message ? t(form.formState.errors.purchase_discount.message) : undefined}
-            >
-              <Input id="channel-purchase-discount" type="number" step="0.01" min={0.01} max={1} {...form.register('purchase_discount', { setValueAs: number })} />
-            </Field>
-            <Field
-              label={t('Sale multiplier')}
-              htmlFor="channel-sale-multiplier"
-              hint={t('Multiplier applied to the list price toward customers, for example 1.2.')}
-              error={form.formState.errors.sale_multiplier?.message ? t(form.formState.errors.sale_multiplier.message) : undefined}
-            >
-              <Input id="channel-sale-multiplier" type="number" step="0.01" min={0.01} max={10} {...form.register('sale_multiplier', { setValueAs: number })} />
-            </Field>
-          </div>
           <Field
             label={t('Models served')}
-            hint={t('Select the catalog models this channel can serve. Models are created in model management.')}
-            error={form.formState.errors.models?.message ? t(form.formState.errors.models.message) : undefined}
+            hint={t('Select the catalog models this channel can serve. Each link can override the upstream model name, RPM, TPM and context length; leave a field empty to inherit the model value.')}
+            error={form.formState.errors.model_links?.message ? t(form.formState.errors.model_links.message) : undefined}
           >
             {(models.data?.length ?? 0) === 0 ? (
               <p className="rounded-lg border border-dashed px-3 py-4 text-xs text-muted-foreground">
                 {t('No models yet. Create models first, then link them to this channel.')}
               </p>
             ) : (
-              <div className="max-h-64 divide-y overflow-y-auto rounded-lg border">
-                {models.data?.map((item) => (
-                  <label key={item.id} className="flex items-center gap-3 px-3 py-2 text-sm">
-                    <input
-                      type="checkbox"
-                      className="size-4 accent-foreground"
-                      checked={selectedModels.includes(item.id)}
-                      onChange={() => toggleModel(item.id)}
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate">{item.display_name}</span>
-                      <span className="block truncate font-mono text-xs text-muted-foreground">{item.name}</span>
-                    </span>
-                    <Badge tone="neutral">{t(modelTypeLabel(item.type))}</Badge>
-                    <Badge tone="accent">{t(billingModeLabel(item.billing_mode))}</Badge>
-                  </label>
-                ))}
+              <div className="max-h-96 divide-y overflow-y-auto rounded-lg border">
+                {models.data?.map((item) => {
+                  const linkIndex = selectedLinks.findIndex((link) => link.model_id === item.id)
+                  const selected = linkIndex >= 0
+                  return (
+                    <div key={item.id} className="px-3 py-2">
+                      <label className="flex items-center gap-3 text-sm">
+                        <input
+                          type="checkbox"
+                          className="size-4 accent-foreground"
+                          checked={selected}
+                          onChange={() => toggleModel(item.id)}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate">{item.display_name}</span>
+                          <span className="block truncate font-mono text-xs text-muted-foreground">{item.name}</span>
+                        </span>
+                        <Badge tone="neutral">{t(modelTypeLabel(item.type))}</Badge>
+                        <Badge tone="accent">{t(billingModeLabel(item.billing_mode))}</Badge>
+                      </label>
+                      {selected ? (
+                        <div className="mt-3 grid gap-3 pl-7 sm:grid-cols-2 lg:grid-cols-4">
+                          <Field label={t('Upstream model name')} htmlFor={`channel-model-upstream-${item.id}`}>
+                            <Input
+                              id={`channel-model-upstream-${item.id}`}
+                              placeholder={item.name}
+                              autoComplete="off"
+                              {...form.register(`model_links.${linkIndex}.upstream_model`)}
+                            />
+                          </Field>
+                          <Field
+                            label={t('RPM')}
+                            htmlFor={`channel-model-rpm-${item.id}`}
+                            hint={item.rpm > 0 ? t('Inherit {{count}} RPM', { count: item.rpm }) : t('No model limit')}
+                          >
+                            <Input
+                              id={`channel-model-rpm-${item.id}`}
+                              type="number"
+                              min={0}
+                              max={1000000}
+                              step="1"
+                              placeholder={item.rpm > 0 ? String(item.rpm) : undefined}
+                              {...form.register(`model_links.${linkIndex}.rpm`, { setValueAs: overrideNumber })}
+                            />
+                          </Field>
+                          <Field
+                            label={t('TPM')}
+                            htmlFor={`channel-model-tpm-${item.id}`}
+                            hint={item.tpm > 0 ? t('Inherit {{count}} TPM', { count: item.tpm }) : t('No model limit')}
+                          >
+                            <Input
+                              id={`channel-model-tpm-${item.id}`}
+                              type="number"
+                              min={0}
+                              max={1000000000}
+                              step="1"
+                              placeholder={item.tpm > 0 ? String(item.tpm) : undefined}
+                              {...form.register(`model_links.${linkIndex}.tpm`, { setValueAs: overrideNumber })}
+                            />
+                          </Field>
+                          <Field
+                            label={t('Context length')}
+                            htmlFor={`channel-model-context-${item.id}`}
+                            hint={item.context_length > 0 ? t('Inherit {{count}} tokens', { count: item.context_length }) : t('Not configured')}
+                          >
+                            <Input
+                              id={`channel-model-context-${item.id}`}
+                              type="number"
+                              min={0}
+                              max={10000000}
+                              step="1"
+                              placeholder={item.context_length > 0 ? String(item.context_length) : undefined}
+                              {...form.register(`model_links.${linkIndex}.context_length`, { setValueAs: overrideNumber })}
+                            />
+                          </Field>
+                        </div>
+                      ) : null}
+                    </div>
+                  )
+                })}
               </div>
             )}
           </Field>

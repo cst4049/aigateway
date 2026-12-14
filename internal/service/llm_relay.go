@@ -99,8 +99,17 @@ func (s *LLMService) relay(ctx context.Context, channel *model.Channel, item *mo
 	provider := normalizeChatProvider(channel.Provider)
 	stream := emit != nil
 	clientIncludeUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
-	prepared := prepareRelayRequest(req, item, provider, stream)
-	info := relayMeta(channel, item, stream)
+	link, err := s.channelModelLink(channel.ID, item.ID)
+	if err != nil {
+		log.Printf("channel %d model %d link lookup failed: %v", channel.ID, item.ID, err)
+		return nil, err
+	}
+	upstreamModel := item.Name
+	if link != nil && strings.TrimSpace(link.UpstreamModel) != "" {
+		upstreamModel = strings.TrimSpace(link.UpstreamModel)
+	}
+	prepared := prepareRelayRequest(req, item, provider, stream, upstreamModel)
+	info := relayMeta(channel, item, stream, upstreamModel)
 	target := chatProviderFormat(provider)
 	converted, err := relayconvert.ConvertRequest(ctx, info, target, prepared)
 	if err != nil {
@@ -112,7 +121,7 @@ func (s *LLMService) relay(ctx context.Context, channel *model.Channel, item *mo
 		log.Printf("channel %d request encoding failed: %v", channel.ID, err)
 		return nil, ErrUpstream
 	}
-	endpoint := providerEndpoint(channel, item, provider, stream)
+	endpoint := providerEndpoint(channel, upstreamModel, provider, stream)
 	headers := providerHeaders(provider, apiKey, stream)
 
 	if stream {
@@ -335,9 +344,9 @@ func (s *LLMService) relayStream(ctx context.Context, channel *model.Channel, it
 
 // prepareRelayRequest clones the client request and applies the channel model
 // name, stream flags and output budget. The caller's request is never mutated.
-func prepareRelayRequest(req *dto.GeneralOpenAIRequest, item *model.Model, provider string, stream bool) *dto.GeneralOpenAIRequest {
+func prepareRelayRequest(req *dto.GeneralOpenAIRequest, item *model.Model, provider string, stream bool, upstreamModel string) *dto.GeneralOpenAIRequest {
 	prepared := *req
-	prepared.Model = item.Name
+	prepared.Model = upstreamModel
 	prepared.Stream = new(stream)
 	prepared.StreamOptions = nil
 	if stream {
@@ -416,11 +425,12 @@ func normalizeChatProvider(provider string) string {
 }
 
 // relayMeta builds the conversion context shared by request and response
-// converters for one relay call.
-func relayMeta(channel *model.Channel, item *model.Model, stream bool) *convmeta.Values {
+// converters for one relay call. OriginModelName keeps the catalog name for
+// client-facing responses while UpstreamModelName is what the provider sees.
+func relayMeta(channel *model.Channel, item *model.Model, stream bool, upstreamModel string) *convmeta.Values {
 	return &convmeta.Values{
 		OriginModelName:     item.Name,
-		UpstreamModelName:   item.Name,
+		UpstreamModelName:   upstreamModel,
 		ChannelMetaAttached: true,
 		ChannelID:           int(channel.ID),
 		IsStream:            stream,
@@ -434,12 +444,12 @@ func relayMeta(channel *model.Channel, item *model.Model, stream bool) *convmeta
 	}
 }
 
-func providerEndpoint(channel *model.Channel, item *model.Model, provider string, stream bool) string {
+func providerEndpoint(channel *model.Channel, upstreamModel string, provider string, stream bool) string {
 	switch provider {
 	case model.ChannelProviderAnthropic:
 		return anthropicEndpoint(channel.BaseURL)
 	case model.ChannelProviderGemini:
-		return geminiEndpoint(channel.BaseURL, item.Name, stream)
+		return geminiEndpoint(channel.BaseURL, upstreamModel, stream)
 	default:
 		return openAIEndpoint(channel.BaseURL)
 	}
@@ -550,9 +560,9 @@ func normalizeOpenAIResponse(response *dto.OpenAITextResponse, fallbackModel str
 	if !hasCreated(response.Created) {
 		response.Created = time.Now().Unix()
 	}
-	if response.Model == "" {
-		response.Model = fallbackModel
-	}
+	// The client only knows the catalog model name, even when the upstream
+	// model was mapped to a provider-specific identifier.
+	response.Model = fallbackModel
 }
 
 func hasCreated(created any) bool {
@@ -583,9 +593,9 @@ func normalizeStreamChunk(chunk *dto.ChatCompletionsStreamResponse, fallbackMode
 	if chunk.Created <= 0 {
 		chunk.Created = fallbackCreated
 	}
-	if chunk.Model == "" {
-		chunk.Model = fallbackModel
-	}
+	// Keep the client-facing model name stable when a channel maps it to a
+	// different upstream identifier.
+	chunk.Model = fallbackModel
 }
 
 func firstChoiceContent(response *dto.OpenAITextResponse) string {

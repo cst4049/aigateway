@@ -54,69 +54,210 @@ func (s *LLMService) channelModelsByChannel(channelIDs []int64) (map[int64][]Cha
 		return views, nil
 	}
 	type row struct {
-		ChannelID   int64
-		ModelID     int64
-		Name        string
-		DisplayName string
-		Type        int
+		ChannelID          int64
+		ModelID            int64
+		Name               string
+		DisplayName        string
+		Type               int
+		UpstreamModel      string
+		LinkRPM            int
+		LinkTPM            int
+		LinkContextLength  int
+		ModelRPM           int
+		ModelTPM           int
+		ModelContextLength int
 	}
 	var rows []row
 	if err := s.db.Table("channel_models AS cm").
-		Select("cm.channel_id, m.id AS model_id, m.name, m.display_name, m.type").
+		Select(`cm.channel_id, m.id AS model_id, m.name, m.display_name, m.type,
+			cm.upstream_model, cm.rpm AS link_rpm, cm.tpm AS link_tpm,
+			cm.context_length AS link_context_length,
+			m.rpm AS model_rpm, m.tpm AS model_tpm, m.context_length AS model_context_length`).
 		Joins("JOIN models AS m ON m.id = cm.model_id").
 		Where("cm.channel_id IN ? AND m.scope = ?", channelIDs, model.ResourceScopePlatform).
 		Order("m.display_name ASC, m.name ASC").Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	for _, item := range rows {
-		views[item.ChannelID] = append(views[item.ChannelID], ChannelModelView{
-			ModelID:     item.ModelID,
-			Name:        item.Name,
-			DisplayName: item.DisplayName,
-			Type:        item.Type,
-		})
+		views[item.ChannelID] = append(views[item.ChannelID], buildChannelModelView(channelModelSettings{
+			ModelID:            item.ModelID,
+			Name:               item.Name,
+			DisplayName:        item.DisplayName,
+			Type:               item.Type,
+			UpstreamModel:      item.UpstreamModel,
+			RPM:                item.LinkRPM,
+			TPM:                item.LinkTPM,
+			ContextLength:      item.LinkContextLength,
+			ModelRPM:           item.ModelRPM,
+			ModelTPM:           item.ModelTPM,
+			ModelContextLength: item.ModelContextLength,
+		}))
 	}
 	return views, nil
 }
 
-// resolveChannelModels validates the model IDs a channel selects. Models are
-// platform catalog entries and are configured independently of channels.
-func (s *LLMService) resolveChannelModels(scope string, owner int64, ids []int64) ([]model.Model, error) {
-	if ids == nil {
+// channelModelSelection is one validated link between a platform channel and a
+// catalog model, including the optional overrides supplied by the form.
+type channelModelSelection struct {
+	Model model.Model
+	Link  ChannelModelInput
+}
+
+// channelModelSettings holds the raw and inherited values needed to render one
+// channel-model link.
+type channelModelSettings struct {
+	ModelID            int64
+	Name               string
+	DisplayName        string
+	Type               int
+	UpstreamModel      string
+	RPM                int
+	TPM                int
+	ContextLength      int
+	ModelRPM           int
+	ModelTPM           int
+	ModelContextLength int
+}
+
+func buildChannelModelView(settings channelModelSettings) ChannelModelView {
+	effectiveUpstreamModel := strings.TrimSpace(settings.UpstreamModel)
+	if effectiveUpstreamModel == "" {
+		effectiveUpstreamModel = settings.Name
+	}
+	effectiveRPM := settings.RPM
+	if effectiveRPM == 0 {
+		effectiveRPM = settings.ModelRPM
+	}
+	effectiveTPM := settings.TPM
+	if effectiveTPM == 0 {
+		effectiveTPM = settings.ModelTPM
+	}
+	effectiveContextLength := settings.ContextLength
+	if effectiveContextLength == 0 {
+		effectiveContextLength = settings.ModelContextLength
+	}
+	return ChannelModelView{
+		ModelID:                settings.ModelID,
+		Name:                   settings.Name,
+		DisplayName:            settings.DisplayName,
+		Type:                   settings.Type,
+		UpstreamModel:          settings.UpstreamModel,
+		RPM:                    settings.RPM,
+		TPM:                    settings.TPM,
+		ContextLength:          settings.ContextLength,
+		EffectiveUpstreamModel: effectiveUpstreamModel,
+		EffectiveRPM:           effectiveRPM,
+		EffectiveTPM:           effectiveTPM,
+		EffectiveContextLength: effectiveContextLength,
+	}
+}
+
+func channelModelViewForSelection(selection channelModelSelection) ChannelModelView {
+	return buildChannelModelView(channelModelSettings{
+		ModelID:            selection.Model.ID,
+		Name:               selection.Model.Name,
+		DisplayName:        selection.Model.DisplayName,
+		Type:               selection.Model.Type,
+		UpstreamModel:      selection.Link.UpstreamModel,
+		RPM:                selection.Link.RPM,
+		TPM:                selection.Link.TPM,
+		ContextLength:      selection.Link.ContextLength,
+		ModelRPM:           selection.Model.RPM,
+		ModelTPM:           selection.Model.TPM,
+		ModelContextLength: selection.Model.ContextLength,
+	})
+}
+
+// resolveChannelModelLinks validates the model links a channel selects and
+// loads the platform catalog entries they refer to.
+func (s *LLMService) resolveChannelModelLinks(scope string, owner int64, links []ChannelModelInput) ([]channelModelSelection, error) {
+	if links == nil {
 		return nil, nil
 	}
-	if len(ids) > maxChannelModels {
+	if len(links) > maxChannelModels {
 		return nil, NewFieldError(400, "too_many_channel_models", "A channel can serve at most 200 models", map[string]string{"models": "Use at most 200 models"})
 	}
-	seen := make(map[int64]struct{}, len(ids))
-	unique := make([]int64, 0, len(ids))
-	for _, id := range ids {
-		if id <= 0 {
-			return nil, NewFieldError(400, "invalid_channel_model", "Choose an existing model", map[string]string{"models": "Choose an existing model"})
+	seen := make(map[int64]struct{}, len(links))
+	normalized := make([]ChannelModelInput, 0, len(links))
+	for _, link := range links {
+		link, err := normalizeChannelModelInput(link)
+		if err != nil {
+			return nil, err
 		}
-		if _, ok := seen[id]; ok {
+		if _, ok := seen[link.ModelID]; ok {
 			return nil, NewFieldError(400, "duplicate_channel_model", "A model can only be linked once", map[string]string{"models": "Remove the duplicate model"})
 		}
-		seen[id] = struct{}{}
-		unique = append(unique, id)
+		seen[link.ModelID] = struct{}{}
+		normalized = append(normalized, link)
 	}
-	if len(unique) == 0 {
-		return []model.Model{}, nil
+	if len(normalized) == 0 {
+		return []channelModelSelection{}, nil
+	}
+	ids := make([]int64, 0, len(normalized))
+	for _, link := range normalized {
+		ids = append(ids, link.ModelID)
 	}
 	var models []model.Model
-	if err := applyScope(s.db.Model(&model.Model{}), scope, owner).Where("id IN ?", unique).Find(&models).Error; err != nil {
+	if err := applyScope(s.db.Model(&model.Model{}), scope, owner).Where("id IN ?", ids).Find(&models).Error; err != nil {
 		return nil, err
 	}
-	if len(models) != len(unique) {
+	if len(models) != len(normalized) {
 		return nil, NewFieldError(400, "invalid_channel_model", "Choose an existing model", map[string]string{"models": "Choose an existing model"})
 	}
-	return models, nil
+	byID := make(map[int64]model.Model, len(models))
+	for _, item := range models {
+		byID[item.ID] = item
+	}
+	selections := make([]channelModelSelection, 0, len(normalized))
+	for _, link := range normalized {
+		selections = append(selections, channelModelSelection{Model: byID[link.ModelID], Link: link})
+	}
+	return selections, nil
+}
+
+func normalizeChannelModelInput(link ChannelModelInput) (ChannelModelInput, error) {
+	if link.ModelID <= 0 {
+		return link, NewFieldError(400, "invalid_channel_model", "Choose an existing model", map[string]string{"models": "Choose an existing model"})
+	}
+	link.UpstreamModel = strings.TrimSpace(link.UpstreamModel)
+	if len(link.UpstreamModel) > maxModelNameLen || (link.UpstreamModel != "" && !modelNamePattern.MatchString(link.UpstreamModel)) {
+		return link, NewFieldError(400, "invalid_upstream_model", "Upstream model name must use letters, numbers or . _ : / @ + -", map[string]string{"upstream_model": "Use the provider's model identifier"})
+	}
+	if link.RPM < 0 || link.RPM > MaxTrafficRPM {
+		return link, NewFieldError(400, "invalid_rpm", "Rate limit must be between 0 and 1000000", map[string]string{"rpm": "Use 0-1000000 requests per minute or leave empty to inherit"})
+	}
+	if link.TPM < 0 || link.TPM > MaxTrafficTPM {
+		return link, NewFieldError(400, "invalid_tpm", "Token rate limit must be between 0 and 1000000000", map[string]string{"tpm": "Use 0-1000000000 tokens per minute or leave empty to inherit"})
+	}
+	if link.ContextLength < 0 || link.ContextLength > maxModelTokens {
+		return link, NewFieldError(400, "invalid_context", "Context length is out of range", map[string]string{"context_length": "Use 0-10000000 or leave empty to inherit"})
+	}
+	return link, nil
+}
+
+// channelInputLinks converts the legacy ID-only selection and the per-link
+// selection into one form. The second result reports whether the request
+// carried a selection; the third reports whether overrides should be kept from
+// the existing links because the caller only supplied IDs.
+func channelInputLinks(input ChannelInput) ([]ChannelModelInput, bool, bool) {
+	if input.ModelLinks != nil {
+		return input.ModelLinks, true, false
+	}
+	if input.Models == nil {
+		return nil, false, false
+	}
+	links := make([]ChannelModelInput, 0, len(input.Models))
+	for _, id := range input.Models {
+		links = append(links, ChannelModelInput{ModelID: id})
+	}
+	return links, true, true
 }
 
 // replaceChannelModels rewrites the models a channel serves. Scheduling
 // settings live on the model-channel relation, so links that stay keep their
-// priority, weight, scheduled flag and ratio when a channel is edited.
-func replaceChannelModels(tx *gorm.DB, channelID int64, models []model.Model) error {
+// priority, weight, scheduled flag and ratio when a channel is edited. When the
+// caller only supplied model IDs, existing overrides are preserved too.
+func replaceChannelModels(tx *gorm.DB, channelID int64, selections []channelModelSelection, preserveOverrides bool) error {
 	var existing []model.ChannelModel
 	if err := tx.Where("channel_id = ?", channelID).Find(&existing).Error; err != nil {
 		return err
@@ -128,21 +269,31 @@ func replaceChannelModels(tx *gorm.DB, channelID int64, models []model.Model) er
 	if err := tx.Where("channel_id = ?", channelID).Delete(&model.ChannelModel{}).Error; err != nil {
 		return err
 	}
-	rows := make([]model.ChannelModel, 0, len(models))
-	for _, item := range models {
+	rows := make([]model.ChannelModel, 0, len(selections))
+	for _, selection := range selections {
 		row := model.ChannelModel{
-			ChannelID: channelID,
-			ModelID:   item.ID,
-			Ratio:     1,
-			Weight:    100,
-			Scheduled: true,
-			Status:    model.ResourceStatusActive,
+			ChannelID:     channelID,
+			ModelID:       selection.Model.ID,
+			Ratio:         1,
+			Weight:        100,
+			UpstreamModel: selection.Link.UpstreamModel,
+			RPM:           selection.Link.RPM,
+			TPM:           selection.Link.TPM,
+			ContextLength: selection.Link.ContextLength,
+			Scheduled:     true,
+			Status:        model.ResourceStatusActive,
 		}
-		if link, ok := byModel[item.ID]; ok {
+		if link, ok := byModel[selection.Model.ID]; ok {
 			row.Ratio = link.Ratio
 			row.Priority = link.Priority
 			row.Weight = link.Weight
 			row.Scheduled = link.Scheduled
+			if preserveOverrides {
+				row.UpstreamModel = link.UpstreamModel
+				row.RPM = link.RPM
+				row.TPM = link.TPM
+				row.ContextLength = link.ContextLength
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -152,17 +303,20 @@ func replaceChannelModels(tx *gorm.DB, channelID int64, models []model.Model) er
 	return tx.Create(&rows).Error
 }
 
-func channelModelViews(models []model.Model) []ChannelModelView {
-	views := make([]ChannelModelView, 0, len(models))
-	for _, item := range models {
-		views = append(views, ChannelModelView{
-			ModelID:     item.ID,
-			Name:        item.Name,
-			DisplayName: item.DisplayName,
-			Type:        item.Type,
-		})
+func channelModelViews(selections []channelModelSelection) []ChannelModelView {
+	views := make([]ChannelModelView, 0, len(selections))
+	for _, selection := range selections {
+		views = append(views, channelModelViewForSelection(selection))
 	}
 	return views
+}
+
+func selectionModelIDs(selections []channelModelSelection) []int64 {
+	ids := make([]int64, 0, len(selections))
+	for _, selection := range selections {
+		ids = append(ids, selection.Model.ID)
+	}
+	return ids
 }
 
 func (s *LLMService) CreateChannel(actor *model.User, input ChannelInput, meta RequestMeta) (*ChannelView, error) {
@@ -178,7 +332,8 @@ func (s *LLMService) createChannel(actor *model.User, scope string, owner int64,
 	if err != nil {
 		return nil, err
 	}
-	models, err := s.resolveChannelModels(scope, owner, input.Models)
+	links, _, _ := channelInputLinks(input)
+	selected, err := s.resolveChannelModelLinks(scope, owner, links)
 	if err != nil {
 		return nil, err
 	}
@@ -191,38 +346,36 @@ func (s *LLMService) createChannel(actor *model.User, scope string, owner int64,
 	}
 	organizationID, ownerUserID := ownerColumns(scope, owner)
 	channel := model.Channel{
-		Scope:            scope,
-		OwnerUserID:      ownerUserID,
-		OrganizationID:   organizationID,
-		Name:             input.Name,
-		NameKey:          strings.ToLower(input.Name),
-		DisplayName:      input.DisplayName,
-		Description:      input.Description,
-		Provider:         input.Provider,
-		BaseURL:          input.BaseURL,
-		APIKeyEncrypted:  sealed,
-		APIKeySuffix:     security.SecretSuffix(input.APIKey),
-		Status:           input.Status,
-		ProbeEnabled:     *input.ProbeEnabled,
-		PurchaseDiscount: input.PurchaseDiscount,
-		SaleMultiplier:   input.SaleMultiplier,
-		CreatedBy:        actor.ID,
+		Scope:           scope,
+		OwnerUserID:     ownerUserID,
+		OrganizationID:  organizationID,
+		Name:            input.Name,
+		NameKey:         strings.ToLower(input.Name),
+		DisplayName:     input.DisplayName,
+		Description:     input.Description,
+		Provider:        input.Provider,
+		BaseURL:         input.BaseURL,
+		APIKeyEncrypted: sealed,
+		APIKeySuffix:    security.SecretSuffix(input.APIKey),
+		Status:          input.Status,
+		ProbeEnabled:    *input.ProbeEnabled,
+		CreatedBy:       actor.ID,
 	}
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&channel).Error; err != nil {
 			return err
 		}
-		return replaceChannelModels(tx, channel.ID, models)
+		return replaceChannelModels(tx, channel.ID, selected, false)
 	}); err != nil {
 		return nil, err
 	}
 	s.audit.Record(actor, s.orgPtr(scope, owner), "channel.create", "channel", itoa(channel.ID), map[string]any{
-		"name": channel.Name, "provider": channel.Provider, "scope": channel.Scope, "model_ids": modelIDs(models),
+		"name": channel.Name, "provider": channel.Provider, "scope": channel.Scope, "model_ids": selectionModelIDs(selected),
 	}, meta)
-	for _, item := range models {
-		s.NotifyModelChanged(item.ID)
+	for _, item := range selected {
+		s.NotifyModelChanged(item.Model.ID)
 	}
-	view := channelView(&channel, channelModelViews(models))
+	view := channelView(&channel, channelModelViews(selected))
 	return &view, nil
 }
 
@@ -239,9 +392,10 @@ func (s *LLMService) updateChannel(actor *model.User, scope string, owner, chann
 	if err != nil {
 		return nil, err
 	}
-	var selected []model.Model
-	if input.Models != nil {
-		selected, err = s.resolveChannelModels(scope, owner, input.Models)
+	links, linksProvided, preserveOverrides := channelInputLinks(input)
+	var selected []channelModelSelection
+	if linksProvided {
+		selected, err = s.resolveChannelModelLinks(scope, owner, links)
 		if err != nil {
 			return nil, err
 		}
@@ -265,16 +419,14 @@ func (s *LLMService) updateChannel(actor *model.User, scope string, owner, chann
 			return err
 		}
 		updates := map[string]any{
-			"name":              input.Name,
-			"name_key":          strings.ToLower(input.Name),
-			"display_name":      input.DisplayName,
-			"description":       input.Description,
-			"provider":          input.Provider,
-			"base_url":          input.BaseURL,
-			"status":            input.Status,
-			"probe_enabled":     *input.ProbeEnabled,
-			"purchase_discount": input.PurchaseDiscount,
-			"sale_multiplier":   input.SaleMultiplier,
+			"name":          input.Name,
+			"name_key":      strings.ToLower(input.Name),
+			"display_name":  input.DisplayName,
+			"description":   input.Description,
+			"provider":      input.Provider,
+			"base_url":      input.BaseURL,
+			"status":        input.Status,
+			"probe_enabled": *input.ProbeEnabled,
 		}
 		if input.APIKey != "" {
 			sealed, err := s.box.Seal(input.APIKey)
@@ -297,19 +449,17 @@ func (s *LLMService) updateChannel(actor *model.User, scope string, owner, chann
 		}
 		channel.Status = input.Status
 		channel.ProbeEnabled = *input.ProbeEnabled
-		channel.PurchaseDiscount = input.PurchaseDiscount
-		channel.SaleMultiplier = input.SaleMultiplier
 		updated = channel
 
-		if input.Models == nil {
+		if !linksProvided {
 			affected = linked
 		} else {
-			if err := replaceChannelModels(tx, channel.ID, selected); err != nil {
+			if err := replaceChannelModels(tx, channel.ID, selected, preserveOverrides); err != nil {
 				return err
 			}
 			next := make(map[int64]struct{}, len(selected))
 			for _, item := range selected {
-				next[item.ID] = struct{}{}
+				next[item.Model.ID] = struct{}{}
 			}
 			affected = make([]int64, 0, len(linked)+len(selected))
 			for _, modelID := range linked {
@@ -324,11 +474,15 @@ func (s *LLMService) updateChannel(actor *model.User, scope string, owner, chann
 				}
 			}
 			for _, item := range selected {
-				affected = append(affected, item.ID)
+				affected = append(affected, item.Model.ID)
 			}
 		}
+		var auditModelIDs any = input.Models
+		if linksProvided {
+			auditModelIDs = selectionModelIDs(selected)
+		}
 		s.audit.Record(actor, s.orgPtr(scope, owner), "channel.update", "channel", itoa(channel.ID), map[string]any{
-			"name": channel.Name, "status": channel.Status, "model_ids": input.Models,
+			"name": channel.Name, "status": channel.Status, "model_ids": auditModelIDs,
 		}, meta)
 		return nil
 	})
@@ -338,15 +492,13 @@ func (s *LLMService) updateChannel(actor *model.User, scope string, owner, chann
 	for _, modelID := range affected {
 		s.NotifyModelChanged(modelID)
 	}
-	viewModels := channelModelViews(selected)
-	if input.Models == nil {
-		byChannel, err := s.channelModelsByChannel([]int64{updated.ID})
-		if err != nil {
-			return nil, err
-		}
-		viewModels = byChannel[updated.ID]
+	// Reload the persisted links so the response reflects inherited values and
+	// overrides kept by an ID-only update.
+	byChannel, err := s.channelModelsByChannel([]int64{updated.ID})
+	if err != nil {
+		return nil, err
 	}
-	view := channelView(&updated, viewModels)
+	view := channelView(&updated, byChannel[updated.ID])
 	return &view, nil
 }
 
@@ -448,18 +600,6 @@ func normalizeChannelInput(input ChannelInput, creating bool) (ChannelInput, err
 	if len(input.APIKey) > maxAPIKeyLen {
 		return input, NewFieldError(400, "invalid_api_key", "API key is too long", map[string]string{"api_key": "API key is too long"})
 	}
-	if input.PurchaseDiscount == 0 {
-		input.PurchaseDiscount = 1
-	}
-	if input.PurchaseDiscount < 0.01 || input.PurchaseDiscount > 1 {
-		return input, NewFieldError(400, "invalid_purchase_discount", "Purchase discount must be between 0.01 and 1", map[string]string{"purchase_discount": "Use a multiplier between 0.01 and 1"})
-	}
-	if input.SaleMultiplier == 0 {
-		input.SaleMultiplier = 1
-	}
-	if input.SaleMultiplier < 0.01 || input.SaleMultiplier > 10 {
-		return input, NewFieldError(400, "invalid_sale_multiplier", "Sale multiplier must be between 0.01 and 10", map[string]string{"sale_multiplier": "Use a multiplier between 0.01 and 10"})
-	}
 	input.Status = normalizeStatus(input.Status)
 	if input.ProbeEnabled == nil {
 		enabled := true
@@ -491,33 +631,23 @@ func channelView(channel *model.Channel, models []ChannelModelView) ChannelView 
 		models = []ChannelModelView{}
 	}
 	return ChannelView{
-		ID:               channel.ID,
-		Scope:            channel.Scope,
-		OwnerUserID:      channel.OwnerUserID,
-		OrganizationID:   channel.OrganizationID,
-		Name:             channel.Name,
-		DisplayName:      channel.DisplayName,
-		Description:      channel.Description,
-		Provider:         channel.Provider,
-		BaseURL:          channel.BaseURL,
-		APIKeySuffix:     channel.APIKeySuffix,
-		Status:           channel.Status,
-		ProbeEnabled:     channel.ProbeEnabled,
-		ModelCount:       int64(len(models)),
-		Models:           models,
-		PurchaseDiscount: channel.PurchaseDiscount,
-		SaleMultiplier:   channel.SaleMultiplier,
-		CreatedAt:        channel.CreatedAt,
-		UpdatedAt:        channel.UpdatedAt,
+		ID:             channel.ID,
+		Scope:          channel.Scope,
+		OwnerUserID:    channel.OwnerUserID,
+		OrganizationID: channel.OrganizationID,
+		Name:           channel.Name,
+		DisplayName:    channel.DisplayName,
+		Description:    channel.Description,
+		Provider:       channel.Provider,
+		BaseURL:        channel.BaseURL,
+		APIKeySuffix:   channel.APIKeySuffix,
+		Status:         channel.Status,
+		ProbeEnabled:   channel.ProbeEnabled,
+		ModelCount:     int64(len(models)),
+		Models:         models,
+		CreatedAt:      channel.CreatedAt,
+		UpdatedAt:      channel.UpdatedAt,
 	}
-}
-
-func modelIDs(models []model.Model) []int64 {
-	ids := make([]int64, 0, len(models))
-	for _, item := range models {
-		ids = append(ids, item.ID)
-	}
-	return ids
 }
 
 func (s *LLMService) findChannel(scope string, owner, channelID int64) (*model.Channel, error) {

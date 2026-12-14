@@ -119,13 +119,6 @@ type Channel struct {
 	Status          string `json:"status" gorm:"size:16;not null"`
 	// ProbeEnabled excludes a channel from health measurement.
 	ProbeEnabled bool `json:"probe_enabled" gorm:"not null;default:true"`
-	// PurchaseDiscount is the multiplier paid to the upstream provider, for
-	// example 0.9 when buying at a discount. SaleMultiplier scales the list
-	// price toward customers, for example 1.2 for a markup. Both are pricing
-	// metadata for administrators; billing still uses Model.InputPrice and
-	// Model.OutputPrice.
-	PurchaseDiscount float64 `json:"purchase_discount" gorm:"not null;default:1"`
-	SaleMultiplier   float64 `json:"sale_multiplier" gorm:"not null;default:1"`
 	// TrialEnabled and TrialRPM are legacy columns scheduled for removal.
 	// Application code must never read or write them; they stay here only until
 	// the database migration drops the NOT NULL columns.
@@ -173,6 +166,11 @@ type Model struct {
 	Currency      string  `json:"currency" gorm:"size:8;not null"`
 	ContextLength int     `json:"context_length" gorm:"not null;default:0"`
 	MaxOutput     int     `json:"max_output" gorm:"not null;default:0"`
+	// RPM and TPM are the model's default upstream request and token limits.
+	// A channel-model link may override them; zero means no model-specific
+	// provider limit.
+	RPM int `json:"rpm" gorm:"not null;default:0"`
+	TPM int `json:"tpm" gorm:"not null;default:0"`
 	// Visibility is retained only so existing databases keep the column.
 	// Catalog access is now decided by scope alone.
 	Visibility string `json:"-" gorm:"size:16;not null"`
@@ -195,13 +193,21 @@ func (Model) TableName() string {
 // when several active channels can serve the same model. Priority and Weight
 // belong to the model-channel relation, so the same channel can be primary for
 // one model and backup for another.
+//
+// UpstreamModel, RPM, TPM and ContextLength are optional overrides for this
+// link. Empty strings and zero values inherit the catalog model's own setting,
+// which is what an upstream account usually shares across several channels.
 type ChannelModel struct {
-	ID        int64   `json:"id" gorm:"primaryKey;autoIncrement"`
-	ChannelID int64   `json:"channel_id" gorm:"not null;index;uniqueIndex:idx_channel_model,priority:1"`
-	ModelID   int64   `json:"model_id" gorm:"not null;index;uniqueIndex:idx_channel_model,priority:2"`
-	Ratio     float64 `json:"ratio" gorm:"not null;default:1"`
-	Priority  int     `json:"priority" gorm:"not null;default:0"`
-	Weight    int     `json:"weight" gorm:"not null;default:100"`
+	ID            int64   `json:"id" gorm:"primaryKey;autoIncrement"`
+	ChannelID     int64   `json:"channel_id" gorm:"not null;index;uniqueIndex:idx_channel_model,priority:1"`
+	ModelID       int64   `json:"model_id" gorm:"not null;index;uniqueIndex:idx_channel_model,priority:2"`
+	Ratio         float64 `json:"ratio" gorm:"not null;default:1"`
+	Priority      int     `json:"priority" gorm:"not null;default:0"`
+	Weight        int     `json:"weight" gorm:"not null;default:100"`
+	UpstreamModel string  `json:"upstream_model" gorm:"size:128;not null;default:''"`
+	RPM           int     `json:"rpm" gorm:"not null;default:0"`
+	TPM           int     `json:"tpm" gorm:"not null;default:0"`
+	ContextLength int     `json:"context_length" gorm:"not null;default:0"`
 	// Scheduled marks whether the link may serve this model when the gateway
 	// picks a channel. Links keep their priority and weight when scheduled is
 	// cleared so re-enabling restores the previous configuration.

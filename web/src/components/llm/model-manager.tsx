@@ -30,6 +30,8 @@ const modelSchema = z.object({
   currency: z.enum(['CNY', 'USD']),
   context_length: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-10000000').max(10000000, 'Use 0-10000000'),
   max_output: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-10000000').max(10000000, 'Use 0-10000000'),
+  rpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000').max(1000000, 'Use 0-1000000'),
+  tpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000000').max(1000000000, 'Use 0-1000000000'),
   status: z.enum(['active', 'disabled']),
 })
 
@@ -49,6 +51,8 @@ const emptyModel: ModelValues = {
   currency: 'CNY',
   context_length: 0,
   max_output: 0,
+  rpm: 0,
+  tpm: 0,
   status: 'active',
 }
 
@@ -84,6 +88,8 @@ function valuesFromModel(model: ManagedModel): ModelValues {
     currency: model.currency,
     context_length: model.context_length,
     max_output: model.max_output,
+    rpm: model.rpm ?? 0,
+    tpm: model.tpm ?? 0,
     status: model.status,
   }
 }
@@ -553,6 +559,24 @@ export function ModelManager(props: { apiBase: string }) {
             </Field>
             <Field label={t('Max output tokens')} htmlFor="model-max-output" hint={t('0 means not specified')} error={form.formState.errors.max_output?.message ? t(form.formState.errors.max_output.message) : undefined}>
               <Input id="model-max-output" type="number" min={0} {...form.register('max_output', { setValueAs: number })} />
+            </Field>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field
+              label={t('Default RPM')}
+              htmlFor="model-rpm"
+              hint={t('Upstream request limit. Channel links can override it; 0 means no limit.')}
+              error={form.formState.errors.rpm?.message ? t(form.formState.errors.rpm.message) : undefined}
+            >
+              <Input id="model-rpm" type="number" min={0} max={1000000} step="1" {...form.register('rpm', { setValueAs: number })} />
+            </Field>
+            <Field
+              label={t('Default TPM')}
+              htmlFor="model-tpm"
+              hint={t('Upstream token limit. Channel links can override it; 0 means no limit.')}
+              error={form.formState.errors.tpm?.message ? t(form.formState.errors.tpm.message) : undefined}
+            >
+              <Input id="model-tpm" type="number" min={0} max={1000000000} step="1" {...form.register('tpm', { setValueAs: number })} />
             </Field>
           </div>
           <Field label={t('Status')} htmlFor="model-status" hint={t('Unlisted models stay configured but are hidden from users.')}>

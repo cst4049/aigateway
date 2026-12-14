@@ -189,6 +189,14 @@ export interface ChannelModel {
   name: string
   display_name: string
   type: ModelType
+  upstream_model: string
+  rpm: number
+  tpm: number
+  context_length: number
+  effective_upstream_model: string
+  effective_rpm: number
+  effective_tpm: number
+  effective_context_length: number
 }
 
 export interface Channel {
@@ -206,8 +214,6 @@ export interface Channel {
   probe_enabled: boolean
   model_count: number
   models: ChannelModel[]
-  purchase_discount: number
-  sale_multiplier: number
   created_at: string
   updated_at: string
 }
@@ -249,6 +255,8 @@ export interface ManagedModel {
   currency: Currency
   context_length: number
   max_output: number
+  rpm: number
+  tpm: number
   status: ResourceStatus
   channels: ModelChannel[]
   created_at: string

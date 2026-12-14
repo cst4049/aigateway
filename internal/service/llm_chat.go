@@ -193,12 +193,10 @@ func (s *LLMService) OrderChannelsForModel(modelID int64) ([]model.Channel, erro
 		}
 		return compareInt64(a.channel.ID, b.channel.ID)
 	}
+	// Cost routing prefers the smallest per-link cost factor. A link with no
+	// ratio set counts as 1.
 	cost := func(item candidate) float64 {
-		discount := item.channel.PurchaseDiscount
-		if discount <= 0 {
-			discount = 1
-		}
-		return discount * item.ratio
+		return item.ratio
 	}
 	strategy := model.ModelRoutingAuto
 	if policy != nil {
@@ -302,6 +300,21 @@ func (s *LLMService) modelChannelLinks(modelID int64) (map[int64]model.ChannelMo
 		result[link.ChannelID] = link
 	}
 	return result, nil
+}
+
+// channelModelLink returns the active settings of one channel-model pair, or
+// nil when the pair is not linked. Callers fall back to the catalog model.
+func (s *LLMService) channelModelLink(channelID, modelID int64) (*model.ChannelModel, error) {
+	var link model.ChannelModel
+	result := s.db.Where("channel_id = ? AND model_id = ? AND status = ?",
+		channelID, modelID, model.ResourceStatusActive).Limit(1).Find(&link)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	if result.RowsAffected == 0 {
+		return nil, nil
+	}
+	return &link, nil
 }
 
 // channelRoutingMetrics gathers the last hour of health probes for a model.

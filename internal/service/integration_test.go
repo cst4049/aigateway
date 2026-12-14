@@ -161,16 +161,14 @@ func linkModels(t *testing.T, e *env, channel *service.ChannelView, modelIDs ...
 	t.Helper()
 	enabled := channel.ProbeEnabled
 	updated, err := e.llm.UpdateChannel(e.platformAdmin, channel.ID, service.ChannelInput{
-		Name:             channel.Name,
-		DisplayName:      channel.DisplayName,
-		Description:      channel.Description,
-		Provider:         channel.Provider,
-		BaseURL:          channel.BaseURL,
-		Status:           channel.Status,
-		ProbeEnabled:     &enabled,
-		PurchaseDiscount: channel.PurchaseDiscount,
-		SaleMultiplier:   channel.SaleMultiplier,
-		Models:           append([]int64{}, modelIDs...),
+		Name:         channel.Name,
+		DisplayName:  channel.DisplayName,
+		Description:  channel.Description,
+		Provider:     channel.Provider,
+		BaseURL:      channel.BaseURL,
+		Status:       channel.Status,
+		ProbeEnabled: &enabled,
+		Models:       append([]int64{}, modelIDs...),
 	}, testMeta)
 	require.NoError(t, err)
 	*channel = *updated
@@ -905,6 +903,122 @@ func TestChannelServesManyModels(t *testing.T) {
 	}
 }
 
+// A channel-model link may override the upstream model name and the limits the
+// catalog model declares. Empty overrides inherit the model's own values, and
+// the legacy ID-only update preserves settings already stored on the link.
+func TestChannelModelOverridesAndInheritance(t *testing.T) {
+	e := setupEnv(t)
+
+	created, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "catalog-model", DisplayName: "Catalog Model",
+		InputPrice: 1, OutputPrice: 2, Currency: "CNY",
+		ContextLength: 128000, MaxOutput: 4096, RPM: 600, TPM: 90000,
+		Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, 600, created.RPM)
+	require.Equal(t, 90000, created.TPM)
+
+	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "override upstream", Provider: "openai", BaseURL: "https://upstream.example/v1",
+		APIKey: "sk-override", Status: "active",
+		ModelLinks: []service.ChannelModelInput{{
+			ModelID: created.ID, UpstreamModel: "vendor-model",
+			RPM: 120, TPM: 30000, ContextLength: 64000,
+		}},
+	}, testMeta)
+	require.NoError(t, err)
+	require.Len(t, channel.Models, 1)
+	link := channel.Models[0]
+	require.Equal(t, created.ID, link.ModelID)
+	require.Equal(t, "vendor-model", link.UpstreamModel)
+	require.Equal(t, 120, link.RPM)
+	require.Equal(t, 30000, link.TPM)
+	require.Equal(t, 64000, link.ContextLength)
+	require.Equal(t, "vendor-model", link.EffectiveUpstreamModel)
+	require.Equal(t, 120, link.EffectiveRPM)
+	require.Equal(t, 30000, link.EffectiveTPM)
+	require.Equal(t, 64000, link.EffectiveContextLength)
+
+	preserved, err := e.llm.UpdateChannel(e.platformAdmin, channel.ID, service.ChannelInput{
+		Name: channel.Name, Provider: channel.Provider, BaseURL: channel.BaseURL, Status: channel.Status,
+		Models: []int64{created.ID},
+	}, testMeta)
+	require.NoError(t, err)
+	require.Len(t, preserved.Models, 1)
+	require.Equal(t, "vendor-model", preserved.Models[0].UpstreamModel)
+	require.Equal(t, 120, preserved.Models[0].RPM)
+	require.Equal(t, 30000, preserved.Models[0].TPM)
+	require.Equal(t, 64000, preserved.Models[0].ContextLength)
+
+	inherited, err := e.llm.UpdateChannel(e.platformAdmin, channel.ID, service.ChannelInput{
+		Name: channel.Name, Provider: channel.Provider, BaseURL: channel.BaseURL, Status: channel.Status,
+		ModelLinks: []service.ChannelModelInput{{ModelID: created.ID}},
+	}, testMeta)
+	require.NoError(t, err)
+	require.Len(t, inherited.Models, 1)
+	link = inherited.Models[0]
+	require.Empty(t, link.UpstreamModel)
+	require.Zero(t, link.RPM)
+	require.Zero(t, link.TPM)
+	require.Zero(t, link.ContextLength)
+	require.Equal(t, "catalog-model", link.EffectiveUpstreamModel)
+	require.Equal(t, 600, link.EffectiveRPM)
+	require.Equal(t, 90000, link.EffectiveTPM)
+	require.Equal(t, 128000, link.EffectiveContextLength)
+}
+
+// The mapped upstream name is what the provider sees; client-facing responses
+// keep the catalog model name.
+func TestChannelModelUpstreamMappingReachesProvider(t *testing.T) {
+	e := setupEnv(t)
+
+	var gotModel string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Model string `json:"model"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		gotModel = payload.Model
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"model":"vendor-model","choices":[{"index":0,"message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+	}))
+	defer upstream.Close()
+
+	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "mapped upstream", Provider: "openai", BaseURL: upstream.URL + "/v1",
+		APIKey: "sk-mapped", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	created, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "catalog-model", DisplayName: "Catalog Model",
+		InputPrice: 1, OutputPrice: 2, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	_, err = e.llm.UpdateChannel(e.platformAdmin, channel.ID, service.ChannelInput{
+		Name: channel.Name, Provider: channel.Provider, BaseURL: channel.BaseURL, Status: channel.Status,
+		ModelLinks: []service.ChannelModelInput{{
+			ModelID: created.ID, UpstreamModel: "vendor-model",
+		}},
+	}, testMeta)
+	require.NoError(t, err)
+
+	var storedChannel model.Channel
+	require.NoError(t, e.db.First(&storedChannel, channel.ID).Error)
+	var storedModel model.Model
+	require.NoError(t, e.db.First(&storedModel, created.ID).Error)
+
+	result, err := e.llm.ChatWithRequest(context.Background(), &storedChannel, &storedModel, &dto.GeneralOpenAIRequest{
+		Model:    "catalog-model",
+		Messages: []dto.Message{{Role: "user", Content: "ping"}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "vendor-model", gotModel)
+	require.Equal(t, "catalog-model", result.Model)
+	require.NotNil(t, result.Response)
+	require.Equal(t, "catalog-model", result.Response.Model)
+}
+
 func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	e := setupEnv(t)
 	owner := e.register(t, "billingowner")
@@ -1243,14 +1357,12 @@ func TestModelSchedulingSelectsChannel(t *testing.T) {
 	require.NoError(t, err)
 	preferred, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
 		Name: "Preferred", Provider: "openai", BaseURL: upstream.URL, APIKey: "sk-preferred",
-		Status: "active", PurchaseDiscount: 1,
-		Models: []int64{item.ID},
+		Status: "active", Models: []int64{item.ID},
 	}, testMeta)
 	require.NoError(t, err)
 	cheaper, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
 		Name: "Cheaper", Provider: "openai", BaseURL: upstream.URL, APIKey: "sk-cheaper",
-		Status: "active", PurchaseDiscount: 0.6,
-		Models: []int64{item.ID},
+		Status: "active", Models: []int64{item.ID},
 	}, testMeta)
 	require.NoError(t, err)
 
@@ -1283,8 +1395,13 @@ func TestModelSchedulingSelectsChannel(t *testing.T) {
 	})
 	require.Equal(t, preferred.ID, resolve().ID, "priority favors the highest channel priority")
 
+	// Cost routing ranks channels by their per-link ratio; set a lower ratio on
+	// the channel expected to win.
+	require.NoError(t, e.db.Model(&model.ChannelModel{}).
+		Where("channel_id = ? AND model_id = ?", cheaper.ID, item.ID).
+		Update("ratio", 0.5).Error)
 	schedule(model.ModelRoutingCost, nil)
-	require.Equal(t, cheaper.ID, resolve().ID, "cost favors the lowest effective purchase price")
+	require.Equal(t, cheaper.ID, resolve().ID, "cost favors the lowest routing ratio")
 
 	// Recent health feeds the stability and auto strategies. Preferred is
 	// stable; cheaper is failing.
@@ -1406,12 +1523,12 @@ func TestSmartRouteFallsBackAcrossTargets(t *testing.T) {
 	require.NoError(t, err)
 	_, err = e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
 		Name: "Primary Upstream", Provider: "openai", BaseURL: failing.URL, APIKey: "sk-primary",
-		Status: "active", PurchaseDiscount: 1, Models: []int64{primary.ID},
+		Status: "active", Models: []int64{primary.ID},
 	}, testMeta)
 	require.NoError(t, err)
 	_, err = e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
 		Name: "Backup Upstream", Provider: "openai", BaseURL: healthy.URL, APIKey: "sk-backup",
-		Status: "active", PurchaseDiscount: 1, Models: []int64{backup.ID},
+		Status: "active", Models: []int64{backup.ID},
 	}, testMeta)
 	require.NoError(t, err)
 
@@ -2895,7 +3012,13 @@ func TestGeminiChannelChatConvertsRequestAndResponse(t *testing.T) {
 		InputPrice: 1, OutputPrice: 2, Currency: "CNY", Status: "active",
 	}, testMeta)
 	require.NoError(t, err)
-	linkModels(t, e, channel, created.ID)
+	_, err = e.llm.UpdateChannel(e.platformAdmin, channel.ID, service.ChannelInput{
+		Name: channel.Name, Provider: channel.Provider, BaseURL: channel.BaseURL, Status: channel.Status,
+		ModelLinks: []service.ChannelModelInput{{
+			ModelID: created.ID, UpstreamModel: "gemini-vendor-name",
+		}},
+	}, testMeta)
+	require.NoError(t, err)
 
 	var storedChannel model.Channel
 	require.NoError(t, e.db.First(&storedChannel, channel.ID).Error)
@@ -2907,7 +3030,7 @@ func TestGeminiChannelChatConvertsRequestAndResponse(t *testing.T) {
 		Messages: []dto.Message{{Role: "user", Content: "ping"}},
 	})
 	require.NoError(t, err)
-	require.Equal(t, "/v1beta/models/gemini-test:generateContent", gotPath)
+	require.Equal(t, "/v1beta/models/gemini-vendor-name:generateContent", gotPath)
 	require.Equal(t, "gemini-key", gotKey)
 	require.NotContains(t, gotBody, "model", "Gemini carries the model in the URL, not the body")
 	contents, ok := gotBody["contents"].([]any)
@@ -3451,40 +3574,12 @@ func TestModelProbeHealth(t *testing.T) {
 	require.Zero(t, remaining)
 }
 
-func TestModelSeriesAndChannelDiscounts(t *testing.T) {
+func TestModelSeriesManagement(t *testing.T) {
 	e := setupEnv(t)
 	outsider := e.register(t, "seriesoutsider")
 
-	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
-		Name: "series-channel", Provider: "openai", BaseURL: "https://upstream.example/v1",
-		APIKey: "sk-series-test", Status: "active", PurchaseDiscount: 0.9, SaleMultiplier: 1.2,
-	}, testMeta)
-	require.NoError(t, err)
-	require.Equal(t, 0.9, channel.PurchaseDiscount)
-	require.Equal(t, 1.2, channel.SaleMultiplier)
-
-	// Omitted discounts normalize to 1.
-	defaultsChannel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
-		Name: "default-discount", Provider: "openai", BaseURL: "https://upstream.example/v1",
-		APIKey: "sk-default-test", Status: "active",
-	}, testMeta)
-	require.NoError(t, err)
-	require.Equal(t, float64(1), defaultsChannel.PurchaseDiscount)
-	require.Equal(t, float64(1), defaultsChannel.SaleMultiplier)
-
-	_, err = e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
-		Name: "bad-discount", Provider: "openai", BaseURL: "https://upstream.example/v1",
-		APIKey: "sk-bad-test", Status: "active", PurchaseDiscount: 1.5,
-	}, testMeta)
-	requireCode(t, err, "invalid_purchase_discount")
-	_, err = e.llm.UpdateChannel(e.platformAdmin, channel.ID, service.ChannelInput{
-		Name: "series-channel", Provider: "openai", BaseURL: "https://upstream.example/v1",
-		Status: "active", PurchaseDiscount: 0.9, SaleMultiplier: 20,
-	}, testMeta)
-	requireCode(t, err, "invalid_sale_multiplier")
-
 	// Series management is administrator-only.
-	_, err = e.llm.CreateModelSeries(outsider, service.SeriesInput{Name: "Nope"}, testMeta)
+	_, err := e.llm.CreateModelSeries(outsider, service.SeriesInput{Name: "Nope"}, testMeta)
 	requireCode(t, err, "forbidden")
 
 	series, err := e.llm.CreateModelSeries(e.platformAdmin, service.SeriesInput{

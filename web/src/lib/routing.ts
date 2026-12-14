@@ -26,7 +26,7 @@ export const modelRoutingStrategyHintKey: Record<ModelRoutingStrategy, string> =
   priority: 'Priority tries channels in the configured priority order; weight breaks ties.',
   round_robin: 'Round robin rotates through the channels of each model in turn.',
   weight: 'Weighted picks the first channel at random in proportion to the configured weights.',
-  cost: 'Lowest cost first prefers the channel with the smallest purchase price.',
+  cost: 'Lowest cost first prefers the channel with the smallest routing ratio.',
   stability: 'Most stable first prefers the channel with the best recent health results.',
 }
 
