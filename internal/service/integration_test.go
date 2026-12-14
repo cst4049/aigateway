@@ -4146,3 +4146,108 @@ func TestAlertRulesAndCallStatuses(t *testing.T) {
 	require.Equal(t, 200, succeeded.HTTPStatus)
 	require.Equal(t, 200, succeeded.UpstreamStatus)
 }
+
+// TestImageGenerationRelayOpenAICompatible relays an image request through the
+// generic OpenAI-compatible adaptor: the endpoint, credentials and model are
+// rewritten while provider-specific fields pass through untouched, and the
+// returned image count is what settlement bills.
+func TestImageGenerationRelayOpenAICompatible(t *testing.T) {
+	e := setupEnv(t)
+
+	var gotPath, gotAuth string
+	var gotBody map[string]json.RawMessage
+	upstreamBody := `{"created":123,"data":[{"url":"https://cdn.example.com/a.png"},{"url":"https://cdn.example.com/b.png"}]}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, upstreamBody)
+	}))
+	defer upstream.Close()
+
+	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "image-upstream", DisplayName: "Image upstream", Provider: "openai",
+		BaseURL: upstream.URL + "/v1", APIKey: "sk-image", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	imageModel, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "image-test", DisplayName: "Image Test", Type: model.ModelTypeImage,
+		UnitPrice: 0.5, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	linkModels(t, e, channel, imageModel.ID)
+
+	var stored model.Model
+	require.NoError(t, e.db.First(&stored, imageModel.ID).Error)
+
+	raw := []byte(`{"model":"image-test","prompt":"a cat","n":2,"seed":42,"response_format":"b64_json"}`)
+	request := &dto.ImageRequest{Model: "image-test", Prompt: "a cat"}
+	result, usedChannel, attempts, err := e.llm.ImageRoute(context.Background(), &stored, request, raw, 2)
+	require.NoError(t, err)
+	require.Equal(t, channel.ID, usedChannel.ID)
+	require.Equal(t, 1, attempts)
+	require.Equal(t, "/v1/images/generations", gotPath)
+	require.Equal(t, "Bearer sk-image", gotAuth)
+	require.JSONEq(t, `"image-test"`, string(gotBody["model"]))
+	require.JSONEq(t, `42`, string(gotBody["seed"]), "unknown provider fields are forwarded")
+	require.Equal(t, 2, result.Usage.ImageCount)
+	require.Len(t, result.Images, 2)
+	require.JSONEq(t, upstreamBody, string(result.Body))
+	require.Equal(t, int64(1_000_000), e.llm.CostMicros(&stored, result.Usage), "two images at 0.5 CNY each")
+}
+
+// TestImageGenerationRelayGeminiImagen relays through the private Gemini
+// adaptor: the request becomes an Imagen predict call and the predictions are
+// converted back to the OpenAI image shape.
+func TestImageGenerationRelayGeminiImagen(t *testing.T) {
+	e := setupEnv(t)
+
+	var gotPath, gotKey string
+	var gotBody dto.GeminiImageRequest
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotKey = r.Header.Get("x-goog-api-key")
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"predictions":[{"bytesBase64Encoded":"AAAA"},{"bytesBase64Encoded":"BBBB"}]}`)
+	}))
+	defer upstream.Close()
+
+	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "imagen-upstream", DisplayName: "Imagen upstream", Provider: "gemini",
+		BaseURL: upstream.URL, APIKey: "google-key", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	imageModel, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "imagen-3.0-generate-002", DisplayName: "Imagen", Type: model.ModelTypeImage,
+		UnitPrice: 1, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	linkModels(t, e, channel, imageModel.ID)
+
+	var stored model.Model
+	require.NoError(t, e.db.First(&stored, imageModel.ID).Error)
+
+	raw := []byte(`{"model":"imagen-3.0-generate-002","prompt":"a cat","n":2,"size":"1792x1024","quality":"hd"}`)
+	request := &dto.ImageRequest{Model: "imagen-3.0-generate-002", Prompt: "a cat"}
+	result, usedChannel, attempts, err := e.llm.ImageRoute(context.Background(), &stored, request, raw, 2)
+	require.NoError(t, err)
+	require.Equal(t, channel.ID, usedChannel.ID)
+	require.Equal(t, 1, attempts)
+	require.Equal(t, "/v1beta/models/imagen-3.0-generate-002:predict", gotPath)
+	require.Equal(t, "google-key", gotKey)
+	require.Equal(t, "a cat", gotBody.Instances[0].Prompt)
+	require.Equal(t, 2, gotBody.Parameters.SampleCount)
+	require.Equal(t, "16:9", gotBody.Parameters.AspectRatio)
+	require.Equal(t, "2K", gotBody.Parameters.ImageSize)
+	require.Equal(t, 2, result.Usage.ImageCount)
+	require.Len(t, result.Images, 2)
+	require.Equal(t, "AAAA", result.Images[0].B64Json)
+
+	var openAI dto.ImageResponse
+	require.NoError(t, json.Unmarshal(result.Body, &openAI))
+	require.Len(t, openAI.Data, 2)
+}

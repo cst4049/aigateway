@@ -118,22 +118,12 @@ func (a *App) handleTrialChat(c *gin.Context) {
 			return
 		}
 		key := strconv.FormatInt(user.ID, 10)
-		if !a.limiter.Allow("trial:rpm:user:"+key, a.settings.TrialRPM(), time.Minute) {
-			fail(c, service.ErrRateLimited)
-			return
-		}
-		if !a.limiter.Allow("trial:day:user:"+key, a.settings.TrialDailyLimit(), 24*time.Hour) {
-			fail(c, service.ErrTrialQuota)
+		if !a.trialAllowed(c, "trial:rpm:user:"+key, "trial:day:user:"+key) {
 			return
 		}
 	} else {
 		clientIP := c.ClientIP()
-		if !a.limiter.Allow("trial:rpm:"+clientIP, a.settings.TrialRPM(), time.Minute) {
-			fail(c, service.ErrRateLimited)
-			return
-		}
-		if !a.limiter.Allow("trial:day:"+clientIP, a.settings.TrialDailyLimit(), 24*time.Hour) {
-			fail(c, service.ErrTrialQuota)
+		if !a.trialAllowed(c, "trial:rpm:"+clientIP, "trial:day:"+clientIP) {
 			return
 		}
 	}
@@ -146,6 +136,126 @@ func (a *App) handleTrialChat(c *gin.Context) {
 		return
 	}
 	respond(c, http.StatusOK, result)
+}
+
+// trialImageRequest is the image trial body shared by the public and console
+// endpoints. TokenID is only read by the console variant.
+type trialImageRequest struct {
+	TokenID int64  `json:"token_id"`
+	ModelID int64  `json:"model_id"`
+	Prompt  string `json:"prompt"`
+	N       *uint  `json:"n"`
+	Size    string `json:"size"`
+	Quality string `json:"quality"`
+}
+
+// trialImageResponse is the image trial answer in the OpenAI image shape plus
+// the billable quantity, so the page can render the images and the usage
+// together.
+type trialImageResponse struct {
+	Model string            `json:"model"`
+	Data  []dto.ImageData   `json:"data"`
+	Usage service.ChatUsage `json:"usage"`
+}
+
+// handleTrialImage runs one public image generation. It shares the chat
+// trial's login gate and rate limits and is free, because no API key or plan
+// is involved.
+func (a *App) handleTrialImage(c *gin.Context) {
+	var req trialImageRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	user := currentUser(c)
+	if user == nil && a.settings.TrialRequireLogin() {
+		fail(c, service.ErrTrialLoginRequired)
+		return
+	}
+	if user != nil {
+		if !a.requireCSRF(c) {
+			return
+		}
+		key := strconv.FormatInt(user.ID, 10)
+		if !a.trialAllowed(c, "trial:rpm:user:"+key, "trial:day:user:"+key) {
+			return
+		}
+	} else {
+		clientIP := c.ClientIP()
+		if !a.trialAllowed(c, "trial:rpm:"+clientIP, "trial:day:"+clientIP) {
+			return
+		}
+	}
+	_, item, _, err := a.llm.CatalogModel(req.ModelID)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	if item.Type != model.ModelTypeImage {
+		fail(c, service.NewError(400, "invalid_model_type", "The selected model does not generate images"))
+		return
+	}
+	imageReq, raw, requested, err := buildImageRequest(item.Name, req.Prompt, req.N, req.Size, req.Quality)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	result, _, _, err := a.llm.ImageRoute(c.Request.Context(), item, imageReq, raw, requested)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, trialImageResponse{Model: item.Name, Data: result.Images, Usage: result.Usage})
+}
+
+// trialAllowed applies the per-minute and per-day trial budgets for one key.
+func (a *App) trialAllowed(c *gin.Context, rpmKey, dayKey string) bool {
+	if !a.limiter.Allow(rpmKey, a.settings.TrialRPM(), time.Minute) {
+		fail(c, service.ErrRateLimited)
+		return false
+	}
+	if !a.limiter.Allow(dayKey, a.settings.TrialDailyLimit(), 24*time.Hour) {
+		fail(c, service.ErrTrialQuota)
+		return false
+	}
+	return true
+}
+
+// buildImageRequest validates the trial image fields and returns the typed
+// request, the raw OpenAI body the adaptors forward, and the validated image
+// quantity used for the up-front cost estimate.
+func buildImageRequest(modelName, prompt string, n *uint, size, quality string) (*dto.ImageRequest, []byte, int, error) {
+	if strings.TrimSpace(prompt) == "" {
+		return nil, nil, 0, service.NewFieldError(400, "invalid_prompt", "Enter a prompt first", map[string]string{"prompt": "Enter a prompt"})
+	}
+	if strings.Contains(size, "×") {
+		return nil, nil, 0, service.NewFieldError(400, "invalid_size", "Use the format 1024x1024", map[string]string{"size": "Use the format 1024x1024"})
+	}
+	imageReq := &dto.ImageRequest{Model: modelName, Prompt: prompt, N: n, Size: size, Quality: quality}
+	requested, err := imageReq.ImageCount(false)
+	if err != nil {
+		return nil, nil, 0, service.NewFieldError(400, "invalid_image_count", err.Error(), map[string]string{"n": err.Error()})
+	}
+	raw, err := json.Marshal(imageReq)
+	if err != nil {
+		return nil, nil, 0, service.NewError(400, "invalid_request", "The request body could not be encoded")
+	}
+	return imageReq, raw, requested, nil
+}
+
+// imagePayloadOutput renders the stored image response body for the payload
+// viewer. Image answers are already JSON, so they are stored verbatim.
+func imagePayloadOutput(result *service.ImageResult, err error) string {
+	if err == nil && result != nil && len(result.Body) > 0 {
+		return string(result.Body)
+	}
+	if err == nil {
+		err = service.ErrUpstream
+	}
+	encoded, marshalErr := json.Marshal(gin.H{"error": openAIErrorBody(err)["error"]})
+	if marshalErr != nil {
+		return "{}"
+	}
+	return string(encoded)
 }
 
 // handleTokenChat serves the OpenAI-compatible endpoint authenticated by an
@@ -297,6 +407,182 @@ func (a *App) handleTokenChat(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, result.Response)
+}
+
+// handleTokenImage serves the OpenAI-compatible image generation endpoint
+// authenticated by an organization API token. The request is forwarded in the
+// OpenAI image shape; each provider adaptor only changes what its vendor
+// requires, and billing settles on the image count returned by the provider.
+func (a *App) handleTokenImage(c *gin.Context) {
+	requestID := newRequestID()
+	c.Header("X-Request-Id", requestID)
+	authorization := strings.TrimSpace(c.GetHeader("Authorization"))
+	if len(authorization) < 7 || !strings.EqualFold(authorization[:6], "bearer") || authorization[6] != ' ' {
+		failOpenAI(c, service.ErrInvalidToken)
+		return
+	}
+	tokenValue := strings.TrimSpace(authorization[7:])
+	if tokenValue == "" {
+		failOpenAI(c, service.ErrInvalidToken)
+		return
+	}
+	token, err := a.llm.ResolveToken(tokenValue)
+	if err != nil {
+		failOpenAI(c, err)
+		return
+	}
+	begin := time.Now()
+	raw, readErr := c.GetRawData()
+	var req dto.ImageRequest
+	if readErr != nil || json.Unmarshal(raw, &req) != nil {
+		invalid := service.NewError(400, "invalid_request", "The request body is invalid")
+		_ = a.llm.RecordRejectedTrace(token, "", "invalid_request", requestTrace(c, requestID, nil, false))
+		if a.settings.StoreRequestPayloads() {
+			a.saveUsagePayload(requestID, string(raw), imagePayloadOutput(nil, invalid), false)
+		}
+		failOpenAI(c, invalid)
+		return
+	}
+	var payloadResult *service.ImageResult
+	var payloadErr error
+	defer func() {
+		if !a.settings.StoreRequestPayloads() {
+			return
+		}
+		a.saveUsagePayload(requestID, string(raw), imagePayloadOutput(payloadResult, payloadErr), false)
+	}()
+	modelName := strings.TrimSpace(req.Model)
+	if modelName == "" {
+		payloadErr = service.NewError(400, "model_required", "The model field is required")
+		_ = a.llm.RecordRejectedTrace(token, "", "model_required", requestTrace(c, requestID, nil, false))
+		failOpenAI(c, payloadErr)
+		return
+	}
+	req.Model = modelName
+	if req.Stream != nil && *req.Stream {
+		payloadErr = service.NewError(400, "unsupported_request", "Streaming image responses are not supported")
+		_ = a.llm.RecordRejectedTrace(token, modelName, "unsupported_request", requestTrace(c, requestID, nil, false))
+		failOpenAI(c, payloadErr)
+		return
+	}
+	if strings.TrimSpace(req.Prompt) == "" {
+		payloadErr = service.NewFieldError(400, "invalid_prompt", "Enter a prompt first", map[string]string{"prompt": "Enter a prompt"})
+		_ = a.llm.RecordRejectedTrace(token, modelName, "invalid_prompt", requestTrace(c, requestID, nil, false))
+		failOpenAI(c, payloadErr)
+		return
+	}
+	if strings.Contains(req.Size, "×") {
+		payloadErr = service.NewFieldError(400, "invalid_size", "Use the format 1024x1024", map[string]string{"size": "Use the format 1024x1024"})
+		_ = a.llm.RecordRejectedTrace(token, modelName, "invalid_size", requestTrace(c, requestID, nil, false))
+		failOpenAI(c, payloadErr)
+		return
+	}
+	// Some providers carry the real count inside a "parameters" object. Parse
+	// it so a wrapped count is bounded before it reaches billing.
+	if rawParameters, ok := req.Extra["parameters"]; ok {
+		var parameters dto.ImageBillingParameters
+		if json.Unmarshal(rawParameters, &parameters) != nil {
+			payloadErr = service.NewFieldError(400, "invalid_request", "parameters must be an object", map[string]string{"parameters": "parameters must be an object"})
+			_ = a.llm.RecordRejectedTrace(token, modelName, "invalid_request", requestTrace(c, requestID, nil, false))
+			failOpenAI(c, payloadErr)
+			return
+		}
+		req.BillingParameters = &parameters
+	}
+	requested, err := req.ImageCount(false)
+	if err != nil {
+		payloadErr = service.NewFieldError(400, "invalid_image_count", err.Error(), map[string]string{"n": err.Error()})
+		_ = a.llm.RecordRejectedTrace(token, modelName, "invalid_image_count", requestTrace(c, requestID, nil, false))
+		failOpenAI(c, payloadErr)
+		return
+	}
+	limit := a.llm.TokenTrafficLimits(token.ID)
+	if !a.limiter.Allow("token:"+strconv.FormatInt(token.ID, 10), limit.RPM, time.Minute) {
+		payloadErr = service.ErrRateLimited
+		trace := requestTrace(c, requestID, nil, false)
+		trace.HTTPStatus = http.StatusTooManyRequests
+		_ = a.llm.RecordRejectedTrace(token, modelName, "rate_limited", trace)
+		failOpenAI(c, payloadErr)
+		return
+	}
+	items, routeName, err := a.llm.ResolveTokenModels(token, modelName)
+	if err != nil {
+		payloadErr = err
+		trace := requestTrace(c, requestID, nil, false)
+		trace.HTTPStatus = serviceErrorStatus(err, http.StatusNotFound)
+		_ = a.llm.RecordRejectedTrace(token, modelName, serviceErrorCode(err, "model_not_found"), trace)
+		failOpenAI(c, err)
+		return
+	}
+	primary := &items[0]
+	if primary.Type != model.ModelTypeImage {
+		payloadErr = service.NewError(400, "invalid_model_type", "The selected model does not generate images")
+		trace := requestTrace(c, requestID, nil, false)
+		trace.HTTPStatus = http.StatusBadRequest
+		_ = a.llm.RecordRejectedTrace(token, modelName, "invalid_model_type", trace)
+		failOpenAI(c, payloadErr)
+		return
+	}
+	// Reserve the price of the requested quantity; settlement uses the count
+	// the provider actually returned.
+	estimate := a.llm.CostMicros(primary, service.ChatUsage{ImageCount: requested})
+	trace := requestTrace(c, requestID, nil, false)
+	trace.RequestedModel = routeName
+	plan, err := a.llm.PrepareCharge(token, primary, estimate)
+	if err != nil {
+		payloadErr = err
+		trace.LatencyMillis = time.Since(begin).Milliseconds()
+		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
+		_ = a.llm.RecordFailedCall(token, nil, primary, trace, serviceErrorCode(err, "insufficient_quota"))
+		failOpenAI(c, err)
+		return
+	}
+	if plan.Member != nil {
+		if err := a.memberWithinLimits(plan.Member.UserID, plan.Member.RPMLimit, plan.Member.TPMLimit, 0); err != nil {
+			payloadErr = err
+			trace.LatencyMillis = time.Since(begin).Milliseconds()
+			trace.HTTPStatus = serviceErrorStatus(err, http.StatusTooManyRequests)
+			_ = a.llm.RecordFailedCall(token, plan, primary, trace, serviceErrorCode(err, "rate_limited"))
+			failOpenAI(c, err)
+			return
+		}
+	}
+	if err := a.llm.ConsumeToken(token.ID); err != nil {
+		payloadErr = err
+		trace.LatencyMillis = time.Since(begin).Milliseconds()
+		trace.HTTPStatus = serviceErrorStatus(err, http.StatusTooManyRequests)
+		_ = a.llm.RecordFailedCall(token, plan, primary, trace, serviceErrorCode(err, "token_quota_exceeded"))
+		failOpenAI(c, err)
+		return
+	}
+	start := time.Now()
+	result, channel, attempts, err := a.llm.ImageRoute(c.Request.Context(), primary, &req, raw, requested)
+	payloadResult = result
+	payloadErr = err
+	item := primary
+	trace = requestTrace(c, requestID, channel, false)
+	trace.RequestedModel = routeName
+	trace.RoutingAttempts = attempts
+	trace.LatencyMillis = time.Since(start).Milliseconds()
+	trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadGateway)
+	trace.UpstreamStatus = serviceUpstreamStatus(err)
+	trace.UpstreamRequestID = serviceUpstreamRequestID(err)
+	if err != nil {
+		_ = a.llm.RecordFailedCall(token, plan, item, trace, serviceErrorCode(err, "upstream_error"))
+		failOpenAI(c, err)
+		return
+	}
+	trace.HTTPStatus = http.StatusOK
+	trace.UpstreamStatus = result.UpstreamStatus
+	if result.UpstreamRequestID != "" {
+		trace.UpstreamRequestID = result.UpstreamRequestID
+	}
+	if err := a.llm.SettleCharge(token, plan, item, result.Usage, trace); err != nil {
+		payloadErr = err
+		failOpenAI(c, err)
+		return
+	}
+	c.Data(http.StatusOK, "application/json; charset=utf-8", result.Body)
 }
 
 // serveChatStream forwards upstream SSE frames to the client and settles the
@@ -1308,6 +1594,163 @@ func (a *App) handleOrgMemberTrialChat(c *gin.Context) {
 	a.serveTrialChat(c, func(req *trialChatRequest) (*model.APIToken, error) {
 		return a.llm.ResolveMemberToken(user.ID, orgID, req.TokenID)
 	}, "trial:org:"+strconv.FormatInt(orgID, 10)+":"+strconv.FormatInt(user.ID, 10))
+}
+
+// handleMyTrialImage runs the image trial with one of the caller's personal
+// API keys.
+func (a *App) handleMyTrialImage(c *gin.Context) {
+	user := currentUser(c)
+	if user.IsStaff() {
+		fail(c, service.ErrAdminPersonal)
+		return
+	}
+	a.serveTrialImage(c, func(req *trialImageRequest) (*model.APIToken, error) {
+		return a.llm.ResolveUserToken(user.ID, req.TokenID)
+	}, "trial:user:"+strconv.FormatInt(user.ID, 10))
+}
+
+// handleOrgMemberTrialImage runs the image trial from the member view with one
+// of the caller's own organization API keys.
+func (a *App) handleOrgMemberTrialImage(c *gin.Context) {
+	orgID, ok := pathID(c, "orgId")
+	if !ok {
+		return
+	}
+	user := currentUser(c)
+	a.serveTrialImage(c, func(req *trialImageRequest) (*model.APIToken, error) {
+		return a.llm.ResolveMemberToken(user.ID, orgID, req.TokenID)
+	}, "trial:org:"+strconv.FormatInt(orgID, 10)+":"+strconv.FormatInt(user.ID, 10))
+}
+
+// serveTrialImage parses and runs one console image request. resolve chooses
+// the API key, which decides who pays and which limits apply.
+func (a *App) serveTrialImage(c *gin.Context, resolve func(*trialImageRequest) (*model.APIToken, error), trialLimitKey string) {
+	requestID := newRequestID()
+	c.Header("X-Request-Id", requestID)
+	raw, readErr := c.GetRawData()
+	var req trialImageRequest
+	if readErr != nil || json.Unmarshal(raw, &req) != nil {
+		fail(c, service.NewError(400, "invalid_request", "The request body is invalid"))
+		return
+	}
+	var payloadResult *service.ImageResult
+	var payloadErr error
+	defer func() {
+		if !a.settings.StoreRequestPayloads() {
+			return
+		}
+		a.saveUsagePayload(requestID, string(raw), imagePayloadOutput(payloadResult, payloadErr), false)
+	}()
+	token, err := resolve(&req)
+	if err != nil {
+		payloadErr = err
+		fail(c, err)
+		return
+	}
+	begin := time.Now()
+	limit := a.llm.TokenTrafficLimits(token.ID)
+	if !a.limiter.Allow("token:"+strconv.FormatInt(token.ID, 10), limit.RPM, time.Minute) {
+		payloadErr = service.ErrRateLimited
+		trace := requestTrace(c, requestID, nil, false)
+		trace.HTTPStatus = http.StatusTooManyRequests
+		_ = a.llm.RecordRejectedTrace(token, "", "rate_limited", trace)
+		fail(c, payloadErr)
+		return
+	}
+	if !a.limiter.Allow(trialLimitKey, a.cfg.ChatRPM, time.Minute) {
+		payloadErr = service.ErrRateLimited
+		trace := requestTrace(c, requestID, nil, false)
+		trace.HTTPStatus = http.StatusTooManyRequests
+		_ = a.llm.RecordRejectedTrace(token, "", "rate_limited", trace)
+		fail(c, payloadErr)
+		return
+	}
+	_, item, channel, err := a.llm.TrialModelForToken(token, req.ModelID)
+	if err != nil {
+		payloadErr = err
+		trace := requestTrace(c, requestID, nil, false)
+		trace.HTTPStatus = serviceErrorStatus(err, http.StatusNotFound)
+		_ = a.llm.RecordRejectedTrace(token, "", serviceErrorCode(err, "model_not_found"), trace)
+		fail(c, err)
+		return
+	}
+	if item.Type != model.ModelTypeImage {
+		payloadErr = service.NewError(400, "invalid_model_type", "The selected model does not generate images")
+		trace := requestTrace(c, requestID, channel, false)
+		trace.HTTPStatus = http.StatusBadRequest
+		_ = a.llm.RecordRejectedTrace(token, item.Name, "invalid_model_type", trace)
+		fail(c, payloadErr)
+		return
+	}
+	imageReq, imageRaw, requested, err := buildImageRequest(item.Name, req.Prompt, req.N, req.Size, req.Quality)
+	if err != nil {
+		payloadErr = err
+		trace := requestTrace(c, requestID, channel, false)
+		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
+		_ = a.llm.RecordRejectedTrace(token, item.Name, serviceErrorCode(err, "invalid_request"), trace)
+		fail(c, err)
+		return
+	}
+	estimate := a.llm.CostMicros(item, service.ChatUsage{ImageCount: requested})
+	trace := requestTrace(c, requestID, channel, false)
+	trace.RequestedModel = item.Name
+	plan, err := a.llm.PrepareCharge(token, item, estimate)
+	if err != nil {
+		payloadErr = err
+		trace.LatencyMillis = time.Since(begin).Milliseconds()
+		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
+		_ = a.llm.RecordFailedCall(token, nil, item, trace, serviceErrorCode(err, "insufficient_quota"))
+		fail(c, err)
+		return
+	}
+	if plan.Member != nil {
+		if err := a.memberWithinLimits(plan.Member.UserID, plan.Member.RPMLimit, plan.Member.TPMLimit, 0); err != nil {
+			payloadErr = err
+			trace.LatencyMillis = time.Since(begin).Milliseconds()
+			trace.HTTPStatus = serviceErrorStatus(err, http.StatusTooManyRequests)
+			_ = a.llm.RecordFailedCall(token, plan, item, trace, serviceErrorCode(err, "rate_limited"))
+			fail(c, err)
+			return
+		}
+	}
+	if err := a.llm.ConsumeToken(token.ID); err != nil {
+		payloadErr = err
+		trace.LatencyMillis = time.Since(begin).Milliseconds()
+		trace.HTTPStatus = serviceErrorStatus(err, http.StatusTooManyRequests)
+		_ = a.llm.RecordFailedCall(token, plan, item, trace, serviceErrorCode(err, "token_quota_exceeded"))
+		fail(c, err)
+		return
+	}
+	start := time.Now()
+	result, usedChannel, attempts, err := a.llm.ImageRoute(c.Request.Context(), item, imageReq, imageRaw, requested)
+	payloadResult = result
+	payloadErr = err
+	if usedChannel == nil {
+		usedChannel = channel
+	}
+	trace = requestTrace(c, requestID, usedChannel, false)
+	trace.RequestedModel = item.Name
+	trace.RoutingAttempts = attempts
+	trace.LatencyMillis = time.Since(start).Milliseconds()
+	trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadGateway)
+	trace.UpstreamStatus = serviceUpstreamStatus(err)
+	trace.UpstreamRequestID = serviceUpstreamRequestID(err)
+	if result != nil && result.UpstreamRequestID != "" {
+		trace.UpstreamRequestID = result.UpstreamRequestID
+	}
+	if err != nil {
+		_ = a.llm.RecordFailedCall(token, plan, item, trace, serviceErrorCode(err, "upstream_error"))
+		fail(c, err)
+		return
+	}
+	trace.HTTPStatus = http.StatusOK
+	trace.UpstreamStatus = result.UpstreamStatus
+	if err := a.llm.SettleCharge(token, plan, item, result.Usage, trace); err != nil {
+		payloadErr = err
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, trialImageResponse{Model: item.Name, Data: result.Images, Usage: result.Usage})
 }
 
 // serveTrialChat parses and runs one console chat request. resolve chooses the

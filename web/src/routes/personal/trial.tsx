@@ -8,9 +8,10 @@ import { queryKeys } from '@/lib/queries'
 import { errorText } from '@/i18n'
 import { billingModeLabel, formatPrice, modelTypeLabel } from '@/lib/format'
 import { smartRouteStrategyLabelKey } from '@/lib/routing'
-import type { APIToken, CatalogModel, CatalogRoute, ChatReply } from '@/lib/types'
+import type { APIToken, CatalogModel, CatalogRoute, ChatReply, ImageReply } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, CopyButton, EmptyState, PageHeader, Select, Spinner } from '@/components/ui'
 import { TrialChat } from '@/components/trial-chat'
+import { TrialImage } from '@/components/trial-image'
 import { cn } from '@/lib/utils'
 
 type SnippetLanguage = 'curl' | 'python'
@@ -47,15 +48,25 @@ function choicesForToken(models: CatalogModel[], routes: CatalogRoute[], token: 
 
 interface TrialPageProps {
   // Organization members chat with their own organization keys, so the token
-  // list and the chat endpoint point at the member view of that organization.
+  // list, the chat endpoint and the image endpoint point at the member view of
+  // that organization.
   tokensURL: string
   chatPath: string
+  imagePath: string
   tokensPageTo: string
   variant: 'personal' | 'org'
 }
 
 export function PersonalTrialPage() {
-  return <TrialPage tokensURL="/me/tokens" chatPath="/me/trial/chat" tokensPageTo="/personal/tokens" variant="personal" />
+  return (
+    <TrialPage
+      tokensURL="/me/tokens"
+      chatPath="/me/trial/chat"
+      imagePath="/me/trial/image"
+      tokensPageTo="/personal/tokens"
+      variant="personal"
+    />
+  )
 }
 
 export function OrgMemberTrialPage(props: { orgId: number }) {
@@ -63,6 +74,7 @@ export function OrgMemberTrialPage(props: { orgId: number }) {
     <TrialPage
       tokensURL={`/orgs/${props.orgId}/tokens?mine=1`}
       chatPath={`/orgs/${props.orgId}/me/trial/chat`}
+      imagePath={`/orgs/${props.orgId}/me/trial/image`}
       tokensPageTo={`/orgs/${props.orgId}/me/tokens`}
       variant="org"
     />
@@ -144,6 +156,7 @@ function TrialPage(props: TrialPageProps) {
       title={title}
       description={description}
       chatPath={props.chatPath}
+      imagePath={props.imagePath}
       tokensPageTo={props.tokensPageTo}
       variant={props.variant}
     />
@@ -157,6 +170,7 @@ function TrialWorkspace(props: {
   title: string
   description: string
   chatPath: string
+  imagePath: string
   tokensPageTo: string
   variant: 'personal' | 'org'
 }) {
@@ -220,44 +234,73 @@ function TrialWorkspace(props: {
             </span>
           </div>
           <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,420px)]">
-            <TrialChat
-              key={`${token?.id}-${choiceKey(selected)}`}
-              disabled={!token}
-              description={
-                selected.kind === 'route'
-                  ? t('Chat with {{name}} through a smart route using {{key}}. Up to 2048 output tokens.', {
-                      name: choiceDisplayName(selected),
-                      key: token?.name ?? t('your API key'),
-                    })
-                  : t('Chat with {{name}} using {{key}}. Up to 2048 output tokens.', {
-                      name: choiceDisplayName(selected),
-                      key: token?.name ?? t('your API key'),
-                    })
-              }
-              actions={<Sparkles className="size-4 text-muted-foreground" aria-hidden="true" />}
-              emptyHint={
-                selected.kind === 'route'
-                  ? t('The gateway tries the target models of this route in order until one answers.')
-                  : t('The request is authorized by the selected API key and follows its rate and daily limits.')
-              }
-              send={(messages) =>
-                api<ChatReply>(props.chatPath, {
-                  method: 'POST',
-                  body: {
-                    token_id: token?.id,
-                    ...(selected.kind === 'route' ? { route_id: selected.route.id } : { model_id: selected.model.id }),
-                    messages,
-                  },
-                })
-              }
-            />
+            {selected.kind === 'model' && selected.model.type === 3 ? (
+              <TrialImage
+                key={`${token?.id}-${choiceKey(selected)}`}
+                disabled={!token}
+                description={t('Generate images with {{name}} using {{key}}.', {
+                  name: choiceDisplayName(selected),
+                  key: token?.name ?? t('your API key'),
+                })}
+                actions={<Sparkles className="size-4 text-muted-foreground" aria-hidden="true" />}
+                emptyHint={t('The request is authorized by the selected API key and billed per generated image.')}
+                send={(prompt, options) =>
+                  api<ImageReply>(props.imagePath, {
+                    method: 'POST',
+                    body: {
+                      token_id: token?.id,
+                      model_id: selected.model.id,
+                      prompt,
+                      ...options,
+                    },
+                  })
+                }
+              />
+            ) : (
+              <TrialChat
+                key={`${token?.id}-${choiceKey(selected)}`}
+                disabled={!token}
+                description={
+                  selected.kind === 'route'
+                    ? t('Chat with {{name}} through a smart route using {{key}}. Up to 2048 output tokens.', {
+                        name: choiceDisplayName(selected),
+                        key: token?.name ?? t('your API key'),
+                      })
+                    : t('Chat with {{name}} using {{key}}. Up to 2048 output tokens.', {
+                        name: choiceDisplayName(selected),
+                        key: token?.name ?? t('your API key'),
+                      })
+                }
+                actions={<Sparkles className="size-4 text-muted-foreground" aria-hidden="true" />}
+                emptyHint={
+                  selected.kind === 'route'
+                    ? t('The gateway tries the target models of this route in order until one answers.')
+                    : t('The request is authorized by the selected API key and follows its rate and daily limits.')
+                }
+                send={(messages) =>
+                  api<ChatReply>(props.chatPath, {
+                    method: 'POST',
+                    body: {
+                      token_id: token?.id,
+                      ...(selected.kind === 'route' ? { route_id: selected.route.id } : { model_id: selected.model.id }),
+                      messages,
+                    },
+                  })
+                }
+              />
+            )}
             <div className="space-y-6">
               {selected.kind === 'route' ? (
                 <RouteFacts key={`route-facts-${selected.route.id}`} route={selected.route} />
               ) : (
                 <ModelFacts key={`facts-${selected.model.id}`} model={selected.model} variant={props.variant} />
               )}
-              <Snippets modelName={choiceName(selected)} token={token} variant={props.variant} />
+              <Snippets
+                modelName={choiceName(selected)}
+                image={selected.kind === 'model' && selected.model.type === 3}
+                token={token}
+                variant={props.variant}
+              />
             </div>
           </div>
         </>
@@ -313,8 +356,9 @@ function ModelFacts(props: { model: CatalogModel; variant: 'personal' | 'org' })
             </>
           ) : (
             <div className="col-span-2 rounded-xl border p-3">
-              <p className="text-xs text-muted-foreground">{t(billingModeLabel(props.model.billing_mode))}</p>
+              <p className="text-xs text-muted-foreground">{t('Unit price')}</p>
               <p className="mt-1 font-semibold">{formatPrice(props.model.unit_price, props.model.currency, i18n.language)}</p>
+              <p className="text-[11px] text-muted-foreground">{t(billingModeLabel(props.model.billing_mode))}</p>
             </div>
           )}
         </div>
@@ -374,12 +418,40 @@ function RouteFacts(props: { route: CatalogRoute }) {
   )
 }
 
-function Snippets(props: { modelName: string; token?: APIToken; variant: 'personal' | 'org' }) {
+function Snippets(props: { modelName: string; image: boolean; token?: APIToken; variant: 'personal' | 'org' }) {
   const { t } = useTranslation()
   const [language, setLanguage] = useState<SnippetLanguage>('curl')
   const baseURL = `${window.location.origin}/api/v1`
   const tokenLabel = props.token ? `${props.token.name} (${props.token.key_prefix}…)` : t('your API key')
   const snippet = useMemo(() => {
+    if (props.image) {
+      if (language === 'python') {
+        return `from openai import OpenAI
+
+# API key: ${tokenLabel}
+client = OpenAI(
+    base_url="${baseURL}",
+    api_key="sk-your-api-token",
+)
+
+response = client.images.generate(
+    model="${props.modelName}",
+    prompt="A watercolor fox resting in a forest",
+    n=1,
+)
+image = response.data[0]
+print(image.url or image.b64_json)`
+      }
+      return `# API key: ${tokenLabel}
+curl ${baseURL}/images/generations \\
+  -H "Authorization: Bearer sk-your-api-token" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "${props.modelName}",
+    "prompt": "A watercolor fox resting in a forest",
+    "n": 1
+  }'`
+    }
     if (language === 'python') {
       return `from openai import OpenAI
 
@@ -405,7 +477,7 @@ curl ${baseURL}/chat/completions \\
       {"role": "user", "content": "Hello!"}
     ]
   }'`
-  }, [baseURL, language, props.modelName, tokenLabel])
+  }, [baseURL, language, props.image, props.modelName, tokenLabel])
 
   return (
     <Card>

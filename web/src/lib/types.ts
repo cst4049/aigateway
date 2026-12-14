@@ -476,6 +476,20 @@ export interface ChatReply {
   }
 }
 
+// ImageDataItem is one generated image. Providers return either a URL or an
+// inline base64 payload; the trial console renders whichever is present.
+export interface ImageDataItem {
+  url?: string
+  b64_json?: string
+  revised_prompt?: string
+}
+
+export interface ImageReply {
+  model: string
+  data: ImageDataItem[]
+  usage: ChatReply['usage']
+}
+
 export interface ModelComparisonModel {
   id: number
   name: string

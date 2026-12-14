@@ -5,10 +5,11 @@ import { ArrowLeft, ArrowLeftRight, Boxes, Sparkles } from 'lucide-react'
 import { api } from '@/lib/api'
 import { queryKeys, usePublicSession } from '@/lib/queries'
 import { billingModeLabel, formatCompactNumber, formatPrice, modelTypeLabel } from '@/lib/format'
-import type { CatalogModel, ChatReply } from '@/lib/types'
+import type { CatalogModel, ChatReply, ImageReply } from '@/lib/types'
 import { Badge, Button, Card, CardBody, EmptyState, Spinner } from '@/components/ui'
 import { ModelHealthPanel } from '@/components/model-health'
 import { TrialChat, TrialSignInRequired } from '@/components/trial-chat'
+import { TrialImage } from '@/components/trial-image'
 
 export function ModelTrialPage(props: { modelId: number }) {
   const { t } = useTranslation()
@@ -47,6 +48,17 @@ export function ModelTrialPage(props: { modelId: number }) {
 
         {session.data?.trial_require_login && !session.data.authenticated ? (
           <TrialSignInRequired />
+        ) : model.data.type === 3 ? (
+          <TrialImage
+            description={t('Generate images with {{name}} from your prompt.', { name: model.data.display_name })}
+            actions={<Badge tone="success">{t('Free trial')}</Badge>}
+            send={(prompt, options) =>
+              api<ImageReply>('/public/trial/image', {
+                method: 'POST',
+                body: { model_id: model.data.id, prompt, ...options },
+              })
+            }
+          />
         ) : (
           <TrialChat
             description={t('Chat with {{name}}. No streaming, up to 2048 output tokens.', { name: model.data.display_name })}
@@ -56,9 +68,11 @@ export function ModelTrialPage(props: { modelId: number }) {
         )}
       </div>
 
-      <div className="mt-6">
-        <ModelHealthPanel modelId={model.data.id} />
-      </div>
+      {model.data.type !== 3 ? (
+        <div className="mt-6">
+          <ModelHealthPanel modelId={model.data.id} />
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -133,18 +147,21 @@ function ModelSummary(props: { model: CatalogModel }) {
             </>
           ) : (
             <div className="col-span-2 rounded-xl border p-3">
-              <p className="text-xs text-muted-foreground">{t(billingModeLabel(model.billing_mode))}</p>
+              <p className="text-xs text-muted-foreground">{t('Unit price')}</p>
               <p className="mt-1 text-sm font-semibold">{formatPrice(model.unit_price, model.currency, i18n.language)}</p>
+              <p className="text-[11px] text-muted-foreground">{t(billingModeLabel(model.billing_mode))}</p>
             </div>
           )}
         </div>
 
-        <Button variant="outline" className="w-full" asChild>
-          <Link to="/compare">
-            <ArrowLeftRight className="size-4" aria-hidden="true" />
-            {t('Compare with another model')}
-          </Link>
-        </Button>
+        {model.type !== 3 ? (
+          <Button variant="outline" className="w-full" asChild>
+            <Link to="/compare">
+              <ArrowLeftRight className="size-4" aria-hidden="true" />
+              {t('Compare with another model')}
+            </Link>
+          </Button>
+        ) : null}
 
         <p className="flex items-start gap-2 text-xs text-muted-foreground">
           <Sparkles className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />

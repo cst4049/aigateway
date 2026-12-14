@@ -30,9 +30,11 @@ func (a *App) routes() {
 	public.GET("/models/:modelId", a.handleCatalogModel)
 	public.GET("/models/:modelId/health", a.handleModelHealth)
 	public.POST("/trial/chat", a.handleTrialChat)
+	public.POST("/trial/image", a.handleTrialImage)
 	public.POST("/trial/compare", a.handleTrialModelComparison)
 
 	api.POST("/v1/chat/completions", a.handleTokenChat)
+	api.POST("/v1/images/generations", a.handleTokenImage)
 
 	session := api.Group("")
 	session.Use(a.sessionAuth(), a.csrfProtect())
@@ -71,6 +73,7 @@ func (a *App) routes() {
 	secured.GET("/me/overview", a.handleMyOverview)
 	secured.GET("/me/trial/models", a.handleMyTrialModels)
 	secured.POST("/me/trial/chat", a.handleMyTrialChat)
+	secured.POST("/me/trial/image", a.handleMyTrialImage)
 	secured.GET("/me/alert-rules", a.handleMyAlertRules)
 	secured.POST("/me/alert-rules", a.handleSaveMyAlertRule)
 	secured.PATCH("/me/alert-rules/:ruleId", a.handleUpdateMyAlertRule)
@@ -117,6 +120,7 @@ func (a *App) routes() {
 	org.GET("/me/overview", a.handleOrgMemberOverview)
 	org.GET("/me/usage", a.handleOrgMemberUsage)
 	org.POST("/me/trial/chat", a.handleOrgMemberTrialChat)
+	org.POST("/me/trial/image", a.handleOrgMemberTrialImage)
 
 	admin := secured.Group("/admin", a.requireStaff(), a.requireAdminMenu())
 	admin.GET("/users", a.handleAdminListUsers)
@@ -230,7 +234,9 @@ func (a *App) serveWeb() gin.HandlerFunc {
 				return
 			}
 		}
-		c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		// Generated images may be returned as provider URLs, so the image
+		// policy allows HTTPS sources in addition to inline data URIs.
+		c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 		c.File(index)
 	}
 }

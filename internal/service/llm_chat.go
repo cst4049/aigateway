@@ -24,6 +24,9 @@ const (
 	maxChatContent  = 8000
 	maxChatTotal    = 16000
 	maxUpstreamBody = 4 << 20
+	// Image answers carry inline base64 payloads (roughly 1.4x the binary
+	// size), so a single response can legitimately exceed the chat cap.
+	maxUpstreamImageBody = 64 << 20
 )
 
 // ListCatalog returns every active platform model on the public plaza. A
@@ -483,6 +486,12 @@ func chatRequest(item *model.Model, messages []ChatMessage, requestedTokens int)
 // postUpstream sends one JSON request to a channel and returns the 2xx body and
 // its status. Credentials are passed as headers and never logged.
 func (s *LLMService) postUpstream(ctx context.Context, channel *model.Channel, endpoint string, body []byte, headers map[string]string) ([]byte, int, string, error) {
+	return s.postUpstreamLimited(ctx, channel, endpoint, body, headers, maxUpstreamBody)
+}
+
+// postUpstreamLimited is postUpstream with an explicit response body cap, used
+// by image relay where inline base64 payloads exceed the chat limit.
+func (s *LLMService) postUpstreamLimited(ctx context.Context, channel *model.Channel, endpoint string, body []byte, headers map[string]string, limit int64) ([]byte, int, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, "", err
@@ -513,7 +522,7 @@ func (s *LLMService) postUpstream(ctx context.Context, channel *model.Channel, e
 			UpstreamRequestID: upstreamRequestID,
 		}
 	}
-	payload, err := io.ReadAll(io.LimitReader(response.Body, maxUpstreamBody))
+	payload, err := io.ReadAll(io.LimitReader(response.Body, limit))
 	if err != nil {
 		log.Printf("channel %d response read failed: %v", channel.ID, err)
 		return nil, response.StatusCode, upstreamRequestID, ErrUpstream
