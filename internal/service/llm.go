@@ -28,6 +28,17 @@ var (
 	// because the organization wallet cannot cover the total member
 	// allowances.
 	ErrInsufficientOrgQuota = NewError(400, "insufficient_org_quota", "The total member allowances cannot exceed the organization wallet")
+	// ErrOrgQuotaCapExceeded reports that an allowance would push the total
+	// allocated allowance above the organization quota limit configured by the
+	// tenant administrator.
+	ErrOrgQuotaCapExceeded = NewFieldError(400, "org_quota_cap_exceeded",
+		"The member allowances cannot exceed the organization quota limit",
+		map[string]string{"quota": "The allowance exceeds the quota still unallocated"})
+	// ErrOrgQuotaCapBelowAllocated reports that the new organization quota limit
+	// is lower than the allowance already promised to members.
+	ErrOrgQuotaCapBelowAllocated = NewFieldError(400, "org_quota_cap_below_allocated",
+		"The organization quota limit cannot be lower than the amount already allocated to members",
+		map[string]string{"quota_cap": "Choose at least the amount already allocated"})
 	// ErrMemberQuotaNotAssigned reports an organization call from a member
 	// without a spending allowance. The organization wallet has no shared
 	// spending pool; every member needs an assigned cap.

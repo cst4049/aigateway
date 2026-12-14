@@ -36,12 +36,25 @@ type Organization struct {
 	// RPMLimit and TPMLimit cap every member of the tenant across all of their
 	// API keys. Zero means the tenant default from the operations settings
 	// applies. A member can never be configured above this limit.
-	RPMLimit    int       `json:"rpm" gorm:"column:rpm;not null;default:0"`
-	TPMLimit    int       `json:"tpm" gorm:"column:tpm;not null;default:0"`
-	OwnerUserID int64     `json:"owner_user_id" gorm:"index;not null"`
-	CreatedBy   int64     `json:"created_by" gorm:"index;not null"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	RPMLimit int `json:"rpm" gorm:"column:rpm;not null;default:0"`
+	TPMLimit int `json:"tpm" gorm:"column:tpm;not null;default:0"`
+	// QuotaCapMicros is the total allowance pool the tenant administrator can
+	// distribute to members, in millionths of a CNY. It is an allocation limit,
+	// not money: the wallet balance is a separate field and is only debited for
+	// actual usage. Zero means no organization-level cap is configured, so only
+	// the wallet bounds the member allowances.
+	QuotaCapMicros int64 `json:"quota_cap_micros" gorm:"not null;default:0"`
+	// QuotaResetMonthly restores every member's consumed allowance at the start
+	// of each calendar month, so the configured allowance is available again.
+	QuotaResetMonthly bool `json:"quota_reset_monthly" gorm:"not null;default:false"`
+	// QuotaResetAt is the month whose reset has already been applied. It is nil
+	// until the first reset, and it also anchors the next reset to a calendar
+	// month boundary rather than to the first request of the month.
+	QuotaResetAt *time.Time `json:"quota_reset_at,omitempty"`
+	OwnerUserID  int64      `json:"owner_user_id" gorm:"index;not null"`
+	CreatedBy    int64      `json:"created_by" gorm:"index;not null"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 func (Organization) TableName() string {

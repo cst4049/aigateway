@@ -1,6 +1,7 @@
 package service
 
 import (
+	"sort"
 	"strings"
 	"time"
 
@@ -61,6 +62,43 @@ type OverviewView struct {
 	OrgCount     int64 `json:"org_count,omitempty"`
 	ChannelCount int64 `json:"channel_count,omitempty"`
 	ModelCount   int64 `json:"model_count,omitempty"`
+}
+
+// MemberUsageView is one member's activity over the selected period, together
+// with the allowance state that is currently in force.
+type MemberUsageView struct {
+	UserID          int64  `json:"user_id"`
+	Username        string `json:"username"`
+	DisplayName     string `json:"display_name"`
+	Role            string `json:"role"`
+	UnitID          *int64 `json:"unit_id,omitempty"`
+	UnitName        string `json:"unit_name,omitempty"`
+	Calls           int64  `json:"calls"`
+	Tokens          int64  `json:"tokens"`
+	CostMicros      int64  `json:"cost_micros"`
+	ChargedMicros   int64  `json:"charged_micros"`
+	QuotaMicros     int64  `json:"quota_micros"`
+	UsedMicros      int64  `json:"used_micros"`
+	RemainingMicros int64  `json:"remaining_micros"`
+}
+
+// OrgUsageOverviewView summarizes organization traffic by day and by member.
+// Managers receive every active member; a member receives only their own row.
+type OrgUsageOverviewView struct {
+	Window            string            `json:"window"`
+	PeriodStart       time.Time         `json:"period_start"`
+	PeriodEnd         time.Time         `json:"period_end"`
+	Calls             int64             `json:"calls"`
+	PromptTokens      int64             `json:"prompt_tokens"`
+	CompletionTokens  int64             `json:"completion_tokens"`
+	CostMicros        int64             `json:"cost_micros"`
+	ChargedMicros     int64             `json:"charged_micros"`
+	DistinctModels    int64             `json:"distinct_models"`
+	Series            []UsagePoint      `json:"series"`
+	Members           []MemberUsageView `json:"members"`
+	QuotaResetMonthly bool              `json:"quota_reset_monthly"`
+	CycleStart        *time.Time        `json:"cycle_start,omitempty"`
+	CycleEnd          *time.Time        `json:"cycle_end,omitempty"`
 }
 
 func usageWindow(raw string) (string, time.Time, int, error) {
@@ -246,6 +284,119 @@ func (s *LLMService) OrgMemberOverview(userID, orgID int64, window string) (*Ove
 	overview.UsedMicros = member.UsedMicros
 	overview.RemainingMicros = member.RemainingMicros()
 	return overview, nil
+}
+
+// OrgUsageOverview summarizes the selected period by day and by member.
+// Managers see every active member; a member sees only their own row. The
+// per-member totals come from the call log, while the allowance columns show
+// the current reset cycle, which may be shorter than the selected window.
+func (s *LLMService) OrgUsageOverview(userID, orgID int64, window string) (*OrgUsageOverviewView, error) {
+	org, member, err := s.orgs.AccessMember(userID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	if quotaResetDue(org) {
+		if err := resetMemberUsageIfDue(s.db, orgID); err != nil {
+			return nil, err
+		}
+		org, member, err = s.orgs.AccessMember(userID, orgID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	label, start, days, err := usageWindow(window)
+	if err != nil {
+		return nil, err
+	}
+	canManage := model.OrgRoleRank(member.Role) >= model.OrgRoleRank(model.OrgRoleAdmin)
+	query := s.db.Model(&model.UsageLog{}).Where("organization_id = ?", orgID)
+	if !canManage {
+		query = query.Where("user_id = ?", userID)
+	}
+	overview, err := s.buildOverview(query, label, start, days)
+	if err != nil {
+		return nil, err
+	}
+	view := &OrgUsageOverviewView{
+		Window:            label,
+		PeriodStart:       start,
+		PeriodEnd:         start.AddDate(0, 0, days-1),
+		Calls:             overview.Calls,
+		PromptTokens:      overview.PromptTokens,
+		CompletionTokens:  overview.CompletionTokens,
+		CostMicros:        overview.CostMicros,
+		ChargedMicros:     overview.ChargedMicros,
+		DistinctModels:    overview.DistinctModels,
+		Series:            overview.Series,
+		QuotaResetMonthly: org.QuotaResetMonthly,
+	}
+	view.CycleStart, view.CycleEnd = quotaUsagePeriod(org)
+
+	type usageRow struct {
+		UserID        int64
+		Calls         int64
+		Tokens        int64
+		CostMicros    int64
+		ChargedMicros int64
+	}
+	var rows []usageRow
+	usageQuery := s.db.Model(&model.UsageLog{}).
+		Select(`user_id, COUNT(*) AS calls,
+			COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
+			COALESCE(SUM(cost_micros), 0) AS cost_micros,
+			COALESCE(SUM(charged_micros), 0) AS charged_micros`).
+		Where("organization_id = ? AND created_at >= ?", orgID, start)
+	if !canManage {
+		usageQuery = usageQuery.Where("user_id = ?", userID)
+	}
+	if err := usageQuery.Group("user_id").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	byUser := make(map[int64]usageRow, len(rows))
+	for _, row := range rows {
+		byUser[row.UserID] = row
+	}
+
+	onlyUserID := int64(0)
+	if !canManage {
+		onlyUserID = userID
+	}
+	members, err := s.memberQuotaViews(orgID, onlyUserID)
+	if err != nil {
+		return nil, err
+	}
+	view.Members = make([]MemberUsageView, 0, len(members))
+	for _, item := range members {
+		row := byUser[item.UserID]
+		view.Members = append(view.Members, MemberUsageView{
+			UserID:          item.UserID,
+			Username:        item.Username,
+			DisplayName:     item.DisplayName,
+			Role:            item.Role,
+			UnitID:          item.UnitID,
+			UnitName:        item.UnitName,
+			Calls:           row.Calls,
+			Tokens:          row.Tokens,
+			CostMicros:      row.CostMicros,
+			ChargedMicros:   row.ChargedMicros,
+			QuotaMicros:     item.QuotaMicros,
+			UsedMicros:      item.UsedMicros,
+			RemainingMicros: item.RemainingMicros,
+		})
+	}
+	// The usage overview ranks members by amount actually charged. Ties fall
+	// back to call count and then name so the order stays stable.
+	sort.SliceStable(view.Members, func(i, j int) bool {
+		left, right := view.Members[i], view.Members[j]
+		if left.ChargedMicros != right.ChargedMicros {
+			return left.ChargedMicros > right.ChargedMicros
+		}
+		if left.Calls != right.Calls {
+			return left.Calls > right.Calls
+		}
+		return left.DisplayName < right.DisplayName
+	})
+	return view, nil
 }
 
 // AdminOverview summarizes the whole platform for the administrator dashboard.

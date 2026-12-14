@@ -105,11 +105,13 @@ func (a *App) routes() {
 	org.PATCH("/tokens/:tokenId/status", a.handleSetTokenStatus)
 	org.DELETE("/tokens/:tokenId", a.handleDeleteToken)
 	org.GET("/quota", a.handleOrgQuota)
+	org.PATCH("/quota", a.handleSetOrgQuota)
 	org.PATCH("/members/:userId/quota", a.handleSetMemberQuota)
 	org.GET("/traffic", a.handleOrgTraffic)
 	org.PATCH("/traffic/members/:userId", a.handleSetMemberTraffic)
 	org.GET("/usage", a.handleOrgUsage)
 	org.GET("/overview", a.handleOrgOverview)
+	org.GET("/usage-overview", a.handleOrgUsageOverview)
 	// Member view: the caller's own calls, allowance and online chat inside this
 	// organization, isolated from every other member's data.
 	org.GET("/me/overview", a.handleOrgMemberOverview)

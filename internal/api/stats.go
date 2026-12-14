@@ -108,6 +108,19 @@ func (a *App) handleOrgOverview(c *gin.Context) {
 	respond(c, http.StatusOK, view)
 }
 
+func (a *App) handleOrgUsageOverview(c *gin.Context) {
+	orgID, ok := pathID(c, "orgId")
+	if !ok {
+		return
+	}
+	view, err := a.llm.OrgUsageOverview(currentUser(c).ID, orgID, c.Query("window"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
 func (a *App) handleOrgMemberOverview(c *gin.Context) {
 	orgID, ok := pathID(c, "orgId")
 	if !ok {

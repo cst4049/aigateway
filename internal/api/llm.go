@@ -1461,6 +1461,23 @@ func (a *App) handleSetMemberQuota(c *gin.Context) {
 	respond(c, http.StatusOK, view)
 }
 
+func (a *App) handleSetOrgQuota(c *gin.Context) {
+	orgID, ok := pathID(c, "orgId")
+	if !ok {
+		return
+	}
+	var req service.OrgQuotaSettingsInput
+	if !bindJSON(c, &req) {
+		return
+	}
+	view, err := a.llm.SetOrgQuotaSettings(currentUser(c), orgID, req, requestMeta(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
 // --- Administrator balance adjustments -----------------------------------
 
 type balanceRequest struct {

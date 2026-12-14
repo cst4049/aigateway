@@ -1069,6 +1069,62 @@ func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{QuotaMicros: 1}, testMeta)
 	requireCode(t, err, "quota_below_used")
 
+	// The organization quota is a separate allocation limit, not money: it
+	// bounds the sum of member allowances without touching the wallet.
+	settings, err := e.llm.SetOrgQuotaSettings(owner, org.ID, service.OrgQuotaSettingsInput{
+		QuotaCapMicros: 2 * service.MicrosPerCNY,
+	}, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, 2*service.MicrosPerCNY, settings.QuotaCapMicros)
+	require.Zero(t, settings.AllocatedMicros)
+	require.Equal(t, 2*service.MicrosPerCNY, settings.UnallocatedMicros)
+
+	// The wallet covers 3 CNY, but the cap only allows 2 CNY of allowances.
+	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{QuotaMicros: 3 * service.MicrosPerCNY}, testMeta)
+	requireCode(t, err, "org_quota_cap_exceeded")
+	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{QuotaMicros: 2 * service.MicrosPerCNY}, testMeta)
+	require.NoError(t, err)
+	quotaView, err = e.llm.OrgQuota(owner.ID, org.ID)
+	require.NoError(t, err)
+	require.Equal(t, 2*service.MicrosPerCNY, quotaView.AllocatedMicros)
+	require.Zero(t, quotaView.UnallocatedMicros)
+	require.Equal(t, service.MicrosPerCNY, quotaView.TotalUsedMicros)
+	require.False(t, quotaView.QuotaResetMonthly)
+	require.Nil(t, quotaView.UsagePeriodStart)
+
+	// The cap cannot be lowered below what members already hold.
+	_, err = e.llm.SetOrgQuotaSettings(owner, org.ID, service.OrgQuotaSettingsInput{QuotaCapMicros: service.MicrosPerCNY}, testMeta)
+	requireCode(t, err, "org_quota_cap_below_allocated")
+	_, err = e.llm.SetOrgQuotaSettings(member, org.ID, service.OrgQuotaSettingsInput{}, testMeta)
+	requireCode(t, err, "forbidden")
+
+	// With the monthly reset on, a new calendar month clears the consumed part
+	// of every member allowance so the configured amount is available again.
+	_, err = e.llm.SetOrgQuotaSettings(owner, org.ID, service.OrgQuotaSettingsInput{
+		QuotaCapMicros: 2 * service.MicrosPerCNY, QuotaResetMonthly: true,
+	}, testMeta)
+	require.NoError(t, err)
+	require.NoError(t, e.db.Model(&model.OrganizationMember{}).
+		Where("organization_id = ? AND user_id = ?", org.ID, member.ID).
+		Update("used_micros", service.MicrosPerCNY).Error)
+	require.NoError(t, e.db.Model(&model.Organization{}).Where("id = ?", org.ID).
+		Update("quota_reset_at", time.Now().AddDate(0, -1, 0)).Error)
+	resetView, err := e.llm.OrgQuota(owner.ID, org.ID)
+	require.NoError(t, err)
+	resetMember := int64(-1)
+	for _, item := range resetView.Members {
+		if item.UserID == member.ID {
+			resetMember = item.UsedMicros
+		}
+	}
+	require.Zero(t, resetMember, "a new month restores the member allowance")
+	require.True(t, resetView.QuotaResetMonthly)
+	require.NotNil(t, resetView.UsagePeriodStart)
+	require.NotNil(t, resetView.UsagePeriodEnd)
+	require.Zero(t, resetView.TotalUsedMicros)
+	require.NoError(t, e.db.First(&storedQuota, storedQuota.ID).Error)
+	require.Zero(t, storedQuota.UsedMicros)
+
 	// A personal token calling a platform model needs a personal balance.
 	personalToken, err := e.llm.CreateUserToken(member, service.TokenInput{Name: "My key"}, testMeta)
 	require.NoError(t, err)
@@ -3715,6 +3771,33 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, memberOverview.Calls)
 	require.Zero(t, memberOverview.BalanceMicros)
+
+	// The usage overview ranks active members by charged amount. A manager
+	// sees every member and a member only their own row.
+	usageOverview, err := e.llm.OrgUsageOverview(alice.ID, org.ID, "30d")
+	require.NoError(t, err)
+	require.Equal(t, "30d", usageOverview.Window)
+	require.Equal(t, int64(1), usageOverview.Calls)
+	require.Equal(t, int64(2000), usageOverview.ChargedMicros)
+	require.Len(t, usageOverview.Series, 30)
+	require.Len(t, usageOverview.Members, 2)
+	require.Equal(t, alice.ID, usageOverview.Members[0].UserID)
+	require.Equal(t, int64(1), usageOverview.Members[0].Calls)
+	require.Equal(t, int64(2000), usageOverview.Members[0].ChargedMicros)
+	require.Zero(t, usageOverview.Members[1].Calls)
+	require.Nil(t, usageOverview.CycleStart)
+	require.Nil(t, usageOverview.CycleEnd)
+
+	memberUsageOverview, err := e.llm.OrgUsageOverview(bob.ID, org.ID, "7d")
+	require.NoError(t, err)
+	require.Len(t, memberUsageOverview.Members, 1)
+	require.Equal(t, bob.ID, memberUsageOverview.Members[0].UserID)
+	require.Zero(t, memberUsageOverview.Calls)
+	require.Zero(t, memberUsageOverview.ChargedMicros)
+	_, err = e.llm.OrgUsageOverview(outsider.ID, org.ID, "7d")
+	requireCode(t, err, "not_org_member")
+	_, err = e.llm.OrgUsageOverview(alice.ID, org.ID, "1d")
+	requireCode(t, err, "invalid_window")
 
 	// Administrators can inspect every call and filter by organization.
 	allUsage, allTotal, err := e.llm.AdminUsage(e.platformAdmin, "", 0, 0, 1, 20)

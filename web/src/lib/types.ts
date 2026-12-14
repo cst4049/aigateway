@@ -554,8 +554,59 @@ export interface OrgQuota {
   can_manage: boolean
   balance_visible: boolean
   balance_micros: number
+  // The organization allowance pool is separate from the wallet balance. A
+  // zero cap means no organization-level limit is configured.
+  quota_cap_micros: number
+  allocated_micros: number
+  unallocated_micros: number
+  quota_reset_monthly: boolean
+  // Consumed part of all active member allowances. With the monthly reset it
+  // covers the current reset cycle only.
+  total_used_micros: number
+  usage_period_start?: string
+  usage_period_end?: string
   members: MemberQuota[]
   usage: UsageEntry[]
+}
+
+export interface MemberUsage {
+  user_id: number
+  username: string
+  display_name: string
+  role: OrgRole
+  unit_id?: number
+  unit_name?: string
+  calls: number
+  tokens: number
+  cost_micros: number
+  charged_micros: number
+  quota_micros: number
+  used_micros: number
+  remaining_micros: number
+}
+
+export interface OrgUsageOverview {
+  window: OverviewWindow
+  period_start: string
+  period_end: string
+  calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  cost_micros: number
+  charged_micros: number
+  distinct_models: number
+  series: UsagePoint[]
+  members: MemberUsage[]
+  quota_reset_monthly: boolean
+  cycle_start?: string
+  cycle_end?: string
+}
+
+export interface OrgQuotaSettings {
+  quota_cap_micros: number
+  allocated_micros: number
+  unallocated_micros: number
+  quota_reset_monthly: boolean
 }
 
 // Traffic control limits are inherited down a chain: a zero value means the

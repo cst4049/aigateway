@@ -42,6 +42,7 @@ export const queryKeys = {
   license: ['admin', 'license'] as const,
   menuPermissions: ['admin', 'permissions'] as const,
   orgQuota: (orgId: number) => ['org', orgId, 'quota'] as const,
+  orgUsageOverview: (orgId: number, window: string) => ['org', orgId, 'usage-overview', window] as const,
   memberships: ['memberships'] as const,
   applications: ['applications'] as const,
   org: (orgId: number) => ['org', orgId] as const,

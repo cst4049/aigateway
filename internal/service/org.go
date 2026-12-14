@@ -110,6 +110,16 @@ func (s *OrgService) View(userID, orgID int64) (*OrgView, error) {
 	if err != nil {
 		return nil, err
 	}
+	if quotaResetDue(org) {
+		if err := resetMemberUsageIfDue(s.db, orgID); err != nil {
+			return nil, err
+		}
+		// Reload the caller's allowance after the monthly reset was applied.
+		org, member, err = s.Access(userID, orgID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return s.buildView(s.db, org, member)
 }
 
