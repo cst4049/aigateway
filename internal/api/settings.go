@@ -56,10 +56,9 @@ func (a *App) handleGetSecuritySettings(c *gin.Context) {
 }
 
 type securitySettingsRequest struct {
-	SessionIdleMinutes   int    `json:"session_idle_minutes"`
-	SessionAbsoluteHours int    `json:"session_absolute_hours"`
-	MFAPolicy            string `json:"mfa_policy"`
-	CaptchaRequired      bool   `json:"captcha_required"`
+	SessionIdleMinutes   int  `json:"session_idle_minutes"`
+	SessionAbsoluteHours int  `json:"session_absolute_hours"`
+	CaptchaRequired      bool `json:"captcha_required"`
 }
 
 func (a *App) handleUpdateSecuritySettings(c *gin.Context) {
@@ -70,7 +69,6 @@ func (a *App) handleUpdateSecuritySettings(c *gin.Context) {
 	view, err := a.settings.UpdateSecurity(currentUser(c), service.SecurityInput{
 		SessionIdleMinutes:   req.SessionIdleMinutes,
 		SessionAbsoluteHours: req.SessionAbsoluteHours,
-		MFAPolicy:            req.MFAPolicy,
 		CaptchaRequired:      req.CaptchaRequired,
 	}, requestMeta(c))
 	if err != nil {

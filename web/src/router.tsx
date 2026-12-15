@@ -9,7 +9,6 @@ import { BrandDocumentTitle } from '@/components/brand'
 import { AppShell } from '@/components/app-shell'
 import { PublicShell } from '@/components/public-shell'
 import { LoginPage, RegisterPage, ChangePasswordPage } from '@/routes/auth'
-import { MFASetupPage } from '@/routes/mfa-setup'
 import { HomePage } from '@/routes/public/landing'
 import { ModelPlazaPage } from '@/routes/public/home'
 import { DocsPage } from '@/routes/public/docs'
@@ -186,11 +185,6 @@ const sessionLayoutRoute = createRoute({
     if (session.user.must_change_password && location.pathname !== '/change-password') {
       throw redirect({ to: '/change-password' })
     }
-    // An account the policy requires to use two-factor authentication may only
-    // reach the enrollment screen until the authenticator is active.
-    if (session.mfa_required && !session.mfa_enrolled && location.pathname !== '/mfa-setup' && location.pathname !== '/change-password') {
-      throw redirect({ to: '/mfa-setup' })
-    }
     return { session }
   },
   component: Outlet,
@@ -200,12 +194,6 @@ const changePasswordRoute = createRoute({
   getParentRoute: () => sessionLayoutRoute,
   path: '/change-password',
   component: ChangePasswordPage,
-})
-
-const mfaSetupRoute = createRoute({
-  getParentRoute: () => sessionLayoutRoute,
-  path: '/mfa-setup',
-  component: MFASetupPage,
 })
 
 function AppLayout() {
@@ -590,7 +578,6 @@ const routeTree = rootRoute.addChildren([
   publicLayoutRoute.addChildren([homeRoute, modelPlazaRoute, docsRoute, modelTrialRoute, routeTrialRoute, publicCompareRoute]),
   sessionLayoutRoute.addChildren([
     changePasswordRoute,
-    mfaSetupRoute,
     appLayoutRoute.addChildren([
       dashboardRoute,
       organizationsRoute,

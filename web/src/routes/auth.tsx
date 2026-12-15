@@ -8,7 +8,7 @@ import { useTranslation } from 'react-i18next'
 import { Building2, KeyRound, LockKeyhole, RefreshCw, ShieldCheck } from 'lucide-react'
 import { api, ApiError, setCSRFToken } from '@/lib/api'
 import { rememberSession, useAuthConfig } from '@/lib/queries'
-import type { CaptchaChallenge, LoginResponse, SessionResponse } from '@/lib/types'
+import type { CaptchaChallenge, SessionResponse } from '@/lib/types'
 import { BrandCopyright, BrandIcon, useBrandName } from '@/components/brand'
 import { PublicAccountControl } from '@/components/site-header'
 import { AppTopBar } from '@/components/top-bar'
@@ -80,21 +80,13 @@ const loginSchema = z.object({
 
 type LoginValues = z.infer<typeof loginSchema>
 
-const mfaSchema = z.object({
-  code: z.string().min(1, 'Enter a verification code'),
-})
-
-type MFAValues = z.infer<typeof mfaSchema>
-
 export function LoginPage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [formError, setFormError] = useState<string | null>(null)
-  const [challenge, setChallenge] = useState<{ token: string; expiresIn: number } | null>(null)
   const [captchaNonce, setCaptchaNonce] = useState(0)
   const form = useForm<LoginValues>({ resolver: zodResolver(loginSchema), defaultValues: { username: '', password: '', captcha_code: '' } })
-  const mfaForm = useForm<MFAValues>({ resolver: zodResolver(mfaSchema), defaultValues: { code: '' } })
   const authConfig = useAuthConfig()
   const captchaRequired = authConfig.data?.captcha_required ?? false
 
@@ -121,7 +113,7 @@ export function LoginPage() {
 
   const login = useMutation({
     mutationFn: (values: LoginValues) =>
-      api<LoginResponse>('/auth/login', {
+      api<SessionResponse>('/auth/login', {
         method: 'POST',
         body: {
           username: values.username,
@@ -131,12 +123,6 @@ export function LoginPage() {
         },
       }),
     onSuccess: (result) => {
-      if ('challenge_token' in result) {
-        setChallenge({ token: result.challenge_token, expiresIn: result.expires_in })
-        mfaForm.reset()
-        form.reset({ username: form.getValues('username'), password: '', captcha_code: '' })
-        return
-      }
       finish(result)
     },
     onError: (error) => {
@@ -152,68 +138,6 @@ export function LoginPage() {
       notifyError(error)
     },
   })
-
-  const verify = useMutation({
-    mutationFn: (values: MFAValues) =>
-      api<SessionResponse>('/auth/mfa/verify', {
-        method: 'POST',
-        body: { challenge_token: challenge?.token ?? '', code: values.code },
-      }),
-    onSuccess: (session) => {
-      setChallenge(null)
-      finish(session)
-    },
-    onError: (error) => {
-      if (error instanceof ApiError) {
-        if (error.code === 'invalid_mfa_code') {
-          mfaForm.setError('code', { message: error.message })
-        } else if (error.code === 'mfa_challenge_expired') {
-          setChallenge(null)
-          mfaForm.reset()
-          setFormError(error.message)
-        }
-      }
-      notifyError(error)
-    },
-  })
-
-  if (challenge) {
-    return (
-      <AuthLayout
-        title={t('Two-factor verification')}
-        subtitle={t('Enter the 6-digit code from your authenticator app, or one of your recovery codes.')}
-        footer={
-          <button
-            type="button"
-            className="font-medium text-primary hover:underline"
-            onClick={() => {
-              setChallenge(null)
-              setFormError(null)
-              mfaForm.reset()
-            }}
-          >
-            {t('Back to sign in')}
-          </button>
-        }
-      >
-        <form className="space-y-4" onSubmit={mfaForm.handleSubmit((values) => verify.mutate(values))} noValidate>
-          <Field
-            label={t('Verification code')}
-            htmlFor="login-mfa-code"
-            hint={t('The verification expires in {{seconds}} seconds.', { seconds: challenge.expiresIn })}
-            error={mfaForm.formState.errors.code?.message ? t(mfaForm.formState.errors.code.message) : undefined}
-          >
-            <Input id="login-mfa-code" autoComplete="one-time-code" autoFocus {...mfaForm.register('code')} />
-          </Field>
-          {formError ? <FieldError message={t(formError)} /> : null}
-          <Button type="submit" className="w-full" loading={verify.isPending}>
-            <ShieldCheck className="size-4" aria-hidden="true" />
-            {t('Verify and sign in')}
-          </Button>
-        </form>
-      </AuthLayout>
-    )
-  }
 
   return (
     <AuthLayout

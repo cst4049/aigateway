@@ -43,10 +43,9 @@ const (
 	// enforced by the auth service on every request.
 	settingSessionIdleMinutes   = "session_idle_minutes"
 	settingSessionAbsoluteHours = "session_absolute_hours"
-	settingMFAPolicy            = "mfa_policy"
 	// settingCaptchaRequired turns on the graphical captcha on the sign-in
-	// form. It is the lightweight sign-in verification option offered next to
-	// leaving the extra check off.
+	// form. It is the only additional sign-in verification this platform
+	// offers.
 	settingCaptchaRequired = "login_captcha_required"
 
 	// Password policy settings. Character-class requirements are off by
@@ -61,12 +60,6 @@ const (
 	// Public email self-registration is off by default. It requires a working
 	// SMTP configuration before it can be enabled.
 	settingRegistrationEmailEnabled = "registration_email_enabled"
-
-	// MFAPolicyOptional lets accounts enroll at will. The required policies
-	// make enrollment mandatory for staff accounts or for every account.
-	MFAPolicyOptional      = "optional"
-	MFAPolicyRequiredStaff = "required_staff"
-	MFAPolicyRequiredAll   = "required_all"
 
 	settingBrandingNameZh    = "branding_name_zh"
 	settingBrandingNameEn    = "branding_name_en"
@@ -134,16 +127,14 @@ type SettingsInput struct {
 // SecurityView is the login-security configuration shared by the settings
 // editor and the auth service.
 type SecurityView struct {
-	SessionIdleMinutes   int    `json:"session_idle_minutes"`
-	SessionAbsoluteHours int    `json:"session_absolute_hours"`
-	MFAPolicy            string `json:"mfa_policy"`
-	CaptchaRequired      bool   `json:"captcha_required"`
+	SessionIdleMinutes   int  `json:"session_idle_minutes"`
+	SessionAbsoluteHours int  `json:"session_absolute_hours"`
+	CaptchaRequired      bool `json:"captcha_required"`
 }
 
 type SecurityInput struct {
 	SessionIdleMinutes   int
 	SessionAbsoluteHours int
-	MFAPolicy            string
 	CaptchaRequired      bool
 }
 
@@ -247,7 +238,6 @@ func New(db *gorm.DB, audit *common.AuditService, maxOrgs, trialDailyLimit, tria
 		security: SecurityView{
 			SessionIdleMinutes:   idleMinutes,
 			SessionAbsoluteHours: absoluteHours,
-			MFAPolicy:            MFAPolicyOptional,
 			CaptchaRequired:      false,
 		},
 		password: PasswordView{
@@ -337,14 +327,6 @@ func (s *Service) apply(key, value string, roleMenuVersion int) {
 	case settingDefaultModelRoutingStrategy:
 		// Retained so databases written before the routing policy rework keep
 		// loading; automatic routing is now the fixed fallback.
-		return
-	case settingMFAPolicy:
-		policy := strings.TrimSpace(value)
-		if !validMFAPolicy(policy) {
-			log.Printf("ignore invalid system setting %s=%q", key, value)
-			return
-		}
-		s.security.MFAPolicy = policy
 		return
 	case settingPasswordRequireLetter, settingPasswordRequireDigit, settingPasswordRequireSymbol,
 		settingPasswordAllowChinese, settingRegistrationEmailEnabled, settingCaptchaRequired:
@@ -480,34 +462,8 @@ func (s *Service) SessionAbsoluteTTL() time.Duration {
 	return time.Duration(s.Security().SessionAbsoluteHours) * time.Hour
 }
 
-func (s *Service) MFAPolicy() string {
-	return s.Security().MFAPolicy
-}
-
 func (s *Service) CaptchaRequired() bool {
 	return s.Security().CaptchaRequired
-}
-
-// MFARequiredForRole reports whether the current policy makes two-factor
-// authentication mandatory for the given platform role.
-func (s *Service) MFARequiredForRole(role string) bool {
-	switch s.MFAPolicy() {
-	case MFAPolicyRequiredAll:
-		return true
-	case MFAPolicyRequiredStaff:
-		return model.IsStaffRole(role)
-	default:
-		return false
-	}
-}
-
-func validMFAPolicy(policy string) bool {
-	switch policy {
-	case MFAPolicyOptional, MFAPolicyRequiredStaff, MFAPolicyRequiredAll:
-		return true
-	default:
-		return false
-	}
 }
 
 // Password returns the current password policy.
@@ -682,20 +638,14 @@ func (s *Service) UpdateSecurity(actor *model.User, input SecurityInput, meta co
 	if input.SessionIdleMinutes > input.SessionAbsoluteHours*60 {
 		return nil, common.NewFieldError(400, "invalid_session_idle", "The idle timeout cannot be longer than the absolute session lifetime", map[string]string{"session_idle_minutes": "Must not exceed the absolute lifetime"})
 	}
-	policy := strings.TrimSpace(input.MFAPolicy)
-	if !validMFAPolicy(policy) {
-		return nil, common.NewFieldError(400, "invalid_mfa_policy", "Choose a supported multi-factor policy", map[string]string{"mfa_policy": "Choose a supported policy"})
-	}
 	view := SecurityView{
 		SessionIdleMinutes:   input.SessionIdleMinutes,
 		SessionAbsoluteHours: input.SessionAbsoluteHours,
-		MFAPolicy:            policy,
 		CaptchaRequired:      input.CaptchaRequired,
 	}
 	rows := []model.SystemSetting{
 		{Key: settingSessionIdleMinutes, Value: strconv.Itoa(view.SessionIdleMinutes)},
 		{Key: settingSessionAbsoluteHours, Value: strconv.Itoa(view.SessionAbsoluteHours)},
-		{Key: settingMFAPolicy, Value: view.MFAPolicy},
 		{Key: settingCaptchaRequired, Value: strconv.FormatBool(view.CaptchaRequired)},
 	}
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
@@ -714,7 +664,6 @@ func (s *Service) UpdateSecurity(actor *model.User, input SecurityInput, meta co
 	s.audit.Record(actor, nil, "settings.security_update", "settings", "login_security", map[string]any{
 		"session_idle_minutes":   view.SessionIdleMinutes,
 		"session_absolute_hours": view.SessionAbsoluteHours,
-		"mfa_policy":             view.MFAPolicy,
 		"captcha_required":       view.CaptchaRequired,
 	}, meta)
 	return &view, nil

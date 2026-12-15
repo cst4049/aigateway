@@ -279,16 +279,13 @@ func TestLoginSessionRotationAndRevocation(t *testing.T) {
 	user := e.register(t, "sessionuser")
 
 	requireCode(t, func() error {
-		_, _, err := e.auth.Login("sessionuser", "wrong-password", testMeta)
+		_, err := e.auth.Login("sessionuser", "wrong-password", testMeta)
 		return err
 	}(), "invalid_credentials")
 
-	loggedIn, challenge, err := e.auth.Login("sessionuser", "Password123!", testMeta)
+	loggedIn, err := e.auth.Login("sessionuser", "Password123!", testMeta)
 	if err != nil {
 		t.Fatalf("login: %v", err)
-	}
-	if challenge != "" {
-		t.Fatalf("unexpected MFA challenge for an account without MFA")
 	}
 	raw, _, err := e.auth.CreateSession(loggedIn, testMeta)
 	if err != nil {
@@ -323,69 +320,6 @@ func TestLoginSessionRotationAndRevocation(t *testing.T) {
 	}
 }
 
-func TestMFALoginEnrollmentReplayAndRecoveryCodes(t *testing.T) {
-	e := setupEnv(t)
-	user := e.register(t, "mfauser")
-
-	secret, otpauth, err := e.auth.BeginMFAEnrollment(user, "Password123!", testMeta)
-	require.NoError(t, err)
-	require.Contains(t, otpauth, "otpauth://totp/")
-	require.NotEmpty(t, secret)
-
-	// A wrong code must not activate MFA.
-	_, err = e.auth.ConfirmMFAEnrollment(user, "000000", "current-session", testMeta)
-	requireCode(t, err, "invalid_mfa_code")
-
-	enrollCode, err := security.TOTPCode(secret, time.Now())
-	require.NoError(t, err)
-	recoveryCodes, err := e.auth.ConfirmMFAEnrollment(user, enrollCode, "current-session", testMeta)
-	require.NoError(t, err)
-	require.Len(t, recoveryCodes, security.RecoveryCodeCount)
-
-	// The password step now returns a challenge and no account session.
-	_, challenge, err := e.auth.Login("mfauser", "Password123!", testMeta)
-	require.NoError(t, err)
-	require.NotEmpty(t, challenge)
-
-	// The enrollment code is already consumed for its time step.
-	_, err = e.auth.CompleteMFAChallenge(challenge, enrollCode, testMeta)
-	requireCode(t, err, "invalid_mfa_code")
-
-	// A code from the next step completes the sign-in and yields a session.
-	nextCode, err := security.TOTPCode(secret, time.Now().Add(30*time.Second))
-	require.NoError(t, err)
-	loggedIn, err := e.auth.CompleteMFAChallenge(challenge, nextCode, testMeta)
-	require.NoError(t, err)
-	raw, _, err := e.auth.CreateSession(loggedIn, testMeta)
-	require.NoError(t, err)
-	_, _, err = e.auth.ResolveSession(raw)
-	require.NoError(t, err)
-
-	// The same challenge is single use, and the same TOTP step cannot replay.
-	_, err = e.auth.CompleteMFAChallenge(challenge, nextCode, testMeta)
-	requireCode(t, err, "mfa_challenge_expired")
-	_, replayChallenge, err := e.auth.Login("mfauser", "Password123!", testMeta)
-	require.NoError(t, err)
-	require.NotEmpty(t, replayChallenge)
-	_, err = e.auth.CompleteMFAChallenge(replayChallenge, nextCode, testMeta)
-	requireCode(t, err, "invalid_mfa_code")
-
-	// A recovery code signs in once and is then removed.
-	_, recoveryChallenge, err := e.auth.Login("mfauser", "Password123!", testMeta)
-	require.NoError(t, err)
-	_, err = e.auth.CompleteMFAChallenge(recoveryChallenge, recoveryCodes[0], testMeta)
-	require.NoError(t, err)
-	_, reusedChallenge, err := e.auth.Login("mfauser", "Password123!", testMeta)
-	require.NoError(t, err)
-	_, err = e.auth.CompleteMFAChallenge(reusedChallenge, recoveryCodes[0], testMeta)
-	requireCode(t, err, "invalid_mfa_code")
-
-	var auditEntry model.AuditLog
-	require.NoError(t, e.db.Where("action = ? AND target_id = ?", "auth.mfa_enabled", fmt.Sprintf("%d", user.ID)).First(&auditEntry).Error)
-	require.NotContains(t, auditEntry.Metadata, secret)
-	require.NotContains(t, auditEntry.Metadata, recoveryCodes[0])
-}
-
 func TestLoginSecuritySettingsChangeSessionsAndPolicy(t *testing.T) {
 	e := setupEnv(t)
 	user := e.register(t, "securityuser")
@@ -396,7 +330,6 @@ func TestLoginSecuritySettingsChangeSessionsAndPolicy(t *testing.T) {
 		_, err := e.settings.UpdateSecurity(user, service.SecurityInput{
 			SessionIdleMinutes:   30,
 			SessionAbsoluteHours: 2,
-			MFAPolicy:            service.MFAPolicyOptional,
 		}, testMeta)
 		return err
 	}(), "forbidden")
@@ -404,15 +337,12 @@ func TestLoginSecuritySettingsChangeSessionsAndPolicy(t *testing.T) {
 	view, err := e.settings.UpdateSecurity(e.platformAdmin, service.SecurityInput{
 		SessionIdleMinutes:   60,
 		SessionAbsoluteHours: 24,
-		MFAPolicy:            service.MFAPolicyRequiredStaff,
 	}, testMeta)
 	require.NoError(t, err)
 	require.Equal(t, 60, view.SessionIdleMinutes)
 	require.Equal(t, 24, view.SessionAbsoluteHours)
 	require.Equal(t, time.Hour, e.settings.SessionIdleTTL())
 	require.Equal(t, 24*time.Hour, e.settings.SessionAbsoluteTTL())
-	require.True(t, e.settings.MFARequiredForRole(model.RoleAdmin))
-	require.False(t, e.settings.MFARequiredForRole(model.RoleNormal))
 
 	// A shortened absolute lifetime retires a session created under the old
 	// setting even though its stored expiry is still in the future.
@@ -431,7 +361,6 @@ func TestLoginSecuritySettingsChangeSessionsAndPolicy(t *testing.T) {
 	_, err = e.settings.UpdateSecurity(e.platformAdmin, service.SecurityInput{
 		SessionIdleMinutes:   90,
 		SessionAbsoluteHours: 1,
-		MFAPolicy:            service.MFAPolicyOptional,
 	}, testMeta)
 	requireCode(t, err, "invalid_session_idle")
 }
@@ -463,9 +392,8 @@ func TestAdminCreateUser(t *testing.T) {
 		require.True(t, view.MustChangePassword)
 		require.Zero(t, view.OrganizationCount)
 
-		created, challenge, err := e.auth.Login("newuser", "InitPass123!", testMeta)
+		created, err := e.auth.Login("newuser", "InitPass123!", testMeta)
 		require.NoError(t, err)
-		require.Empty(t, challenge)
 		require.True(t, created.MustChangePassword, "admin-created accounts must change password on first login")
 
 		var entry model.AuditLog

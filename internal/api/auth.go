@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -34,12 +33,6 @@ type sessionResponse struct {
 	MaxOrgs            int                      `json:"max_orgs"`
 	MenuPermissions    []string                 `json:"menu_permissions"`
 	OrgMenuPermissions []string                 `json:"org_menu_permissions"`
-	// MFARequired reports whether the current policy demands two-factor
-	// authentication for this account; MFAEnrolled reports whether it is
-	// already active. The console redirects an enrolled-less required account
-	// to the enrollment screen.
-	MFARequired bool `json:"mfa_required"`
-	MFAEnrolled bool `json:"mfa_enrolled"`
 	// PasswordExpired is advisory only: the console shows a reminder to change
 	// the password, but the account is never blocked on this basis.
 	PasswordExpired bool `json:"password_expired"`
@@ -73,8 +66,6 @@ func (a *App) buildSessionResponse(user *model.User, raw string) (*sessionRespon
 		MaxOrgs:            int(a.settings.MaxOrgs()),
 		MenuPermissions:    a.settings.MenuPermissionsForRole(user.Role),
 		OrgMenuPermissions: a.settings.OrgMenuPermissions(),
-		MFARequired:        a.settings.MFARequiredForRole(user.Role),
-		MFAEnrolled:        user.MFAEnabled,
 		PasswordExpired:    a.settings.PasswordExpired(user),
 	}, nil
 }
@@ -202,22 +193,12 @@ func (a *App) handleLogin(c *gin.Context) {
 		fail(c, service.ErrRateLimited)
 		return
 	}
-	user, challenge, err := a.auth.Login(req.Username, req.Password, meta)
+	user, err := a.auth.Login(req.Username, req.Password, meta)
 	if err != nil {
 		fail(c, err)
 		return
 	}
 	a.limiter.Reset(userKey)
-	if challenge != "" {
-		// The password was correct but the account has two-factor
-		// authentication. No session cookie is issued yet.
-		respond(c, http.StatusOK, gin.H{
-			"mfa_required":    true,
-			"challenge_token": challenge,
-			"expires_in":      300,
-		})
-		return
-	}
 	raw, session, err := a.auth.CreateSession(user, meta)
 	if err != nil {
 		fail(c, err)
@@ -230,111 +211,6 @@ func (a *App) handleLogin(c *gin.Context) {
 		return
 	}
 	respond(c, http.StatusOK, payload)
-}
-
-// handleVerifyMFA completes a two-factor sign-in after the password step.
-func (a *App) handleVerifyMFA(c *gin.Context) {
-	var req struct {
-		ChallengeToken string `json:"challenge_token"`
-		Code           string `json:"code"`
-	}
-	if !bindJSON(c, &req) {
-		return
-	}
-	meta := requestMeta(c)
-	if !a.limiter.Allow("mfa-ip:"+meta.IP, 30, 10*time.Minute) {
-		fail(c, service.ErrRateLimited)
-		return
-	}
-	challengeKey := "mfa-challenge:" + security.SHA256Hex(req.ChallengeToken)
-	if !a.limiter.Allow(challengeKey, 10, 10*time.Minute) {
-		fail(c, service.ErrRateLimited)
-		return
-	}
-	user, err := a.auth.CompleteMFAChallenge(req.ChallengeToken, req.Code, meta)
-	if err != nil {
-		fail(c, err)
-		return
-	}
-	a.limiter.Reset(challengeKey)
-	raw, session, err := a.auth.CreateSession(user, meta)
-	if err != nil {
-		fail(c, err)
-		return
-	}
-	a.setSessionCookie(c, raw, session.ExpiresAt)
-	payload, err := a.buildSessionResponse(user, raw)
-	if err != nil {
-		fail(c, err)
-		return
-	}
-	respond(c, http.StatusOK, payload)
-}
-
-// handleBeginMFASetup re-authenticates the account and returns a new TOTP
-// secret to add to an authenticator application.
-func (a *App) handleBeginMFASetup(c *gin.Context) {
-	var req struct {
-		Password string `json:"password"`
-	}
-	if !bindJSON(c, &req) {
-		return
-	}
-	user := currentUser(c)
-	if !a.limiter.Allow("mfa-setup:"+strconv.FormatInt(user.ID, 10), 10, 10*time.Minute) {
-		fail(c, service.ErrRateLimited)
-		return
-	}
-	secret, otpauth, err := a.auth.BeginMFAEnrollment(user, req.Password, requestMeta(c))
-	if err != nil {
-		fail(c, err)
-		return
-	}
-	respond(c, http.StatusOK, gin.H{"secret": secret, "otpauth_url": otpauth})
-}
-
-// handleConfirmMFASetup activates MFA after the account proves it can generate
-// a valid code. Recovery codes are returned exactly once.
-func (a *App) handleConfirmMFASetup(c *gin.Context) {
-	var req struct {
-		Code string `json:"code"`
-	}
-	if !bindJSON(c, &req) {
-		return
-	}
-	session := currentSession(c)
-	user := currentUser(c)
-	if !a.limiter.Allow("mfa-enable:"+strconv.FormatInt(user.ID, 10), 10, 10*time.Minute) {
-		fail(c, service.ErrRateLimited)
-		return
-	}
-	codes, err := a.auth.ConfirmMFAEnrollment(user, req.Code, session.ID, requestMeta(c))
-	if err != nil {
-		fail(c, err)
-		return
-	}
-	respond(c, http.StatusOK, gin.H{"recovery_codes": codes})
-}
-
-func (a *App) handleDisableMFA(c *gin.Context) {
-	var req struct {
-		Password string `json:"password"`
-		Code     string `json:"code"`
-	}
-	if !bindJSON(c, &req) {
-		return
-	}
-	session := currentSession(c)
-	user := currentUser(c)
-	if !a.limiter.Allow("mfa-disable:"+strconv.FormatInt(user.ID, 10), 10, 10*time.Minute) {
-		fail(c, service.ErrRateLimited)
-		return
-	}
-	if err := a.auth.DisableMFA(user, req.Password, req.Code, session.ID, requestMeta(c)); err != nil {
-		fail(c, err)
-		return
-	}
-	respond(c, http.StatusOK, gin.H{"ok": true})
 }
 
 func (a *App) handleSession(c *gin.Context) {

@@ -1,5 +1,4 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useForm, type UseFormRegisterReturn } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -17,17 +16,15 @@ import {
   UserPlus,
 } from 'lucide-react'
 import { api } from '@/lib/api'
-import { queryKeys, useSession } from '@/lib/queries'
+import { queryKeys } from '@/lib/queries'
 import { notifyError, notifySuccess } from '@/lib/notify'
 import { formatDateTime } from '@/lib/format'
 import type {
   LicenseState,
   LicenseStatus,
-  MFAPolicy,
   PasswordPolicySettings,
   RegistrationSettings,
   SecuritySettings,
-  SessionResponse,
 } from '@/lib/types'
 import {
   Badge,
@@ -103,7 +100,6 @@ const securitySchema = z
   .object({
     session_idle_minutes: z.number({ message: 'Enter a number' }).int().min(5, 'Use 5-10080 minutes').max(10080, 'Use 5-10080 minutes'),
     session_absolute_hours: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-8760 hours').max(8760, 'Use 1-8760 hours'),
-    mfa_policy: z.enum(['optional', 'required_staff', 'required_all']),
     captcha_mode: z.enum(['off', 'captcha']),
   })
   .refine((values) => values.session_idle_minutes <= values.session_absolute_hours * 60, {
@@ -115,15 +111,9 @@ type SecurityValues = z.infer<typeof securitySchema>
 
 const number = (value: unknown) => (value === '' || value === null ? 0 : Number(value))
 
-function policyRequiresRole(policy: MFAPolicy) {
-  return policy !== 'optional'
-}
-
 function LoginSecurityPanel() {
   const { t } = useTranslation()
-  const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const session = useSession()
 
   const settings = useQuery({
     queryKey: queryKeys.securitySettings,
@@ -132,7 +122,7 @@ function LoginSecurityPanel() {
 
   const form = useForm<SecurityValues>({
     resolver: zodResolver(securitySchema),
-    defaultValues: { session_idle_minutes: 480, session_absolute_hours: 168, mfa_policy: 'optional', captcha_mode: 'off' },
+    defaultValues: { session_idle_minutes: 480, session_absolute_hours: 168, captcha_mode: 'off' },
   })
 
   useEffect(() => {
@@ -140,7 +130,6 @@ function LoginSecurityPanel() {
     form.reset({
       session_idle_minutes: settings.data.session_idle_minutes,
       session_absolute_hours: settings.data.session_absolute_hours,
-      mfa_policy: settings.data.mfa_policy,
       captcha_mode: settings.data.captcha_required ? 'captcha' : 'off',
     })
   }, [settings.data, form])
@@ -152,30 +141,19 @@ function LoginSecurityPanel() {
         body: {
           session_idle_minutes: values.session_idle_minutes,
           session_absolute_hours: values.session_absolute_hours,
-          mfa_policy: values.mfa_policy,
           captcha_required: values.captcha_mode === 'captcha',
         },
       }),
     onSuccess: (view) => {
       queryClient.setQueryData(queryKeys.securitySettings, view)
-      const requires = policyRequiresRole(view.mfa_policy)
-      queryClient.setQueryData<SessionResponse>(queryKeys.session, (current) =>
-        current ? { ...current, mfa_required: requires } : current,
-      )
       notifySuccess(t('Settings saved'))
-      void queryClient.invalidateQueries({ queryKey: queryKeys.session })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.publicSession })
       void queryClient.invalidateQueries({ queryKey: queryKeys.authConfig })
-      if (requires && !session.data?.mfa_enrolled) {
-        void navigate({ to: '/mfa-setup' })
-      }
     },
     onError: (error) => {
       notifyError(error)
     },
   })
 
-  const policy = form.watch('mfa_policy')
   const captchaMode = form.watch('captcha_mode')
 
   if (settings.isPending) {
@@ -240,34 +218,6 @@ function LoginSecurityPanel() {
             <Save className="size-4" aria-hidden="true" />
             {t('Save changes')}
           </Button>
-        </CardBody>
-      </Card>
-
-      <Card className="xl:col-span-2">
-        <CardHeader
-          title={t('Authenticator app (TOTP)')}
-          description={t('Require an authenticator app in addition to the password at sign-in.')}
-        />
-        <CardBody className="space-y-4">
-          <Field
-            label={t('Policy')}
-            htmlFor="security-mfa-policy"
-            hint={t('Accounts that must enroll are asked to do so when they next sign in.')}
-            error={form.formState.errors.mfa_policy?.message ? t(form.formState.errors.mfa_policy.message) : undefined}
-          >
-            <Select id="security-mfa-policy" {...form.register('mfa_policy')}>
-              <option value="optional">{t('Optional')}</option>
-              <option value="required_staff">{t('Required for staff')}</option>
-              <option value="required_all">{t('Required for everyone')}</option>
-            </Select>
-          </Field>
-          <p className="rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground">
-            {policy === 'required_all'
-              ? t('Every account must enable two-factor authentication. Accounts without it can only reach the enrollment and password-change screens.')
-              : policy === 'required_staff'
-                ? t('Operations administrators and platform administrators must enable two-factor authentication. Other accounts may opt in.')
-                : t('Two-factor authentication is optional. Accounts can enable or disable it from their profile.')}
-          </p>
         </CardBody>
       </Card>
     </form>

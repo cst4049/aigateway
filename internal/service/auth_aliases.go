@@ -2,7 +2,7 @@ package service
 
 import "org-portal/internal/service/auth"
 
-// Sign-in, registration, sessions and multi-factor authentication.
+// Sign-in, registration and sessions.
 type AuthService = auth.Service
 
 var (

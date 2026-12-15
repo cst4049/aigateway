@@ -81,11 +81,6 @@ async function requestEnvelope<T>(path: string, options: RequestOptions = {}): P
         window.location.assign('/login')
       }
     }
-    // The policy requires two-factor authentication but this account has not
-    // enrolled yet. Every secured call returns this until enrollment finishes.
-    if (error?.code === 'mfa_enrollment_required' && window.location.pathname !== '/mfa-setup') {
-      window.location.assign('/mfa-setup')
-    }
     throw new ApiError(response.status, error?.code ?? 'http_error', error?.message ?? response.statusText, error?.fields)
   }
 

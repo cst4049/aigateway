@@ -35,20 +35,8 @@ export interface SessionResponse {
   max_orgs: number
   menu_permissions: string[]
   org_menu_permissions: string[]
-  mfa_required: boolean
-  mfa_enrolled: boolean
   password_expired: boolean
 }
-
-// The password step returns either a completed session or a short-lived
-// challenge that must be finished with an authenticator or recovery code.
-export interface MFAChallengeResponse {
-  mfa_required: true
-  challenge_token: string
-  expires_in: number
-}
-
-export type LoginResponse = SessionResponse | MFAChallengeResponse
 
 export interface SessionInfo {
   id: string
@@ -847,12 +835,9 @@ export interface Branding {
   copyright: string
 }
 
-export type MFAPolicy = 'optional' | 'required_staff' | 'required_all'
-
 export interface SecuritySettings {
   session_idle_minutes: number
   session_absolute_hours: number
-  mfa_policy: MFAPolicy
   captcha_required: boolean
 }
 
@@ -938,13 +923,4 @@ export interface LicenseState {
   clock_tampered: boolean
   server_time: string
   expires_in_days: number
-}
-
-export interface MFASetupResponse {
-  secret: string
-  otpauth_url: string
-}
-
-export interface MFAEnableResponse {
-  recovery_codes: string[]
 }

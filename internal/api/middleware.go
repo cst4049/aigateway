@@ -178,20 +178,6 @@ func (a *App) requirePasswordChanged() gin.HandlerFunc {
 	}
 }
 
-// requireMFAEnrolled keeps an account that must use two-factor authentication
-// inside the session-level endpoints until enrollment is complete. The
-// enrollment endpoints live outside this guard so they stay reachable.
-func (a *App) requireMFAEnrolled() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		user := currentUser(c)
-		if user != nil && !user.MFAEnabled && a.settings.MFARequiredForRole(user.Role) {
-			fail(c, service.ErrMFAEnrollmentNeeded)
-			return
-		}
-		c.Next()
-	}
-}
-
 func (a *App) requireStaff() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		user := currentUser(c)

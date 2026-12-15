@@ -41,16 +41,11 @@ type Service struct {
 	cfg      config.Config
 	audit    *common.AuditService
 	settings *settingspkg.Service
-	box      *security.SecretBox
 	mailer   common.Mailer
 }
 
 func New(db *gorm.DB, cfg config.Config, audit *common.AuditService, settings *settingspkg.Service, mailer common.Mailer) *Service {
-	box, err := security.NewSecretBox(cfg.EncryptionKey)
-	if err != nil {
-		log.Printf("initialize MFA secret box: %v", err)
-	}
-	return &Service{db: db, cfg: cfg, audit: audit, settings: settings, box: box, mailer: mailer}
+	return &Service{db: db, cfg: cfg, audit: audit, settings: settings, mailer: mailer}
 }
 
 func (s *Service) sessionIdleTTL() time.Duration {
@@ -352,42 +347,32 @@ func (s *Service) VerifyCaptcha(id, answer string) error {
 	return nil
 }
 
-// Login verifies the password. When the account has two-factor authentication
-// enabled it returns a single-use challenge token instead of completing the
-// sign-in; the caller must then call CompleteMFAChallenge. An empty challenge
-// token means authentication is complete.
-func (s *Service) Login(username, password string, meta common.RequestMeta) (*model.User, string, error) {
+// Login verifies the password and completes the sign-in.
+func (s *Service) Login(username, password string, meta common.RequestMeta) (*model.User, error) {
 	username = common.NormalizeUsername(username)
 	var user model.User
 	err := s.db.Where("username = ?", username).First(&user).Error
 	if err != nil {
 		security.VerifyDummy(password)
 		s.audit.Record(nil, nil, "auth.login_failed", "user", "", map[string]any{"username": username}, meta)
-		return nil, "", common.ErrInvalidCredentials
+		return nil, common.ErrInvalidCredentials
 	}
 	ok, verifyErr := security.VerifyPassword(user.PasswordHash, password)
 	if verifyErr != nil || !ok {
 		s.audit.Record(&user, nil, "auth.login_failed", "user", uuidShort(user.ID), nil, meta)
-		return nil, "", common.ErrInvalidCredentials
+		return nil, common.ErrInvalidCredentials
 	}
 	if user.Status != model.UserStatusActive {
 		s.audit.Record(&user, nil, "auth.login_failed", "user", uuidShort(user.ID), map[string]any{"reason": "disabled"}, meta)
-		return nil, "", common.NewError(403, "user_disabled", "This account has been disabled")
-	}
-	if user.MFAEnabled {
-		challenge, err := s.createMFAChallenge(&user, meta)
-		if err != nil {
-			return nil, "", err
-		}
-		return &user, challenge, nil
+		return nil, common.NewError(403, "user_disabled", "This account has been disabled")
 	}
 	now := time.Now()
 	if err := s.db.Model(&user).Update("last_login_at", now).Error; err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	user.LastLoginAt = &now
 	s.audit.Record(&user, nil, "auth.login", "user", uuidShort(user.ID), map[string]any{"method": "password"}, meta)
-	return &user, "", nil
+	return &user, nil
 }
 
 func (s *Service) CreateSession(user *model.User, meta common.RequestMeta) (string, *model.Session, error) {

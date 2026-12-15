@@ -31,12 +31,6 @@ var (
 	ErrLastOwner                 = common.ErrLastOwner
 	ErrRateLimited               = common.ErrRateLimited
 	ErrPayloadUnavailable        = common.ErrPayloadUnavailable
-	ErrMFAEnrollmentNeeded       = common.ErrMFAEnrollmentNeeded
-	ErrInvalidMFACode            = common.ErrInvalidMFACode
-	ErrMFAChallengeExpired       = common.ErrMFAChallengeExpired
-	ErrMFAAlreadyEnabled         = common.ErrMFAAlreadyEnabled
-	ErrMFANotEnabled             = common.ErrMFANotEnabled
-	ErrMFARequiredByPolicy       = common.ErrMFARequiredByPolicy
 	ErrInvalidCaptcha            = common.ErrInvalidCaptcha
 	ErrCaptchaRequired           = common.ErrCaptchaRequired
 	ErrRegistrationDisabled      = common.ErrRegistrationDisabled

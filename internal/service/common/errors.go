@@ -39,12 +39,6 @@ var (
 	ErrLastOwner            = NewError(400, "last_owner", "Transfer ownership before leaving or removing the owner")
 	ErrRateLimited          = NewError(429, "rate_limited", "Too many requests. Please try again later")
 	ErrPayloadUnavailable   = NewError(404, "payload_not_found", "Input and output were not recorded for this call")
-	ErrMFAEnrollmentNeeded  = NewError(403, "mfa_enrollment_required", "Two-factor authentication must be enabled before continuing")
-	ErrInvalidMFACode       = NewError(400, "invalid_mfa_code", "The verification code is invalid or has expired")
-	ErrMFAChallengeExpired  = NewError(401, "mfa_challenge_expired", "The sign-in verification expired. Sign in again.")
-	ErrMFAAlreadyEnabled    = NewError(409, "mfa_already_enabled", "Two-factor authentication is already enabled")
-	ErrMFANotEnabled        = NewError(400, "mfa_not_enabled", "Two-factor authentication is not enabled")
-	ErrMFARequiredByPolicy  = NewError(400, "mfa_required_by_policy", "Two-factor authentication is required for your account")
 	ErrInvalidCaptcha       = NewError(400, "invalid_captcha", "The captcha is incorrect or has expired")
 	ErrCaptchaRequired      = NewError(400, "captcha_required", "Complete the graphical captcha to sign in")
 

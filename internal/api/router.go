@@ -18,7 +18,6 @@ func (a *App) routes() {
 	api.POST("/auth/register/code", a.handleRegisterCode)
 	api.POST("/auth/login", a.handleLogin)
 	api.GET("/auth/captcha", a.handleCaptcha)
-	api.POST("/auth/mfa/verify", a.handleVerifyMFA)
 
 	public := api.Group("/public", a.optionalSession())
 	public.GET("/session", a.handlePublicSession)
@@ -41,12 +40,9 @@ func (a *App) routes() {
 	session.GET("/auth/session", a.handleSession)
 	session.POST("/auth/logout", a.handleLogout)
 	session.POST("/auth/password", a.handleChangePassword)
-	session.POST("/auth/mfa/setup", a.handleBeginMFASetup)
-	session.POST("/auth/mfa/enable", a.handleConfirmMFASetup)
-	session.POST("/auth/mfa/disable", a.handleDisableMFA)
 
 	secured := session.Group("")
-	secured.Use(a.requirePasswordChanged(), a.requireMFAEnrolled())
+	secured.Use(a.requirePasswordChanged())
 
 	secured.GET("/auth/sessions", a.handleListSessions)
 	secured.POST("/auth/sessions/revoke-others", a.handleRevokeOtherSessions)

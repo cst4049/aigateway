@@ -20,9 +20,6 @@ type (
 var NewSettingsService = settings.New
 
 const (
-	MFAPolicyOptional             = settings.MFAPolicyOptional
-	MFAPolicyRequiredStaff        = settings.MFAPolicyRequiredStaff
-	MFAPolicyRequiredAll          = settings.MFAPolicyRequiredAll
 	MaxTrafficRPM                 = settings.MaxTrafficRPM
 	MaxTrafficTPM                 = settings.MaxTrafficTPM
 	MenuAdminOverview             = settings.MenuAdminOverview

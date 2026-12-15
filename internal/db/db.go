@@ -111,7 +111,6 @@ func Migrate(gdb *gorm.DB) error {
 	if err := gdb.AutoMigrate(
 		&model.User{},
 		&model.Session{},
-		&model.MFAChallenge{},
 		&model.CaptchaChallenge{},
 		&model.EmailVerificationCode{},
 		&model.Organization{},
@@ -329,7 +328,6 @@ func migrateOrgUnitCodes(tx *gorm.DB, orgID int64) error {
 	}
 	return nil
 }
-
 
 // allowance columns on organization_members. Member allocations keep their
 // consumed and remaining amounts; unclaimed department allowances return to

@@ -260,7 +260,7 @@ function Features() {
       icon: <ShieldCheck className="size-5" aria-hidden="true" />,
       title: t('Security and audit'),
       description: t(
-        'Session controls, password policy, two-factor authentication and an audit trail protect the platform.',
+        'Session controls, password policy, image captcha and an audit trail protect the platform.',
       ),
     },
   ]

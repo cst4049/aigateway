@@ -179,31 +179,6 @@ export function ProfilePage() {
 
       <Card className="mt-6">
         <CardHeader
-          title={t('Two-factor authentication')}
-          description={t('Sign in with your password and a code from your authenticator app.')}
-          actions={
-            <Badge tone={session.data.mfa_enrolled ? 'success' : session.data.mfa_required ? 'warning' : 'neutral'}>
-              {t(session.data.mfa_enrolled ? 'Enabled' : 'Not enabled')}
-            </Badge>
-          }
-        />
-        <CardBody className="flex flex-wrap items-center justify-between gap-3">
-          <p className="max-w-2xl text-sm text-muted-foreground">
-            {session.data.mfa_enrolled
-              ? t('Your account is protected by an authenticator app.')
-              : session.data.mfa_required
-                ? t('Your platform policy requires two-factor authentication. Enable it to continue using the console.')
-                : t('Add an authenticator app for an extra layer of security at sign-in.')}
-          </p>
-          <Button variant="outline" onClick={() => void navigate({ to: '/mfa-setup' })}>
-            <ShieldCheck className="size-4" aria-hidden="true" />
-            {t(session.data.mfa_enrolled ? 'Manage two-factor authentication' : 'Enable two-factor authentication')}
-          </Button>
-        </CardBody>
-      </Card>
-
-      <Card className="mt-6">
-        <CardHeader
           title={t('Change password')}
           description={t('Changing your password signs out other sessions.')}
           actions={<KeyRound className="size-5 text-muted-foreground" aria-hidden="true" />}
