@@ -6,42 +6,44 @@ import (
 	"time"
 
 	"org-portal/internal/model"
+	"org-portal/internal/service/common"
+	orgpkg "org-portal/internal/service/org"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 var (
-	ErrApplicationPending = NewError(409, "application_pending", "You already have a pending organization application")
-	ErrApplicationClosed  = NewError(409, "application_closed", "This application has already been reviewed")
+	ErrApplicationPending = common.NewError(409, "application_pending", "You already have a pending organization application")
+	ErrApplicationClosed  = common.NewError(409, "application_closed", "This application has already been reviewed")
 )
 
 type ApplicationService struct {
 	db       *gorm.DB
-	audit    *AuditService
+	audit    *common.AuditService
 	settings *SettingsService
 }
 
-func NewApplicationService(db *gorm.DB, audit *AuditService, settings *SettingsService) *ApplicationService {
+func NewApplicationService(db *gorm.DB, audit *common.AuditService, settings *SettingsService) *ApplicationService {
 	return &ApplicationService{db: db, audit: audit, settings: settings}
 }
 
-func (s *ApplicationService) Create(user *model.User, proposedName, description string, meta RequestMeta) (*ApplicationView, error) {
+func (s *ApplicationService) Create(user *model.User, proposedName, description string, meta common.RequestMeta) (*ApplicationView, error) {
 	if user == nil {
-		return nil, ErrForbidden
+		return nil, common.ErrForbidden
 	}
 	if user.IsStaff() {
-		return nil, ErrAdminPersonal
+		return nil, common.ErrAdminPersonal
 	}
-	proposedName = NormalizeOrgName(proposedName)
-	if err := ValidateOrgName(proposedName); err != nil {
+	proposedName = common.NormalizeOrgName(proposedName)
+	if err := common.ValidateOrgName(proposedName); err != nil {
 		return nil, err
 	}
 	description = strings.TrimSpace(description)
-	if err := ValidateDescription(description, 500); err != nil {
+	if err := common.ValidateDescription(description, 500); err != nil {
 		return nil, err
 	}
-	key := OrgNameKey(proposedName)
+	key := common.OrgNameKey(proposedName)
 	application := model.OrganizationApplication{
 		ApplicantUserID: user.ID,
 		ProposedName:    proposedName,
@@ -64,14 +66,14 @@ func (s *ApplicationService) Create(user *model.User, proposedName, description 
 			return err
 		}
 		if existing > 0 {
-			return NewFieldError(409, "org_name_taken", "An organization with this name already exists", map[string]string{"proposed_name": "This name is already taken"})
+			return common.NewFieldError(409, "org_name_taken", "An organization with this name already exists", map[string]string{"proposed_name": "This name is already taken"})
 		}
 		return tx.Create(&application).Error
 	})
 	if err != nil {
 		return nil, err
 	}
-	s.audit.Record(user, nil, "application.create", "application", itoa(application.ID), map[string]any{"name": proposedName}, meta)
+	s.audit.Record(user, nil, "application.create", "application", common.Itoa(application.ID), map[string]any{"name": proposedName}, meta)
 	return toApplicationView(application, user.DisplayName), nil
 }
 
@@ -87,7 +89,7 @@ func (s *ApplicationService) ListMine(userID int64) ([]ApplicationView, error) {
 	return views, nil
 }
 
-func (s *ApplicationService) Cancel(user *model.User, applicationID int64, meta RequestMeta) error {
+func (s *ApplicationService) Cancel(user *model.User, applicationID int64, meta common.RequestMeta) error {
 	result := s.db.Model(&model.OrganizationApplication{}).
 		Where("id = ? AND applicant_user_id = ? AND status = ?", applicationID, user.ID, model.ApplicationStatusPending).
 		Update("status", model.ApplicationStatusCanceled)
@@ -95,15 +97,15 @@ func (s *ApplicationService) Cancel(user *model.User, applicationID int64, meta 
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
-		return ErrNotFound
+		return common.ErrNotFound
 	}
-	s.audit.Record(user, nil, "application.cancel", "application", itoa(applicationID), nil, meta)
+	s.audit.Record(user, nil, "application.cancel", "application", common.Itoa(applicationID), nil, meta)
 	return nil
 }
 
 func (s *ApplicationService) ListForReview(actor *model.User, status string, page, pageSize int) ([]ApplicationView, int64, error) {
 	if !actor.IsStaff() {
-		return nil, 0, ErrForbidden
+		return nil, 0, common.ErrForbidden
 	}
 	base := func() *gorm.DB {
 		query := s.db.Table("organization_applications AS a")
@@ -158,19 +160,19 @@ func (s *ApplicationService) ListForReview(actor *model.User, status string, pag
 	return views, total, nil
 }
 
-func (s *ApplicationService) Review(actor *model.User, applicationID int64, approve bool, note string, meta RequestMeta) (*ApplicationView, error) {
+func (s *ApplicationService) Review(actor *model.User, applicationID int64, approve bool, note string, meta common.RequestMeta) (*ApplicationView, error) {
 	if !actor.IsStaff() {
-		return nil, ErrForbidden
+		return nil, common.ErrForbidden
 	}
 	note = strings.TrimSpace(note)
-	if err := ValidateDescription(note, 500); err != nil {
+	if err := common.ValidateDescription(note, 500); err != nil {
 		return nil, err
 	}
 	var result model.OrganizationApplication
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&result, applicationID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrNotFound
+				return common.ErrNotFound
 			}
 			return err
 		}
@@ -189,30 +191,30 @@ func (s *ApplicationService) Review(actor *model.User, applicationID int64, appr
 		}
 		var applicant model.User
 		if err := tx.First(&applicant, result.ApplicantUserID).Error; err != nil {
-			return NewError(400, "applicant_missing", "The applicant account no longer exists")
+			return common.NewError(400, "applicant_missing", "The applicant account no longer exists")
 		}
 		if applicant.Status != model.UserStatusActive {
-			return NewError(400, "applicant_disabled", "The applicant account is disabled")
+			return common.NewError(400, "applicant_disabled", "The applicant account is disabled")
 		}
 		if applicant.IsStaff() {
-			return ErrAdminPersonal
+			return common.ErrAdminPersonal
 		}
 		var duplicates int64
 		if err := tx.Model(&model.Organization{}).Where("name_key = ?", result.ProposedNameKey).Count(&duplicates).Error; err != nil {
 			return err
 		}
 		if duplicates > 0 {
-			return NewError(409, "org_name_taken", "An organization with this name already exists")
+			return common.NewError(409, "org_name_taken", "An organization with this name already exists")
 		}
-		if err := lockUser(tx, applicant.ID); err != nil {
+		if err := common.LockUser(tx, applicant.ID); err != nil {
 			return err
 		}
-		count, err := ActiveOrgCount(tx, applicant.ID)
+		count, err := orgpkg.ActiveOrgCount(tx, applicant.ID)
 		if err != nil {
 			return err
 		}
 		if count >= s.settings.MaxOrgs() {
-			return NewError(400, "applicant_max_orgs", "The applicant has reached the maximum number of organizations")
+			return common.NewError(400, "applicant_max_orgs", "The applicant has reached the maximum number of organizations")
 		}
 		org := model.Organization{
 			Name:        result.ProposedName,
@@ -254,7 +256,7 @@ func (s *ApplicationService) Review(actor *model.User, applicationID int64, appr
 	result.ReviewerID = &actor.ID
 	now := time.Now()
 	result.ReviewedAt = &now
-	s.audit.Record(actor, result.OrganizationID, "application.review", "application", itoa(applicationID), map[string]any{"approved": approve}, meta)
+	s.audit.Record(actor, result.OrganizationID, "application.review", "application", common.Itoa(applicationID), map[string]any{"approved": approve}, meta)
 	return toApplicationView(result, ""), nil
 }
 

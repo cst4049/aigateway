@@ -23,17 +23,11 @@ import (
 
 	"org-portal/internal/model"
 	"org-portal/internal/security"
+	"org-portal/internal/service/common"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
-
-// Mailer is the subset of the notification service used by account flows that
-// send transactional mail. Tests provide a recording implementation.
-type Mailer interface {
-	SMTPConfigured() bool
-	SendMail(to, subject, body string) error
-}
 
 const (
 	settingNotifyWeComWebhook = "notify_wecom_webhook"
@@ -117,12 +111,12 @@ type NotificationInput struct {
 	SMTPTLSMode     *string
 }
 
-// NotificationService stores and delivers WeCom, DingTalk and email
+// Service stores and delivers WeCom, DingTalk and email
 // notifications. Secrets are sealed with the deployment encryption key and are
 // never exposed by the read API or written to the audit log.
 type NotificationService struct {
 	db     *gorm.DB
-	audit  *AuditService
+	audit  *common.AuditService
 	box    *security.SecretBox
 	client *http.Client
 
@@ -130,7 +124,7 @@ type NotificationService struct {
 	state notificationState
 }
 
-func NewNotificationService(db *gorm.DB, audit *AuditService, encryptionKey []byte) *NotificationService {
+func NewNotificationService(db *gorm.DB, audit *common.AuditService, encryptionKey []byte) *NotificationService {
 	box, err := security.NewSecretBox(encryptionKey)
 	if err != nil {
 		log.Printf("initialize notification secret box: %v", err)
@@ -262,9 +256,9 @@ func (s *NotificationService) DingTalkConfigured() bool {
 	return s.state.dingtalkWebhook != ""
 }
 
-func (s *NotificationService) Update(actor *model.User, input NotificationInput, meta RequestMeta) (*NotificationView, error) {
+func (s *NotificationService) Update(actor *model.User, input NotificationInput, meta common.RequestMeta) (*NotificationView, error) {
 	if actor == nil || !actor.IsStaff() {
-		return nil, ErrForbidden
+		return nil, common.ErrForbidden
 	}
 	s.mu.RLock()
 	next := s.state
@@ -295,7 +289,7 @@ func (s *NotificationService) Update(actor *model.User, input NotificationInput,
 	if input.DingTalkSecret != nil {
 		value := strings.TrimSpace(*input.DingTalkSecret)
 		if len(value) > 256 || strings.ContainsAny(value, "\r\n") {
-			return nil, NewFieldError(400, "invalid_dingtalk_secret", "The DingTalk secret is invalid", map[string]string{"dingtalk_secret": "Use the secret shown in the robot settings"})
+			return nil, common.NewFieldError(400, "invalid_dingtalk_secret", "The DingTalk secret is invalid", map[string]string{"dingtalk_secret": "Use the secret shown in the robot settings"})
 		}
 		next.dingtalkSecret = value
 	}
@@ -336,7 +330,7 @@ func (s *NotificationService) Update(actor *model.User, input NotificationInput,
 		}
 	} else if input.SMTPPort != nil || input.SMTPUsername != nil || input.SMTPPassword != nil ||
 		input.SMTPFromAddress != nil || input.SMTPFromName != nil || input.SMTPTLSMode != nil {
-		return nil, NewFieldError(400, "smtp_host_required", "Send the email server host with the other email fields", map[string]string{"host": "Email server host is required"})
+		return nil, common.NewFieldError(400, "smtp_host_required", "Send the email server host with the other email fields", map[string]string{"host": "Email server host is required"})
 	}
 
 	wecom, err := s.sealSecret(next.wecomWebhook)
@@ -392,20 +386,20 @@ func (s *NotificationService) Update(actor *model.User, input NotificationInput,
 	return &view, nil
 }
 
-func (s *NotificationService) SendTest(channel, to, platformName string, actor *model.User, meta RequestMeta) error {
+func (s *NotificationService) SendTest(channel, to, platformName string, actor *model.User, meta common.RequestMeta) error {
 	channel = strings.ToLower(strings.TrimSpace(channel))
 	content := fmt.Sprintf("%s notification test. If you received this message, the channel is configured correctly.", strings.TrimSpace(platformName))
 	var err error
 	switch channel {
 	case "wecom":
 		if !s.WeComConfigured() {
-			err = ErrNotificationNotConfigured
+			err = common.ErrNotificationNotConfigured
 			break
 		}
 		err = s.SendWeCom(content)
 	case "dingtalk":
 		if !s.DingTalkConfigured() {
-			err = ErrNotificationNotConfigured
+			err = common.ErrNotificationNotConfigured
 			break
 		}
 		err = s.SendDingTalk(content)
@@ -415,22 +409,22 @@ func (s *NotificationService) SendTest(channel, to, platformName string, actor *
 			target = strings.TrimSpace(*actor.Email)
 		}
 		if target == "" {
-			err = ErrInvalidNotificationTarget
+			err = common.ErrInvalidNotificationTarget
 			break
 		}
 		if _, parseErr := mail.ParseAddress(target); parseErr != nil {
-			err = ErrInvalidNotificationTarget
+			err = common.ErrInvalidNotificationTarget
 			break
 		}
 		if !s.SMTPConfigured() {
-			err = ErrEmailNotConfigured
+			err = common.ErrEmailNotConfigured
 			break
 		}
 		subject := strings.TrimSpace(platformName) + " email test"
 		body := content + "\n\n--\n" + strings.TrimSpace(platformName)
 		err = s.SendMail(target, subject, body)
 	default:
-		err = NewFieldError(400, "invalid_notification_channel", "Choose wecom, dingtalk or email", map[string]string{"channel": "Choose a supported channel"})
+		err = common.NewFieldError(400, "invalid_notification_channel", "Choose wecom, dingtalk or email", map[string]string{"channel": "Choose a supported channel"})
 	}
 	s.audit.Record(actor, nil, "settings.notification_test", "notifications", channel, map[string]any{
 		"channel": channel,
@@ -444,11 +438,11 @@ func (s *NotificationService) SendWeCom(content string) error {
 	webhook := s.state.wecomWebhook
 	s.mu.RUnlock()
 	if webhook == "" {
-		return ErrNotificationNotConfigured
+		return common.ErrNotificationNotConfigured
 	}
 	payload := map[string]any{
 		"msgtype": "text",
-		"text":    map[string]string{"content": truncate(content, 2000)},
+		"text":    map[string]string{"content": common.TruncateBytes(content, 2000)},
 	}
 	return s.postWebhook(webhook, payload)
 }
@@ -459,15 +453,15 @@ func (s *NotificationService) SendDingTalk(content string) error {
 	secret := s.state.dingtalkSecret
 	s.mu.RUnlock()
 	if webhook == "" {
-		return ErrNotificationNotConfigured
+		return common.ErrNotificationNotConfigured
 	}
 	target, err := signDingTalkURL(webhook, secret, time.Now())
 	if err != nil {
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	payload := map[string]any{
 		"msgtype": "text",
-		"text":    map[string]string{"content": truncate(content, 2000)},
+		"text":    map[string]string{"content": common.TruncateBytes(content, 2000)},
 	}
 	return s.postWebhook(target, payload)
 }
@@ -475,40 +469,40 @@ func (s *NotificationService) SendDingTalk(content string) error {
 func (s *NotificationService) postWebhook(rawURL string, payload map[string]any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), webhookTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, strings.NewReader(string(body)))
 	if err != nil {
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := s.client.Do(request)
 	if err != nil {
 		log.Printf("notification webhook request failed: %v", err)
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	defer response.Body.Close()
 	responseBody, err := io.ReadAll(io.LimitReader(response.Body, maxWebhookResponse))
 	if err != nil {
 		log.Printf("notification webhook response read failed: %v", err)
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		log.Printf("notification webhook returned status %d", response.StatusCode)
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	var result struct {
 		ErrCode int `json:"errcode"`
 	}
 	if err := json.Unmarshal(responseBody, &result); err != nil {
 		log.Printf("notification webhook returned an unreadable response")
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	if result.ErrCode != 0 {
 		log.Printf("notification webhook returned errcode %d", result.ErrCode)
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	return nil
 }
@@ -521,14 +515,14 @@ func (s *NotificationService) SendMail(to, subject, body string) error {
 	configured := s.smtpConfiguredLocked()
 	s.mu.RUnlock()
 	if !configured {
-		return ErrEmailNotConfigured
+		return common.ErrEmailNotConfigured
 	}
 	to = strings.TrimSpace(to)
 	if _, err := mail.ParseAddress(to); err != nil {
-		return ErrInvalidNotificationTarget
+		return common.ErrInvalidNotificationTarget
 	}
 	if _, err := mail.ParseAddress(email.fromAddress); err != nil {
-		return ErrEmailNotConfigured
+		return common.ErrEmailNotConfigured
 	}
 	message, err := buildMailMessage(email.fromAddress, email.fromName, to, subject, body)
 	if err != nil {
@@ -548,68 +542,68 @@ func (s *NotificationService) SendMail(to, subject, body string) error {
 	}
 	if err != nil {
 		log.Printf("smtp dial %s failed: %v", address, err)
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(smtpIOTimeout)); err != nil {
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	client, err := smtp.NewClient(conn, email.host)
 	if err != nil {
 		log.Printf("smtp handshake failed: %v", err)
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	defer client.Close()
 
 	if email.tlsMode == EmailTLSStartTLS {
 		if supported, _ := client.Extension("STARTTLS"); !supported {
 			log.Printf("smtp server does not support STARTTLS")
-			return ErrNotificationSendFailed
+			return common.ErrNotificationSendFailed
 		}
 		if err := client.StartTLS(&tls.Config{ServerName: email.host, MinVersion: tls.VersionTLS12}); err != nil {
 			log.Printf("smtp STARTTLS failed: %v", err)
-			return ErrNotificationSendFailed
+			return common.ErrNotificationSendFailed
 		}
 	}
 	if email.username != "" {
 		auth := smtp.PlainAuth("", email.username, email.password, email.host)
 		if err := client.Auth(auth); err != nil {
 			log.Printf("smtp authentication failed: %v", err)
-			return ErrNotificationSendFailed
+			return common.ErrNotificationSendFailed
 		}
 	}
 	if err := client.Mail(email.fromAddress); err != nil {
 		log.Printf("smtp MAIL FROM failed: %v", err)
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	if err := client.Rcpt(to); err != nil {
 		log.Printf("smtp RCPT TO failed: %v", err)
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	writer, err := client.Data()
 	if err != nil {
 		log.Printf("smtp DATA failed: %v", err)
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	if _, err := writer.Write(message); err != nil {
 		writer.Close()
 		log.Printf("smtp message write failed: %v", err)
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	if err := writer.Close(); err != nil {
 		log.Printf("smtp message close failed: %v", err)
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	if err := client.Quit(); err != nil {
 		log.Printf("smtp quit failed: %v", err)
-		return ErrNotificationSendFailed
+		return common.ErrNotificationSendFailed
 	}
 	return nil
 }
 
 func buildMailMessage(fromAddress, fromName, to, subject, body string) ([]byte, error) {
 	if strings.ContainsAny(fromName+to+subject, "\r\n") {
-		return nil, ErrNotificationSendFailed
+		return nil, common.ErrNotificationSendFailed
 	}
 	var builder strings.Builder
 	builder.WriteString("From: ")
@@ -672,7 +666,7 @@ func validateWeComWebhook(raw string) error {
 }
 
 func invalidWeComWebhookError() error {
-	return NewFieldError(400, "invalid_wecom_webhook", "Use the WeCom group robot webhook that starts with https://qyapi.weixin.qq.com/cgi-bin/webhook/send", map[string]string{"wecom_webhook": "Enter the group robot webhook URL"})
+	return common.NewFieldError(400, "invalid_wecom_webhook", "Use the WeCom group robot webhook that starts with https://qyapi.weixin.qq.com/cgi-bin/webhook/send", map[string]string{"wecom_webhook": "Enter the group robot webhook URL"})
 }
 
 func validateDingTalkWebhook(raw string) error {
@@ -693,36 +687,36 @@ func validateDingTalkWebhook(raw string) error {
 }
 
 func invalidDingTalkWebhookError() error {
-	return NewFieldError(400, "invalid_dingtalk_webhook", "Use the DingTalk group robot webhook that starts with https://oapi.dingtalk.com/robot/send", map[string]string{"dingtalk_webhook": "Enter the group robot webhook URL"})
+	return common.NewFieldError(400, "invalid_dingtalk_webhook", "Use the DingTalk group robot webhook that starts with https://oapi.dingtalk.com/robot/send", map[string]string{"dingtalk_webhook": "Enter the group robot webhook URL"})
 }
 
 func validateEmailConfig(email emailConfig) error {
 	if email.host == "" || len(email.host) > maxSMTPHostLen || strings.ContainsAny(email.host, " \t\r\n/:") {
-		return NewFieldError(400, "invalid_smtp_host", "Enter a valid SMTP server hostname without a scheme or port", map[string]string{"host": "Enter a valid hostname"})
+		return common.NewFieldError(400, "invalid_smtp_host", "Enter a valid SMTP server hostname without a scheme or port", map[string]string{"host": "Enter a valid hostname"})
 	}
 	if email.port < 1 || email.port > 65535 {
-		return NewFieldError(400, "invalid_smtp_port", "SMTP port must be between 1 and 65535", map[string]string{"port": "Use 1-65535"})
+		return common.NewFieldError(400, "invalid_smtp_port", "SMTP port must be between 1 and 65535", map[string]string{"port": "Use 1-65535"})
 	}
 	if !validEmailTLSMode(email.tlsMode) {
-		return NewFieldError(400, "invalid_smtp_tls", "Choose STARTTLS, TLS or no encryption", map[string]string{"tls_mode": "Choose a supported TLS mode"})
+		return common.NewFieldError(400, "invalid_smtp_tls", "Choose STARTTLS, TLS or no encryption", map[string]string{"tls_mode": "Choose a supported TLS mode"})
 	}
 	if email.fromAddress == "" {
-		return NewFieldError(400, "invalid_smtp_from", "Enter the sender address", map[string]string{"from_address": "Enter a sender address"})
+		return common.NewFieldError(400, "invalid_smtp_from", "Enter the sender address", map[string]string{"from_address": "Enter a sender address"})
 	}
 	if _, err := mail.ParseAddress(email.fromAddress); err != nil {
-		return NewFieldError(400, "invalid_smtp_from", "Enter a valid sender email address", map[string]string{"from_address": "Enter a valid email address"})
+		return common.NewFieldError(400, "invalid_smtp_from", "Enter a valid sender email address", map[string]string{"from_address": "Enter a valid email address"})
 	}
 	if len(email.fromName) > maxSMTPFromNameLen || strings.ContainsAny(email.fromName, "\r\n") {
-		return NewFieldError(400, "invalid_smtp_from_name", "The sender name must be at most 128 characters", map[string]string{"from_name": "Use at most 128 characters"})
+		return common.NewFieldError(400, "invalid_smtp_from_name", "The sender name must be at most 128 characters", map[string]string{"from_name": "Use at most 128 characters"})
 	}
 	if len(email.username) > maxSMTPUsernameLen || len(email.password) > maxSMTPPasswordLen {
-		return NewFieldError(400, "invalid_smtp_credentials", "The SMTP credentials are too long", map[string]string{"username": "Use shorter credentials"})
+		return common.NewFieldError(400, "invalid_smtp_credentials", "The SMTP credentials are too long", map[string]string{"username": "Use shorter credentials"})
 	}
 	if email.username != "" && email.password == "" {
-		return NewFieldError(400, "invalid_smtp_credentials", "Enter the SMTP password for this username", map[string]string{"password": "Password is required when a username is set"})
+		return common.NewFieldError(400, "invalid_smtp_credentials", "Enter the SMTP password for this username", map[string]string{"password": "Password is required when a username is set"})
 	}
 	if email.username != "" && email.tlsMode == EmailTLSNone {
-		return NewFieldError(400, "invalid_smtp_tls", "SMTP authentication requires STARTTLS or TLS", map[string]string{"tls_mode": "Authentication cannot be sent without encryption"})
+		return common.NewFieldError(400, "invalid_smtp_tls", "SMTP authentication requires STARTTLS or TLS", map[string]string{"tls_mode": "Authentication cannot be sent without encryption"})
 	}
 	return nil
 }

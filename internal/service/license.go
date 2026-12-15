@@ -17,6 +17,7 @@ import (
 
 	"org-portal/internal/model"
 	"org-portal/internal/security"
+	"org-portal/internal/service/common"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -99,12 +100,12 @@ type LicenseIssueInput struct {
 	MaxUsers  int
 }
 
-// LicenseService manages signed platform licenses. Validity is decided by the
+// Service manages signed platform licenses. Validity is decided by the
 // Ed25519 signature and the signed dates; the database only remembers the
 // document and a last-seen checkpoint used to notice a clock moved backwards.
 type LicenseService struct {
 	db    *gorm.DB
-	audit *AuditService
+	audit *common.AuditService
 	box   *security.SecretBox
 
 	mu           sync.RWMutex
@@ -116,7 +117,7 @@ type LicenseService struct {
 	lastSeen     time.Time
 }
 
-func NewLicenseService(db *gorm.DB, audit *AuditService, encryptionKey []byte, publicKeyEnv, privateKeyEnv string) *LicenseService {
+func NewLicenseService(db *gorm.DB, audit *common.AuditService, encryptionKey []byte, publicKeyEnv, privateKeyEnv string) *LicenseService {
 	box, err := security.NewSecretBox(encryptionKey)
 	if err != nil {
 		log.Printf("initialize license secret box: %v", err)
@@ -424,16 +425,16 @@ func (s *LicenseService) Status() LicenseStatusView {
 	return view
 }
 
-func (s *LicenseService) Import(actor *model.User, document string, meta RequestMeta) (*LicenseStatusView, error) {
+func (s *LicenseService) Import(actor *model.User, document string, meta common.RequestMeta) (*LicenseStatusView, error) {
 	if actor == nil || !actor.IsAdmin() {
-		return nil, ErrForbidden
+		return nil, common.ErrForbidden
 	}
 	document = strings.TrimSpace(document)
 	if document == "" {
-		return nil, NewFieldError(400, "invalid_license", "Paste a license or choose a license file", map[string]string{"license": "Required"})
+		return nil, common.NewFieldError(400, "invalid_license", "Paste a license or choose a license file", map[string]string{"license": "Required"})
 	}
 	if len(document) > maxLicenseDocumentSize {
-		return nil, NewFieldError(400, "invalid_license", "The license file is too large", map[string]string{"license": "Use a license under 64 KB"})
+		return nil, common.NewFieldError(400, "invalid_license", "The license file is too large", map[string]string{"license": "Use a license under 64 KB"})
 	}
 
 	s.mu.RLock()
@@ -443,20 +444,20 @@ func (s *LicenseService) Import(actor *model.User, document string, meta Request
 	s.mu.RUnlock()
 	envelope, payload, err := parseLicenseDocument(document)
 	if err != nil {
-		return nil, NewFieldError(400, "invalid_license", err.Error(), map[string]string{"license": "The file is not a valid license"})
+		return nil, common.NewFieldError(400, "invalid_license", err.Error(), map[string]string{"license": "The file is not a valid license"})
 	}
 	if _, err := verifyLicenseEnvelope(envelope, payload, publicKey, keyID); err != nil {
-		return nil, NewFieldError(400, "invalid_license", err.Error(), map[string]string{"license": "The signature does not match this platform"})
+		return nil, common.NewFieldError(400, "invalid_license", err.Error(), map[string]string{"license": "The signature does not match this platform"})
 	}
 	if !strings.EqualFold(strings.TrimSpace(payload.PlatformCode), strings.TrimSpace(platformCode)) {
-		return nil, NewFieldError(400, "license_platform_mismatch", "This license was issued for a different platform code", map[string]string{"license": "Platform code does not match"})
+		return nil, common.NewFieldError(400, "license_platform_mismatch", "This license was issued for a different platform code", map[string]string{"license": "Platform code does not match"})
 	}
 	now := time.Now()
 	if payload.IssuedAt.After(now.Add(licenseIssueTolerance)) {
-		return nil, NewFieldError(400, "license_clock_invalid", "The license issue time is in the future. Check the server clock.", map[string]string{"license": "Issue time is in the future"})
+		return nil, common.NewFieldError(400, "license_clock_invalid", "The license issue time is in the future. Check the server clock.", map[string]string{"license": "Issue time is in the future"})
 	}
 	if !payload.ExpiresAt.After(payload.NotBefore) {
-		return nil, NewFieldError(400, "invalid_license", "The license expiry must be after its start time", map[string]string{"license": "Invalid date range"})
+		return nil, common.NewFieldError(400, "invalid_license", "The license expiry must be after its start time", map[string]string{"license": "Invalid date range"})
 	}
 
 	canonical, err := json.MarshalIndent(envelope, "", "  ")
@@ -487,23 +488,23 @@ func (s *LicenseService) Import(actor *model.User, document string, meta Request
 // dropStaleEmailSecrets is intentionally absent: license management never
 // touches notification credentials.
 
-func (s *LicenseService) Issue(actor *model.User, input LicenseIssueInput, meta RequestMeta) (*LicenseStatusView, error) {
+func (s *LicenseService) Issue(actor *model.User, input LicenseIssueInput, meta common.RequestMeta) (*LicenseStatusView, error) {
 	if actor == nil || !actor.IsAdmin() {
-		return nil, ErrForbidden
+		return nil, common.ErrForbidden
 	}
 	customer := strings.TrimSpace(input.Customer)
 	if customer == "" || len([]rune(customer)) > maxLicenseCustomerLen {
-		return nil, NewFieldError(400, "invalid_license_customer", "Enter a customer name of at most 128 characters", map[string]string{"customer": "Enter the licensee name"})
+		return nil, common.NewFieldError(400, "invalid_license_customer", "Enter a customer name of at most 128 characters", map[string]string{"customer": "Enter the licensee name"})
 	}
 	if input.ValidDays < licenseMinValidDays || input.ValidDays > licenseMaxValidDays {
-		return nil, NewFieldError(400, "invalid_license_days", "License validity must be between 1 and 3650 days", map[string]string{"valid_days": "Use 1-3650 days"})
+		return nil, common.NewFieldError(400, "invalid_license_days", "License validity must be between 1 and 3650 days", map[string]string{"valid_days": "Use 1-3650 days"})
 	}
 	if input.MaxUsers < 0 || input.MaxUsers > 1000000 {
-		return nil, NewFieldError(400, "invalid_license_users", "User limit must be between 0 and 1000000", map[string]string{"max_users": "Use 0-1000000"})
+		return nil, common.NewFieldError(400, "invalid_license_users", "User limit must be between 0 and 1000000", map[string]string{"max_users": "Use 0-1000000"})
 	}
 	features := normalizeLicenseFeatures(input.Features)
 	if len(features) > maxLicenseFeatures {
-		return nil, NewFieldError(400, "invalid_license_features", "A license can list at most 32 features", map[string]string{"features": "Use at most 32 features"})
+		return nil, common.NewFieldError(400, "invalid_license_features", "A license can list at most 32 features", map[string]string{"features": "Use at most 32 features"})
 	}
 
 	s.mu.RLock()
@@ -513,7 +514,7 @@ func (s *LicenseService) Issue(actor *model.User, input LicenseIssueInput, meta 
 	platformCode := s.platformCode
 	s.mu.RUnlock()
 	if privateKey == nil || len(publicKey) != ed25519.PublicKeySize {
-		return nil, NewError(400, "license_issuing_unavailable", "License signing is not configured on this server")
+		return nil, common.NewError(400, "license_issuing_unavailable", "License signing is not configured on this server")
 	}
 	licenseID, err := security.RandomToken(18)
 	if err != nil {
