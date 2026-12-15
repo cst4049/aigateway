@@ -196,11 +196,6 @@ func (s *Service) OrderChannelsForModel(modelID int64) ([]model.Channel, error) 
 		}
 		return compareInt64(a.channel.ID, b.channel.ID)
 	}
-	// Cost routing prefers the smallest per-link cost factor. A link with no
-	// ratio set counts as 1.
-	cost := func(item candidate) float64 {
-		return item.ratio
-	}
 	strategy := model.ModelRoutingAuto
 	if policy != nil {
 		strategy = policy.Strategy
@@ -231,13 +226,6 @@ func (s *Service) OrderChannelsForModel(modelID int64) ([]model.Channel, error) 
 		slices.SortStableFunc(items, func(a, b candidate) int {
 			if a.key != b.key {
 				return compareFloat(b.key, a.key)
-			}
-			return byPriority(a, b)
-		})
-	case model.ModelRoutingCost:
-		slices.SortStableFunc(items, func(a, b candidate) int {
-			if left, right := cost(a), cost(b); left != right {
-				return compareFloat(left, right)
 			}
 			return byPriority(a, b)
 		})

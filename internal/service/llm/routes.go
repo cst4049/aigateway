@@ -168,12 +168,6 @@ func (s *Service) orderRouteModels(route *model.SmartRoute, items []model.Model,
 		return rotated, nil
 	case model.SmartRouteStrategyWeight:
 		return weightedRouteOrder(items, targets), nil
-	case model.SmartRouteStrategyCost:
-		cost := func(item model.Model) float64 { return item.InputPrice + item.OutputPrice }
-		slices.SortStableFunc(items, func(a, b model.Model) int {
-			return compareFloat(cost(a), cost(b))
-		})
-		return items, nil
 	case model.SmartRouteStrategyStability:
 		rates, err := s.routeSuccessRates(items)
 		if err != nil {

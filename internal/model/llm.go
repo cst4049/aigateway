@@ -26,7 +26,6 @@ const (
 	ModelRoutingPriority   = "priority"
 	ModelRoutingRoundRobin = "round_robin"
 	ModelRoutingWeight     = "weight"
-	ModelRoutingCost       = "cost"
 	ModelRoutingStability  = "stability"
 )
 
@@ -35,7 +34,7 @@ const (
 func IsModelRoutingStrategy(strategy string) bool {
 	switch strategy {
 	case ModelRoutingAuto, ModelRoutingPriority, ModelRoutingRoundRobin,
-		ModelRoutingWeight, ModelRoutingCost, ModelRoutingStability:
+		ModelRoutingWeight, ModelRoutingStability:
 		return true
 	default:
 		return false
@@ -44,14 +43,13 @@ func IsModelRoutingStrategy(strategy string) bool {
 
 // Smart route strategies decide how a route orders its target models. Priority
 // tries targets in configured order, round robin rotates through that order,
-// weight draws the first target by weight, cost prefers the cheapest model and
-// stability prefers the model with the best recent health results. Every
-// strategy falls back to the next target after a retryable failure.
+// weight draws the first target by weight and stability prefers the model with
+// the best recent health results. Every strategy falls back to the next target
+// after a retryable failure.
 const (
 	SmartRouteStrategyPriority   = "priority"
 	SmartRouteStrategyRoundRobin = "round_robin"
 	SmartRouteStrategyWeight     = "weight"
-	SmartRouteStrategyCost       = "cost"
 	SmartRouteStrategyStability  = "stability"
 	// SmartRouteStrategyWeighted is the legacy name of the weight strategy.
 	SmartRouteStrategyWeighted = "weighted"
@@ -62,8 +60,7 @@ const (
 func IsSmartRouteStrategy(strategy string) bool {
 	switch strategy {
 	case SmartRouteStrategyPriority, SmartRouteStrategyRoundRobin,
-		SmartRouteStrategyWeight, SmartRouteStrategyCost,
-		SmartRouteStrategyStability, SmartRouteStrategyWeighted:
+		SmartRouteStrategyWeight, SmartRouteStrategyStability, SmartRouteStrategyWeighted:
 		return true
 	default:
 		return false

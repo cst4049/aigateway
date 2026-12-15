@@ -1386,14 +1386,6 @@ func TestModelSchedulingSelectsChannel(t *testing.T) {
 	})
 	require.Equal(t, preferred.ID, resolve().ID, "priority favors the highest channel priority")
 
-	// Cost routing ranks channels by their per-link ratio; set a lower ratio on
-	// the channel expected to win.
-	require.NoError(t, e.db.Model(&model.ChannelModel{}).
-		Where("channel_id = ? AND model_id = ?", cheaper.ID, item.ID).
-		Update("ratio", 0.5).Error)
-	schedule(model.ModelRoutingCost, nil)
-	require.Equal(t, cheaper.ID, resolve().ID, "cost favors the lowest routing ratio")
-
 	// Recent health feeds the stability and auto strategies. Preferred is
 	// stable; cheaper is failing.
 	now := time.Now()
@@ -1444,7 +1436,7 @@ func TestModelSchedulingSelectsChannel(t *testing.T) {
 	// across every channel until it is enabled again.
 	disabled := false
 	_, err = e.llm.UpdateModelScheduling(e.platformAdmin, item.ID, service.ModelSchedulingInput{
-		Strategy: model.ModelRoutingCost,
+		Strategy: model.ModelRoutingPriority,
 		Enabled:  &disabled,
 		Channels: []service.SchedulingChannelInput{{ChannelID: cheaper.ID, Priority: 0, Weight: 100}},
 	}, testMeta)
@@ -1453,7 +1445,7 @@ func TestModelSchedulingSelectsChannel(t *testing.T) {
 
 	enabled := true
 	updated, err := e.llm.UpdateModelScheduling(e.platformAdmin, item.ID, service.ModelSchedulingInput{
-		Strategy: model.ModelRoutingCost,
+		Strategy: model.ModelRoutingPriority,
 		Enabled:  &enabled,
 		Channels: []service.SchedulingChannelInput{{ChannelID: cheaper.ID, Priority: 0, Weight: 100}},
 	}, testMeta)
@@ -1462,6 +1454,8 @@ func TestModelSchedulingSelectsChannel(t *testing.T) {
 	require.Equal(t, cheaper.ID, resolve().ID, "re-enabling a policy applies it again")
 
 	_, err = e.llm.UpdateModelScheduling(e.platformAdmin, item.ID, service.ModelSchedulingInput{Strategy: model.ModelRoutingAuto}, testMeta)
+	requireCode(t, err, "invalid_routing_strategy")
+	_, err = e.llm.UpdateModelScheduling(e.platformAdmin, item.ID, service.ModelSchedulingInput{Strategy: "cost"}, testMeta)
 	requireCode(t, err, "invalid_routing_strategy")
 	_, err = e.llm.UpdateModelScheduling(e.platformAdmin, item.ID, service.ModelSchedulingInput{Strategy: "cheapest"}, testMeta)
 	requireCode(t, err, "invalid_routing_strategy")
@@ -1701,9 +1695,6 @@ func TestSmartRouteStrategies(t *testing.T) {
 	update(model.SmartRouteStrategyPriority, weights)
 	require.Equal(t, []int64{dear.ID, mid.ID, cheap.ID}, resolve(), "priority keeps the configured order")
 
-	update(model.SmartRouteStrategyCost, weights)
-	require.Equal(t, []int64{cheap.ID, mid.ID, dear.ID}, resolve(), "lowest cost first orders by input plus output price")
-
 	// Dear answered both probes, mid failed its probe, and cheap has no probes
 	// and therefore scores the 0.5 default.
 	now := time.Now()
@@ -1737,6 +1728,11 @@ func TestSmartRouteStrategies(t *testing.T) {
 		dear.ID, mid.ID, cheap.ID,
 	}, rotatedFirsts, "round robin rotates through the configured order")
 
+	_, err = e.llm.UpdateSmartRoute(e.platformAdmin, route.ID, service.SmartRouteInput{
+		Name: "multi-route", DisplayName: "Multi Route", Strategy: "cost", Status: "active",
+		Targets: []service.SmartRouteTargetInput{{ModelID: dear.ID, Weight: 100}},
+	}, testMeta)
+	requireCode(t, err, "invalid_smart_route_strategy")
 	_, err = e.llm.UpdateSmartRoute(e.platformAdmin, route.ID, service.SmartRouteInput{
 		Name: "multi-route", DisplayName: "Multi Route", Strategy: "cheapest", Status: "active",
 		Targets: []service.SmartRouteTargetInput{{ModelID: dear.ID, Weight: 100}},

@@ -279,8 +279,8 @@ export interface CatalogModel {
   organization_name?: string
 }
 
-export type SmartRouteStrategy = 'priority' | 'round_robin' | 'weight' | 'cost' | 'stability'
-export type ModelRoutingStrategy = 'auto' | 'priority' | 'round_robin' | 'weight' | 'cost' | 'stability'
+export type SmartRouteStrategy = 'priority' | 'round_robin' | 'weight' | 'stability'
+export type ModelRoutingStrategy = 'auto' | 'priority' | 'round_robin' | 'weight' | 'stability'
 
 export interface SchedulingChannel {
   channel_id: number
