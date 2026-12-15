@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
@@ -690,7 +691,21 @@ func (s *AdminService) ListAudit(actor *model.User, organizationID *int64, searc
 		}
 		if term := strings.TrimSpace(search); term != "" {
 			pattern := "%" + common.EscapeLike(term) + "%"
-			query = query.Where("action ILIKE ? OR actor_username ILIKE ?", pattern, pattern)
+			conditions := []string{
+				"action ILIKE ?",
+				"actor_username ILIKE ?",
+				"actor_display_name ILIKE ?",
+				"organization_name ILIKE ?",
+				"unit_name ILIKE ?",
+			}
+			args := []any{pattern, pattern, pattern, pattern, pattern}
+			// A numeric term also matches the stored identities directly, so an
+			// administrator can search by user, organization or department ID.
+			if id, err := strconv.ParseInt(term, 10, 64); err == nil {
+				conditions = append(conditions, "actor_user_id = ?", "organization_id = ?", "unit_id = ?")
+				args = append(args, id, id, id)
+			}
+			query = query.Where("("+strings.Join(conditions, " OR ")+")", args...)
 		}
 		return query
 	}
@@ -702,23 +717,93 @@ func (s *AdminService) ListAudit(actor *model.User, organizationID *int64, searc
 	if err := base().Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&logs).Error; err != nil {
 		return nil, 0, err
 	}
+	// Entries written before the denormalized names existed fall back to the
+	// current records, so even old rows display names instead of bare IDs.
+	s.fillAuditNames(logs)
 	views := make([]AuditView, 0, len(logs))
 	for _, entry := range logs {
 		views = append(views, AuditView{
-			ID:             entry.ID,
-			ActorUserID:    entry.ActorUserID,
-			ActorUsername:  entry.ActorUsername,
-			OrganizationID: entry.OrganizationID,
-			Action:         entry.Action,
-			TargetType:     entry.TargetType,
-			TargetID:       entry.TargetID,
-			IP:             entry.IP,
-			UserAgent:      entry.UserAgent,
-			Metadata:       entry.Metadata,
-			CreatedAt:      entry.CreatedAt,
+			ID:               entry.ID,
+			ActorUserID:      entry.ActorUserID,
+			ActorUsername:    entry.ActorUsername,
+			ActorDisplayName: entry.ActorDisplayName,
+			ActorRole:        entry.ActorRole,
+			OrganizationID:   entry.OrganizationID,
+			OrganizationName: entry.OrganizationName,
+			UnitID:           entry.UnitID,
+			UnitName:         entry.UnitName,
+			Action:           entry.Action,
+			IP:               entry.IP,
+			UserAgent:        entry.UserAgent,
+			Metadata:         entry.Metadata,
+			CreatedAt:        entry.CreatedAt,
 		})
 	}
 	return views, total, nil
+}
+
+// fillAuditNames resolves the names that older entries did not store. It only
+// reads; new entries carry their own snapshots so a rename never rewrites
+// history.
+func (s *AdminService) fillAuditNames(logs []model.AuditLog) {
+	var userIDs, orgIDs, unitIDs []int64
+	for i := range logs {
+		entry := &logs[i]
+		if entry.ActorDisplayName == "" && entry.ActorUserID != nil {
+			userIDs = append(userIDs, *entry.ActorUserID)
+		}
+		if entry.OrganizationName == "" && entry.OrganizationID != nil {
+			orgIDs = append(orgIDs, *entry.OrganizationID)
+		}
+		if entry.UnitName == "" && entry.UnitID != nil {
+			unitIDs = append(unitIDs, *entry.UnitID)
+		}
+	}
+
+	users := make(map[int64]string, len(userIDs))
+	if len(userIDs) > 0 {
+		var rows []model.User
+		if err := s.db.Select("id", "username", "display_name").Where("id IN ?", userIDs).Find(&rows).Error; err == nil {
+			for _, row := range rows {
+				name := row.DisplayName
+				if name == "" {
+					name = row.Username
+				}
+				users[row.ID] = name
+			}
+		}
+	}
+	orgs := make(map[int64]string, len(orgIDs))
+	if len(orgIDs) > 0 {
+		var rows []model.Organization
+		if err := s.db.Select("id", "name").Where("id IN ?", orgIDs).Find(&rows).Error; err == nil {
+			for _, row := range rows {
+				orgs[row.ID] = row.Name
+			}
+		}
+	}
+	units := make(map[int64]string, len(unitIDs))
+	if len(unitIDs) > 0 {
+		var rows []model.OrganizationUnit
+		if err := s.db.Select("id", "path").Where("id IN ?", unitIDs).Find(&rows).Error; err == nil {
+			for _, row := range rows {
+				units[row.ID] = row.Path
+			}
+		}
+	}
+
+	for i := range logs {
+		entry := &logs[i]
+		if entry.ActorDisplayName == "" && entry.ActorUserID != nil {
+			entry.ActorDisplayName = users[*entry.ActorUserID]
+		}
+		if entry.OrganizationName == "" && entry.OrganizationID != nil {
+			entry.OrganizationName = orgs[*entry.OrganizationID]
+		}
+		if entry.UnitName == "" && entry.UnitID != nil {
+			entry.UnitName = units[*entry.UnitID]
+		}
+	}
 }
 
 func activeAdminCount(tx *gorm.DB) (int64, error) {

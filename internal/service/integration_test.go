@@ -447,6 +447,48 @@ func TestAdminCreateUser(t *testing.T) {
 	})
 }
 
+// Audit rows describe the actor's organization context only when the action
+// happened inside that organization's space. Platform-level operations on an
+// organization leave the organization and department fields empty.
+func TestAuditLogRecordsActorOrganizationContext(t *testing.T) {
+	e := setupEnv(t)
+	owner := e.register(t, "auditowner")
+	unitAdmin := e.register(t, "auditunitadmin")
+	org, err := e.admin.CreateOrganization(e.platformAdmin, "Audit Context Org", "", owner.ID, testMeta)
+	require.NoError(t, err)
+	unit, err := e.orgs.CreateUnit(owner, org.ID, 0, "Research", testMeta)
+	require.NoError(t, err)
+	require.NoError(t, e.admin.AddMember(e.platformAdmin, org.ID, unitAdmin.ID, model.OrgRoleAdmin, &unit.ID, testMeta))
+
+	// The platform administrator is not a member, so a platform-level action on
+	// the organization records no organization or department context.
+	_, err = e.llm.AdjustOrgBalance(e.platformAdmin, org.ID, service.MicrosPerCNY, "top-up", testMeta)
+	require.NoError(t, err)
+	var platformEntry model.AuditLog
+	require.NoError(t, e.db.Where("action = ?", "admin.org_balance_adjust").First(&platformEntry).Error)
+	require.Nil(t, platformEntry.OrganizationID)
+	require.Empty(t, platformEntry.OrganizationName)
+	require.Nil(t, platformEntry.UnitID)
+	require.Empty(t, platformEntry.UnitName)
+	require.Equal(t, model.RoleAdmin, platformEntry.ActorRole)
+	require.Equal(t, e.platformAdmin.DisplayName, platformEntry.ActorDisplayName)
+
+	// A member acting inside the organization space records the organization,
+	// the actor's department and the actor's organization role.
+	renamed, err := e.orgs.RenameUnit(unitAdmin, org.ID, unit.ID, "Research Lab", testMeta)
+	require.NoError(t, err)
+	var orgEntry model.AuditLog
+	require.NoError(t, e.db.Where("action = ?", "org.unit_rename").First(&orgEntry).Error)
+	require.NotNil(t, orgEntry.OrganizationID)
+	require.Equal(t, org.ID, *orgEntry.OrganizationID)
+	require.Equal(t, org.Name, orgEntry.OrganizationName)
+	require.NotNil(t, orgEntry.UnitID)
+	require.Equal(t, unit.ID, *orgEntry.UnitID)
+	require.Equal(t, renamed.Path, orgEntry.UnitName)
+	require.Equal(t, model.OrgRoleAdmin, orgEntry.ActorRole)
+	require.Equal(t, unitAdmin.DisplayName, orgEntry.ActorDisplayName)
+}
+
 func TestLLMPlatformChannelsAndTokens(t *testing.T) {
 	e := setupEnv(t)
 	owner := e.register(t, "llmowner")

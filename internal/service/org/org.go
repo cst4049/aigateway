@@ -368,6 +368,11 @@ func (s *Service) RemoveMember(actor *model.User, orgID, targetUserID int64, met
 		if model.OrgRoleRank(target.Role) >= actorRank {
 			return common.ErrForbidden
 		}
+		// The membership is cleared below, so snapshot its department first.
+		details := map[string]any{}
+		if target.UnitID != nil {
+			details["unit_id"] = *target.UnitID
+		}
 		if err := tx.Model(target).Updates(map[string]any{
 			"status":       model.MemberStatusRemoved,
 			"unit_id":      nil,
@@ -376,7 +381,7 @@ func (s *Service) RemoveMember(actor *model.User, orgID, targetUserID int64, met
 		}).Error; err != nil {
 			return err
 		}
-		s.audit.Record(actor, &orgID, "org.member_remove", "user", common.Itoa(targetUserID), nil, meta)
+		s.audit.Record(actor, &orgID, "org.member_remove", "user", common.Itoa(targetUserID), details, meta)
 		return nil
 	})
 }
@@ -401,6 +406,11 @@ func (s *Service) Leave(actor *model.User, orgID int64, meta common.RequestMeta)
 		if target.Role == model.OrgRoleOwner {
 			return common.ErrLastOwner
 		}
+		// The membership is cleared below, so snapshot its department first.
+		details := map[string]any{}
+		if target.UnitID != nil {
+			details["unit_id"] = *target.UnitID
+		}
 		if err := tx.Model(target).Updates(map[string]any{
 			"status":       model.MemberStatusRemoved,
 			"unit_id":      nil,
@@ -409,7 +419,7 @@ func (s *Service) Leave(actor *model.User, orgID int64, meta common.RequestMeta)
 		}).Error; err != nil {
 			return err
 		}
-		s.audit.Record(actor, &orgID, "org.member_leave", "user", common.Itoa(actor.ID), nil, meta)
+		s.audit.Record(actor, &orgID, "org.member_leave", "user", common.Itoa(actor.ID), details, meta)
 		return nil
 	})
 }

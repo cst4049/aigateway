@@ -151,10 +151,13 @@ export interface AuditEntry {
   id: number
   actor_user_id?: number
   actor_username?: string
+  actor_display_name?: string
+  actor_role?: string
   organization_id?: number
+  organization_name?: string
+  unit_id?: number
+  unit_name?: string
   action: string
-  target_type: string
-  target_id: string
   ip: string
   user_agent: string
   metadata?: string

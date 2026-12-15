@@ -55,15 +55,18 @@ type AdminOrgView struct {
 }
 
 type AuditView struct {
-	ID             int64     `json:"id"`
-	ActorUserID    *int64    `json:"actor_user_id,omitempty"`
-	ActorUsername  string    `json:"actor_username,omitempty"`
-	OrganizationID *int64    `json:"organization_id,omitempty"`
-	Action         string    `json:"action"`
-	TargetType     string    `json:"target_type"`
-	TargetID       string    `json:"target_id"`
-	IP             string    `json:"ip"`
-	UserAgent      string    `json:"user_agent"`
-	Metadata       string    `json:"metadata,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID               int64     `json:"id"`
+	ActorUserID      *int64    `json:"actor_user_id,omitempty"`
+	ActorUsername    string    `json:"actor_username,omitempty"`
+	ActorDisplayName string    `json:"actor_display_name,omitempty"`
+	ActorRole        string    `json:"actor_role,omitempty"`
+	OrganizationID   *int64    `json:"organization_id,omitempty"`
+	OrganizationName string    `json:"organization_name,omitempty"`
+	UnitID           *int64    `json:"unit_id,omitempty"`
+	UnitName         string    `json:"unit_name,omitempty"`
+	Action           string    `json:"action"`
+	IP               string    `json:"ip"`
+	UserAgent        string    `json:"user_agent"`
+	Metadata         string    `json:"metadata,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
 }
