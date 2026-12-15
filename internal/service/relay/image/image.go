@@ -21,6 +21,9 @@ type Deps struct {
 	UpstreamModel func(channelID, modelID int64) (string, error)
 	TrackChannel  func(channelID int64) func()
 	OrderChannels func(modelID int64) ([]model.Channel, error)
+	// CheckChannelModel enforces the effective RPM/TPM of the channel-model
+	// link before an attempt. A nil hook disables the check.
+	CheckChannelModel func(channelID int64, item *model.Model) error
 }
 
 // Service relays OpenAI-format image generation requests to one upstream
@@ -96,6 +99,12 @@ func (s *Service) ImageRoute(ctx context.Context, item *model.Model, req *dto.Im
 	for j := range channels {
 		channel := &channels[j]
 		lastChannel = channel
+		if s.deps.CheckChannelModel != nil {
+			if err := s.deps.CheckChannelModel(channel.ID, item); err != nil {
+				lastErr = err
+				continue
+			}
+		}
 		attempts++
 		result, err := s.ImageWithRequest(ctx, channel, item, req, raw, requested)
 		if err == nil && result != nil {

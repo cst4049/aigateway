@@ -269,9 +269,14 @@ func (s *Service) ChatRoute(ctx context.Context, token *model.APIToken, items []
 			lastErr = err
 			continue
 		}
+		tokens := s.EstimateTokensForRequest(candidate, req)
 		for j := range channels {
 			channel := &channels[j]
 			lastChannel = channel
+			if err := s.AllowChannelModel(channel.ID, candidate, tokens); err != nil {
+				lastErr = err
+				continue
+			}
 			attempts++
 			result, err := s.ChatWithRequest(ctx, channel, candidate, req)
 			if err == nil && result != nil && result.Response != nil {
@@ -335,9 +340,14 @@ func (s *Service) ChatRouteStream(ctx context.Context, token *model.APIToken, it
 			lastErr = err
 			continue
 		}
+		tokens := s.EstimateTokensForRequest(candidate, req)
 		for j := range channels {
 			channel := &channels[j]
 			lastChannel = channel
+			if err := s.AllowChannelModel(channel.ID, candidate, tokens); err != nil {
+				lastErr = err
+				continue
+			}
 			attempts++
 			result, err := s.ChatStream(ctx, channel, candidate, req, committedEmit)
 			lastResult = result

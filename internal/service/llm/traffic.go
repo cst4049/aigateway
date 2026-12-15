@@ -17,9 +17,9 @@ import (
 //	global personal default -> personal API key limit
 //
 // A zero value means "inherit the next limit up the chain", never "unlimited".
-// The global defaults are always positive, so every call has a limit once the
-// gateway applies them. This file only manages the configuration; the call
-// path enforcement is unchanged for now.
+// The global defaults are always positive, so every call has a limit. CheckCall
+// enforces this chain on the shared limiter; the channel-model effective
+// RPM/TPM is enforced per routing attempt by AllowChannelModel.
 
 // TenantTrafficView is one tenant row on the platform traffic-control page.
 type TenantTrafficView struct {

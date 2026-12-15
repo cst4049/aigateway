@@ -321,6 +321,21 @@ func (s *Service) PrepareCharge(token *model.APIToken, item *model.Model, estima
 	if token == nil || item == nil {
 		return nil, common.ErrInvalidToken
 	}
+	// Every matching account must be enabled before money or allowances move.
+	// The token owner is checked once here; the organization billing member is
+	// checked below when it differs from the owner.
+	var owner model.User
+	if token.UserID > 0 {
+		if err := s.db.Select("id", "status", "balance_micros").First(&owner, token.UserID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, common.ErrInvalidToken
+			}
+			return nil, err
+		}
+		if owner.Status != model.UserStatusActive {
+			return nil, common.ErrUserDisabled
+		}
+	}
 	switch item.Scope {
 	case model.ResourceScopeUser:
 		return &ChargePlan{Source: BillingSourceOwnChannel, UserID: token.UserID}, nil
@@ -336,11 +351,10 @@ func (s *Service) PrepareCharge(token *model.APIToken, item *model.Model, estima
 	}
 	switch token.Scope {
 	case model.ResourceScopeUser:
-		var user model.User
-		if err := s.db.First(&user, token.UserID).Error; err != nil {
+		if token.UserID == 0 {
 			return nil, common.ErrInvalidToken
 		}
-		if estimateMicros > 0 && user.BalanceMicros < estimateMicros {
+		if estimateMicros > 0 && owner.BalanceMicros < estimateMicros {
 			return nil, common.ErrInsufficientQuota
 		}
 		return &ChargePlan{Source: BillingSourceUserBalance, UserID: token.UserID}, nil
@@ -371,6 +385,18 @@ func (s *Service) PrepareCharge(token *model.APIToken, item *model.Model, estima
 				return nil, common.ErrInvalidBillingUser
 			}
 			return nil, err
+		}
+		if member.UserID != token.UserID {
+			var memberUser model.User
+			if err := s.db.Select("id", "status").First(&memberUser, member.UserID).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return nil, common.ErrInvalidBillingUser
+				}
+				return nil, err
+			}
+			if memberUser.Status != model.UserStatusActive {
+				return nil, common.ErrUserDisabled
+			}
 		}
 		plan.Member = &member
 		plan.BillingUserID = member.UserID

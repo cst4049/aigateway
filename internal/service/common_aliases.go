@@ -55,6 +55,7 @@ var (
 	ErrMemberQuotaExhausted      = common.ErrMemberQuotaExhausted
 	ErrMemberRateLimited         = common.ErrMemberRateLimited
 	ErrMemberTPMExceeded         = common.ErrMemberTPMExceeded
+	ErrUserDisabled              = common.ErrUserDisabled
 	ErrInsufficientFunds         = common.ErrInsufficientFunds
 	ErrInvalidAmount             = common.ErrInvalidAmount
 	ErrInvalidBillingUser        = common.ErrInvalidBillingUser

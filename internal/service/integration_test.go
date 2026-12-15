@@ -4396,3 +4396,347 @@ func TestSystemAlertThresholdsAndEvaluation(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 2, resolvedTotal)
 }
+
+// CheckCall is the shared gate for every modality: account and organization
+// status, wallet and allowance coverage, the full traffic-control chain and
+// the API key daily limit all apply before an upstream call.
+func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
+	e := setupEnv(t)
+	owner := e.register(t, "checkowner")
+	member := e.register(t, "checkmember")
+	org, err := e.admin.CreateOrganization(e.platformAdmin, "Check Org", "", owner.ID, testMeta)
+	require.NoError(t, err)
+	require.NoError(t, e.admin.AddMember(e.platformAdmin, org.ID, member.ID, model.OrgRoleMember, nil, testMeta))
+
+	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "Check Platform", Provider: "openai", BaseURL: "https://upstream.example/v1",
+		APIKey: "sk-check", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	textModel, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "check-model", DisplayName: "Check Model",
+		InputPrice: 10, OutputPrice: 30, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	linkModels(t, e, channel, textModel.ID)
+	var item model.Model
+	require.NoError(t, e.db.First(&item, textModel.ID).Error)
+
+	imageModel, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "check-image-model", DisplayName: "Check Image Model", Type: model.ModelTypeImage,
+		UnitPrice: 1, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	var imageItem model.Model
+	require.NoError(t, e.db.First(&imageItem, imageModel.ID).Error)
+
+	// Personal keys: balance, daily request limit, token RPM/TPM and the
+	// global personal default all apply.
+	personal := e.register(t, "checkpersonal")
+	created, err := e.llm.CreateUserToken(personal, service.TokenInput{Name: "personal key"}, testMeta)
+	require.NoError(t, err)
+	personalToken, err := e.llm.ResolveToken(created.Key)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(personalToken, &item, service.MicrosPerCNY, 10)
+	requireCode(t, err, "insufficient_quota")
+	_, err = e.llm.AdjustUserBalance(e.platformAdmin, personal.ID, 10*service.MicrosPerCNY, "top up", testMeta)
+	require.NoError(t, err)
+	plan, err := e.llm.CheckCall(personalToken, &item, service.MicrosPerCNY, 10)
+	require.NoError(t, err)
+	require.Equal(t, service.BillingSourceUserBalance, plan.Source)
+
+	dailyCreated, err := e.llm.CreateUserToken(personal, service.TokenInput{Name: "daily key", DailyLimit: 1}, testMeta)
+	require.NoError(t, err)
+	dailyToken, err := e.llm.ResolveToken(dailyCreated.Key)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(dailyToken, &item, service.MicrosPerCNY, 10)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(dailyToken, &item, service.MicrosPerCNY, 10)
+	requireCode(t, err, "token_quota_exceeded")
+
+	rpmCreated, err := e.llm.CreateUserToken(personal, service.TokenInput{Name: "rpm key", RPM: 1}, testMeta)
+	require.NoError(t, err)
+	rpmToken, err := e.llm.ResolveToken(rpmCreated.Key)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(rpmToken, &item, service.MicrosPerCNY, 1)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(rpmToken, &item, service.MicrosPerCNY, 1)
+	requireCode(t, err, "rate_limited")
+
+	tpmCreated, err := e.llm.CreateUserToken(personal, service.TokenInput{Name: "tpm key", TPM: 100}, testMeta)
+	require.NoError(t, err)
+	tpmToken, err := e.llm.ResolveToken(tpmCreated.Key)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(tpmToken, &item, service.MicrosPerCNY, 101)
+	requireCode(t, err, "rate_limited")
+
+	defaultUser := e.register(t, "checkdefaulttpm")
+	defaultCreated, err := e.llm.CreateUserToken(defaultUser, service.TokenInput{Name: "default tpm key"}, testMeta)
+	require.NoError(t, err)
+	defaultToken, err := e.llm.ResolveToken(defaultCreated.Key)
+	require.NoError(t, err)
+	_, err = e.llm.AdjustUserBalance(e.platformAdmin, defaultUser.ID, service.MicrosPerCNY, "top up", testMeta)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(defaultToken, &item, service.MicrosPerCNY, 10001)
+	requireCode(t, err, "rate_limited")
+
+	disabledUser := e.register(t, "checkdisabled")
+	disabledCreated, err := e.llm.CreateUserToken(disabledUser, service.TokenInput{Name: "disabled key"}, testMeta)
+	require.NoError(t, err)
+	disabledToken, err := e.llm.ResolveToken(disabledCreated.Key)
+	require.NoError(t, err)
+	_, err = e.llm.AdjustUserBalance(e.platformAdmin, disabledUser.ID, service.MicrosPerCNY, "top up", testMeta)
+	require.NoError(t, err)
+	require.NoError(t, e.admin.SetUserStatus(e.platformAdmin, disabledUser.ID, model.UserStatusDisabled, testMeta))
+	_, err = e.llm.CheckCall(disabledToken, &item, service.MicrosPerCNY, 10)
+	requireCode(t, err, "user_disabled")
+	_, err = e.llm.CheckCall(disabledToken, &imageItem, service.MicrosPerCNY, 0)
+	requireCode(t, err, "user_disabled")
+
+	// Organization keys: member allowance, organization wallet, enabled
+	// organization, enabled billing member and enabled token owner.
+	orgCreated, err := e.llm.CreateToken(owner, org.ID, service.TokenInput{
+		Name: "org key", BillingUserID: member.ID,
+	}, testMeta)
+	require.NoError(t, err)
+	orgToken, err := e.llm.ResolveToken(orgCreated.Key)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(orgToken, &item, service.MicrosPerCNY, 10)
+	requireCode(t, err, "member_quota_not_assigned")
+	_, err = e.llm.AdjustOrgBalance(e.platformAdmin, org.ID, 10*service.MicrosPerCNY, "top up", testMeta)
+	require.NoError(t, err)
+	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{QuotaMicros: 5 * service.MicrosPerCNY}, testMeta)
+	require.NoError(t, err)
+	plan, err = e.llm.CheckCall(orgToken, &item, service.MicrosPerCNY, 10)
+	require.NoError(t, err)
+	require.Equal(t, service.BillingSourceOrgBalance, plan.Source)
+	require.NotNil(t, plan.Member)
+
+	require.NoError(t, e.admin.SetOrganizationStatus(e.platformAdmin, org.ID, model.OrgStatusSuspended, testMeta))
+	_, err = e.llm.CheckCall(orgToken, &item, service.MicrosPerCNY, 10)
+	requireCode(t, err, "organization_unavailable")
+	require.NoError(t, e.admin.SetOrganizationStatus(e.platformAdmin, org.ID, model.OrgStatusActive, testMeta))
+
+	require.NoError(t, e.admin.SetUserStatus(e.platformAdmin, member.ID, model.UserStatusDisabled, testMeta))
+	_, err = e.llm.CheckCall(orgToken, &item, service.MicrosPerCNY, 10)
+	requireCode(t, err, "user_disabled")
+	require.NoError(t, e.admin.SetUserStatus(e.platformAdmin, member.ID, model.UserStatusActive, testMeta))
+
+	require.NoError(t, e.admin.SetUserStatus(e.platformAdmin, owner.ID, model.UserStatusDisabled, testMeta))
+	_, err = e.llm.CheckCall(orgToken, &item, service.MicrosPerCNY, 10)
+	requireCode(t, err, "user_disabled")
+	require.NoError(t, e.admin.SetUserStatus(e.platformAdmin, owner.ID, model.UserStatusActive, testMeta))
+
+	// Tenant RPM: every member and key in the organization shares the window.
+	tenantOwner := e.register(t, "tenantowner")
+	tenantMember := e.register(t, "tenantmember")
+	tenantOrg, err := e.admin.CreateOrganization(e.platformAdmin, "Tenant Rate Org", "", tenantOwner.ID, testMeta)
+	require.NoError(t, err)
+	require.NoError(t, e.admin.AddMember(e.platformAdmin, tenantOrg.ID, tenantMember.ID, model.OrgRoleMember, nil, testMeta))
+	_, err = e.llm.AdjustOrgBalance(e.platformAdmin, tenantOrg.ID, 10*service.MicrosPerCNY, "top up", testMeta)
+	require.NoError(t, err)
+	_, err = e.llm.SetMemberQuota(tenantOwner, tenantOrg.ID, tenantMember.ID, service.MemberQuotaInput{QuotaMicros: 5 * service.MicrosPerCNY}, testMeta)
+	require.NoError(t, err)
+	_, err = e.llm.SetTenantTraffic(e.platformAdmin, tenantOrg.ID, 2, 100000, testMeta)
+	require.NoError(t, err)
+	tenantCreated, err := e.llm.CreateToken(tenantOwner, tenantOrg.ID, service.TokenInput{
+		Name: "tenant key", BillingUserID: tenantMember.ID,
+	}, testMeta)
+	require.NoError(t, err)
+	tenantToken, err := e.llm.ResolveToken(tenantCreated.Key)
+	require.NoError(t, err)
+	for range 2 {
+		_, err = e.llm.CheckCall(tenantToken, &item, service.MicrosPerCNY, 10)
+		require.NoError(t, err)
+	}
+	_, err = e.llm.CheckCall(tenantToken, &item, service.MicrosPerCNY, 10)
+	requireCode(t, err, "rate_limited")
+
+	// Member RPM/TPM and API key RPM/TPM apply inside one organization.
+	memberOwner := e.register(t, "memberrateowner")
+	memberOrg, err := e.admin.CreateOrganization(e.platformAdmin, "Member Rate Org", "", memberOwner.ID, testMeta)
+	require.NoError(t, err)
+	_, err = e.llm.AdjustOrgBalance(e.platformAdmin, memberOrg.ID, 10*service.MicrosPerCNY, "top up", testMeta)
+	require.NoError(t, err)
+	newMember := func(name string) *model.User {
+		u := e.register(t, name)
+		require.NoError(t, e.admin.AddMember(e.platformAdmin, memberOrg.ID, u.ID, model.OrgRoleMember, nil, testMeta))
+		_, err := e.llm.SetMemberQuota(memberOwner, memberOrg.ID, u.ID, service.MemberQuotaInput{QuotaMicros: service.MicrosPerCNY}, testMeta)
+		require.NoError(t, err)
+		return u
+	}
+	memberRPMUser := newMember("memberrpmuser")
+	_, err = e.llm.SetMemberTraffic(memberOwner, memberOrg.ID, memberRPMUser.ID, 1, 100000, testMeta)
+	require.NoError(t, err)
+	memberRPMCreated, err := e.llm.CreateToken(memberOwner, memberOrg.ID, service.TokenInput{
+		Name: "member rpm key", BillingUserID: memberRPMUser.ID,
+	}, testMeta)
+	require.NoError(t, err)
+	memberRPMToken, err := e.llm.ResolveToken(memberRPMCreated.Key)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(memberRPMToken, &item, service.MicrosPerCNY, 10)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(memberRPMToken, &item, service.MicrosPerCNY, 10)
+	requireCode(t, err, "member_rate_limited")
+
+	memberTPMUser := newMember("membertpmuser")
+	_, err = e.llm.SetMemberTraffic(memberOwner, memberOrg.ID, memberTPMUser.ID, 0, 100, testMeta)
+	require.NoError(t, err)
+	memberTPMCreated, err := e.llm.CreateToken(memberOwner, memberOrg.ID, service.TokenInput{
+		Name: "member tpm key", BillingUserID: memberTPMUser.ID,
+	}, testMeta)
+	require.NoError(t, err)
+	memberTPMToken, err := e.llm.ResolveToken(memberTPMCreated.Key)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(memberTPMToken, &item, service.MicrosPerCNY, 101)
+	requireCode(t, err, "member_tpm_exceeded")
+
+	tokenLimitUser := newMember("tokenlimituser")
+	tokenRPMLimitCreated, err := e.llm.CreateToken(memberOwner, memberOrg.ID, service.TokenInput{
+		Name: "token rpm key", BillingUserID: tokenLimitUser.ID, RPM: 1,
+	}, testMeta)
+	require.NoError(t, err)
+	tokenRPMLimit, err := e.llm.ResolveToken(tokenRPMLimitCreated.Key)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(tokenRPMLimit, &item, service.MicrosPerCNY, 1)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(tokenRPMLimit, &item, service.MicrosPerCNY, 1)
+	requireCode(t, err, "rate_limited")
+
+	tokenTPMLimitCreated, err := e.llm.CreateToken(memberOwner, memberOrg.ID, service.TokenInput{
+		Name: "token tpm key", BillingUserID: tokenLimitUser.ID, TPM: 100,
+	}, testMeta)
+	require.NoError(t, err)
+	tokenTPMLimit, err := e.llm.ResolveToken(tokenTPMLimitCreated.Key)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(tokenTPMLimit, &item, service.MicrosPerCNY, 101)
+	requireCode(t, err, "rate_limited")
+}
+
+// Channel-model effective RPM/TPM limits come from the link override or the
+// catalog model default. A limited channel is skipped so chat and image
+// routing falls back to the next channel.
+func TestChannelModelRateLimitsAndFallback(t *testing.T) {
+	e := setupEnv(t)
+
+	limitModel, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "limit-model", DisplayName: "Limit Model",
+		InputPrice: 1, OutputPrice: 1, Currency: "CNY",
+		ContextLength: 128000, MaxOutput: 4096, RPM: 600, TPM: 90000, Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	limitChannel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "limit channel", Provider: "openai", BaseURL: "https://upstream.example/v1",
+		APIKey: "sk-limit", Status: "active",
+		ModelLinks: []service.ChannelModelInput{{ModelID: limitModel.ID, RPM: 1, TPM: 100}},
+	}, testMeta)
+	require.NoError(t, err)
+	tpmChannel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "tpm channel", Provider: "openai", BaseURL: "https://upstream.example/v1",
+		APIKey: "sk-tpm", Status: "active",
+		ModelLinks: []service.ChannelModelInput{{ModelID: limitModel.ID, TPM: 50}},
+	}, testMeta)
+	require.NoError(t, err)
+	var storedLimit model.Model
+	require.NoError(t, e.db.First(&storedLimit, limitModel.ID).Error)
+	require.NoError(t, e.llm.AllowChannelModel(limitChannel.ID, &storedLimit, 10))
+	err = e.llm.AllowChannelModel(limitChannel.ID, &storedLimit, 10)
+	requireCode(t, err, "rate_limited")
+	err = e.llm.AllowChannelModel(tpmChannel.ID, &storedLimit, 51)
+	requireCode(t, err, "rate_limited")
+
+	var chat1, chat2 int
+	chatHandler := func(counter *int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			*counter++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"model":"rate-model","choices":[{"message":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+		}
+	}
+	chatUpstream1 := httptest.NewServer(chatHandler(&chat1))
+	defer chatUpstream1.Close()
+	chatUpstream2 := httptest.NewServer(chatHandler(&chat2))
+	defer chatUpstream2.Close()
+	chatModel, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "rate-model", DisplayName: "Rate Model",
+		InputPrice: 1, OutputPrice: 1, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	chatChannel1, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "chat rate 1", Provider: "openai", BaseURL: chatUpstream1.URL,
+		APIKey: "sk-chat-1", Status: "active",
+		ModelLinks: []service.ChannelModelInput{{ModelID: chatModel.ID, RPM: 1}},
+	}, testMeta)
+	require.NoError(t, err)
+	chatChannel2, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "chat rate 2", Provider: "openai", BaseURL: chatUpstream2.URL,
+		APIKey: "sk-chat-2", Status: "active",
+		ModelLinks: []service.ChannelModelInput{{ModelID: chatModel.ID}},
+	}, testMeta)
+	require.NoError(t, err)
+	var storedChat model.Model
+	require.NoError(t, e.db.First(&storedChat, chatModel.ID).Error)
+	chatRequest := &dto.GeneralOpenAIRequest{
+		Model:    "rate-model",
+		Messages: []dto.Message{{Role: "user", Content: "ping"}},
+	}
+	items := []model.Model{storedChat}
+	_, _, usedChannel, attempts, err := e.llm.ChatRoute(context.Background(), nil, items, chatRequest)
+	require.NoError(t, err)
+	require.Equal(t, chatChannel1.ID, usedChannel.ID)
+	require.Equal(t, 1, attempts)
+	require.Equal(t, 1, chat1)
+	require.Zero(t, chat2)
+	_, _, usedChannel, attempts, err = e.llm.ChatRoute(context.Background(), nil, items, chatRequest)
+	require.NoError(t, err)
+	require.Equal(t, chatChannel2.ID, usedChannel.ID, "a channel at its RPM limit falls back to the next channel")
+	require.Equal(t, 1, attempts)
+	require.Equal(t, 1, chat1)
+	require.Equal(t, 1, chat2)
+
+	var image1, image2 int
+	imageHandler := func(counter *int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			*counter++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"created":1,"data":[{"url":"https://cdn.example.com/a.png"}]}`)
+		}
+	}
+	imageUpstream1 := httptest.NewServer(imageHandler(&image1))
+	defer imageUpstream1.Close()
+	imageUpstream2 := httptest.NewServer(imageHandler(&image2))
+	defer imageUpstream2.Close()
+	imageModel, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "rate-image-model", DisplayName: "Rate Image Model", Type: model.ModelTypeImage,
+		UnitPrice: 1, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	imageChannel1, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "image rate 1", Provider: "openai", BaseURL: imageUpstream1.URL,
+		APIKey: "sk-image-1", Status: "active",
+		ModelLinks: []service.ChannelModelInput{{ModelID: imageModel.ID, RPM: 1}},
+	}, testMeta)
+	require.NoError(t, err)
+	imageChannel2, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "image rate 2", Provider: "openai", BaseURL: imageUpstream2.URL,
+		APIKey: "sk-image-2", Status: "active",
+		ModelLinks: []service.ChannelModelInput{{ModelID: imageModel.ID}},
+	}, testMeta)
+	require.NoError(t, err)
+	var storedImage model.Model
+	require.NoError(t, e.db.First(&storedImage, imageModel.ID).Error)
+	raw := []byte(`{"model":"rate-image-model","prompt":"a cat","n":1}`)
+	imageRequest := &dto.ImageRequest{Model: "rate-image-model", Prompt: "a cat"}
+	_, usedChannel, attempts, err = e.llm.ImageRoute(context.Background(), &storedImage, imageRequest, raw, 1)
+	require.NoError(t, err)
+	require.Equal(t, imageChannel1.ID, usedChannel.ID)
+	require.Equal(t, 1, attempts)
+	require.Equal(t, 1, image1)
+	require.Zero(t, image2)
+	_, usedChannel, attempts, err = e.llm.ImageRoute(context.Background(), &storedImage, imageRequest, raw, 1)
+	require.NoError(t, err)
+	require.Equal(t, imageChannel2.ID, usedChannel.ID, "an image channel at its RPM limit falls back too")
+	require.Equal(t, 1, attempts)
+	require.Equal(t, 1, image1)
+	require.Equal(t, 1, image2)
+}

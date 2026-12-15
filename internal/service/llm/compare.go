@@ -102,6 +102,15 @@ func (s *Service) CompareModels(ctx context.Context, input ModelComparisonInput)
 			defer wg.Done()
 			target := targets[index]
 			started := time.Now()
+			if err := s.AllowChannelModel(target.channel.ID, target.item, s.EstimateTokens(target.item, messages, maxTokens)); err != nil {
+				run := ModelComparisonRun{
+					Model:         comparisonModelView(target.view),
+					LatencyMillis: time.Since(started).Milliseconds(),
+				}
+				run.ErrorCode, run.Error = comparisonError(err)
+				runs[index] = run
+				return
+			}
 			result, err := s.Chat(ctx, target.channel, target.item, messages, maxTokens)
 			run := ModelComparisonRun{
 				Model:         comparisonModelView(target.view),

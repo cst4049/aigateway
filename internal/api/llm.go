@@ -309,15 +309,6 @@ func (a *App) handleTokenChat(c *gin.Context) {
 		return
 	}
 	req.Model = modelName
-	limit := a.llm.TokenTrafficLimits(token.ID)
-	if !a.limiter.Allow("token:"+strconv.FormatInt(token.ID, 10), limit.RPM, time.Minute) {
-		payloadErr = service.ErrRateLimited
-		trace := requestTrace(c, requestID, nil, stream)
-		trace.HTTPStatus = http.StatusTooManyRequests
-		_ = a.llm.RecordRejectedTrace(token, modelName, "rate_limited", trace)
-		failOpenAI(c, payloadErr)
-		return
-	}
 	items, routeName, err := a.llm.ResolveTokenModels(token, modelName)
 	if err != nil {
 		payloadErr = err
@@ -329,41 +320,22 @@ func (a *App) handleTokenChat(c *gin.Context) {
 	}
 	primary := &items[0]
 	// A route may contain models with different prices. Reserve the highest
-	// estimate so a fallback cannot run past the balance checked up front.
+	// estimate and token budget so a fallback cannot run past the account
+	// checks or rate limits done up front.
 	estimate := a.llm.EstimateCostMicrosForRequest(primary, &req)
+	tokens := a.llm.EstimateTokensForRequest(primary, &req)
 	for i := 1; i < len(items); i++ {
 		estimate = max(estimate, a.llm.EstimateCostMicrosForRequest(&items[i], &req))
+		tokens = max(tokens, a.llm.EstimateTokensForRequest(&items[i], &req))
 	}
 	trace := requestTrace(c, requestID, nil, stream)
 	trace.RequestedModel = routeName
-	plan, err := a.llm.PrepareCharge(token, primary, estimate)
+	plan, err := a.llm.CheckCall(token, primary, estimate, tokens)
 	if err != nil {
 		payloadErr = err
 		trace.LatencyMillis = time.Since(begin).Milliseconds()
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
 		_ = a.llm.RecordFailedCall(token, nil, primary, trace, serviceErrorCode(err, "insufficient_quota"))
-		failOpenAI(c, err)
-		return
-	}
-	if plan.Member != nil {
-		tokens := a.llm.EstimateTokensForRequest(primary, &req)
-		for i := 1; i < len(items); i++ {
-			tokens = max(tokens, a.llm.EstimateTokensForRequest(&items[i], &req))
-		}
-		if err := a.memberWithinLimits(plan.Member.UserID, plan.Member.RPMLimit, plan.Member.TPMLimit, tokens); err != nil {
-			payloadErr = err
-			trace.LatencyMillis = time.Since(begin).Milliseconds()
-			trace.HTTPStatus = serviceErrorStatus(err, http.StatusTooManyRequests)
-			_ = a.llm.RecordFailedCall(token, plan, primary, trace, serviceErrorCode(err, "rate_limited"))
-			failOpenAI(c, err)
-			return
-		}
-	}
-	if err := a.llm.ConsumeToken(token.ID); err != nil {
-		payloadErr = err
-		trace.LatencyMillis = time.Since(begin).Milliseconds()
-		trace.HTTPStatus = serviceErrorStatus(err, http.StatusTooManyRequests)
-		_ = a.llm.RecordFailedCall(token, plan, primary, trace, serviceErrorCode(err, "token_quota_exceeded"))
 		failOpenAI(c, err)
 		return
 	}
@@ -496,15 +468,6 @@ func (a *App) handleTokenImage(c *gin.Context) {
 		failOpenAI(c, payloadErr)
 		return
 	}
-	limit := a.llm.TokenTrafficLimits(token.ID)
-	if !a.limiter.Allow("token:"+strconv.FormatInt(token.ID, 10), limit.RPM, time.Minute) {
-		payloadErr = service.ErrRateLimited
-		trace := requestTrace(c, requestID, nil, false)
-		trace.HTTPStatus = http.StatusTooManyRequests
-		_ = a.llm.RecordRejectedTrace(token, modelName, "rate_limited", trace)
-		failOpenAI(c, payloadErr)
-		return
-	}
 	items, routeName, err := a.llm.ResolveTokenModels(token, modelName)
 	if err != nil {
 		payloadErr = err
@@ -528,30 +491,12 @@ func (a *App) handleTokenImage(c *gin.Context) {
 	estimate := a.llm.CostMicros(primary, service.ChatUsage{ImageCount: requested})
 	trace := requestTrace(c, requestID, nil, false)
 	trace.RequestedModel = routeName
-	plan, err := a.llm.PrepareCharge(token, primary, estimate)
+	plan, err := a.llm.CheckCall(token, primary, estimate, 0)
 	if err != nil {
 		payloadErr = err
 		trace.LatencyMillis = time.Since(begin).Milliseconds()
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
 		_ = a.llm.RecordFailedCall(token, nil, primary, trace, serviceErrorCode(err, "insufficient_quota"))
-		failOpenAI(c, err)
-		return
-	}
-	if plan.Member != nil {
-		if err := a.memberWithinLimits(plan.Member.UserID, plan.Member.RPMLimit, plan.Member.TPMLimit, 0); err != nil {
-			payloadErr = err
-			trace.LatencyMillis = time.Since(begin).Milliseconds()
-			trace.HTTPStatus = serviceErrorStatus(err, http.StatusTooManyRequests)
-			_ = a.llm.RecordFailedCall(token, plan, primary, trace, serviceErrorCode(err, "rate_limited"))
-			failOpenAI(c, err)
-			return
-		}
-	}
-	if err := a.llm.ConsumeToken(token.ID); err != nil {
-		payloadErr = err
-		trace.LatencyMillis = time.Since(begin).Milliseconds()
-		trace.HTTPStatus = serviceErrorStatus(err, http.StatusTooManyRequests)
-		_ = a.llm.RecordFailedCall(token, plan, primary, trace, serviceErrorCode(err, "token_quota_exceeded"))
 		failOpenAI(c, err)
 		return
 	}
@@ -1669,15 +1614,6 @@ func (a *App) serveTrialImage(c *gin.Context, resolve func(*trialImageRequest) (
 		return
 	}
 	begin := time.Now()
-	limit := a.llm.TokenTrafficLimits(token.ID)
-	if !a.limiter.Allow("token:"+strconv.FormatInt(token.ID, 10), limit.RPM, time.Minute) {
-		payloadErr = service.ErrRateLimited
-		trace := requestTrace(c, requestID, nil, false)
-		trace.HTTPStatus = http.StatusTooManyRequests
-		_ = a.llm.RecordRejectedTrace(token, "", "rate_limited", trace)
-		fail(c, payloadErr)
-		return
-	}
 	if !a.limiter.Allow(trialLimitKey, a.cfg.ChatRPM, time.Minute) {
 		payloadErr = service.ErrRateLimited
 		trace := requestTrace(c, requestID, nil, false)
@@ -1715,30 +1651,12 @@ func (a *App) serveTrialImage(c *gin.Context, resolve func(*trialImageRequest) (
 	estimate := a.llm.CostMicros(item, service.ChatUsage{ImageCount: requested})
 	trace := requestTrace(c, requestID, channel, false)
 	trace.RequestedModel = item.Name
-	plan, err := a.llm.PrepareCharge(token, item, estimate)
+	plan, err := a.llm.CheckCall(token, item, estimate, 0)
 	if err != nil {
 		payloadErr = err
 		trace.LatencyMillis = time.Since(begin).Milliseconds()
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
 		_ = a.llm.RecordFailedCall(token, nil, item, trace, serviceErrorCode(err, "insufficient_quota"))
-		fail(c, err)
-		return
-	}
-	if plan.Member != nil {
-		if err := a.memberWithinLimits(plan.Member.UserID, plan.Member.RPMLimit, plan.Member.TPMLimit, 0); err != nil {
-			payloadErr = err
-			trace.LatencyMillis = time.Since(begin).Milliseconds()
-			trace.HTTPStatus = serviceErrorStatus(err, http.StatusTooManyRequests)
-			_ = a.llm.RecordFailedCall(token, plan, item, trace, serviceErrorCode(err, "rate_limited"))
-			fail(c, err)
-			return
-		}
-	}
-	if err := a.llm.ConsumeToken(token.ID); err != nil {
-		payloadErr = err
-		trace.LatencyMillis = time.Since(begin).Milliseconds()
-		trace.HTTPStatus = serviceErrorStatus(err, http.StatusTooManyRequests)
-		_ = a.llm.RecordFailedCall(token, plan, item, trace, serviceErrorCode(err, "token_quota_exceeded"))
 		fail(c, err)
 		return
 	}
@@ -1804,15 +1722,6 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 		return
 	}
 	begin := time.Now()
-	limit := a.llm.TokenTrafficLimits(token.ID)
-	if !a.limiter.Allow("token:"+strconv.FormatInt(token.ID, 10), limit.RPM, time.Minute) {
-		payloadErr = service.ErrRateLimited
-		trace := requestTrace(c, requestID, nil, false)
-		trace.HTTPStatus = http.StatusTooManyRequests
-		_ = a.llm.RecordRejectedTrace(token, "", "rate_limited", trace)
-		fail(c, payloadErr)
-		return
-	}
 	if !a.limiter.Allow(trialLimitKey, a.cfg.ChatRPM, time.Minute) {
 		payloadErr = service.ErrRateLimited
 		trace := requestTrace(c, requestID, nil, false)
@@ -1851,41 +1760,22 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 	}
 	primary := &items[0]
 	// A route may contain models with different prices. Reserve the highest
-	// estimate so a fallback cannot run past the balance checked up front.
+	// estimate and token budget so a fallback cannot run past the account
+	// checks or rate limits done up front.
 	estimate := a.llm.EstimateCostMicros(primary, req.Messages, req.MaxTokens)
+	tokens := a.llm.EstimateTokens(primary, req.Messages, req.MaxTokens)
 	for i := 1; i < len(items); i++ {
 		estimate = max(estimate, a.llm.EstimateCostMicros(&items[i], req.Messages, req.MaxTokens))
+		tokens = max(tokens, a.llm.EstimateTokens(&items[i], req.Messages, req.MaxTokens))
 	}
 	trace := requestTrace(c, requestID, channel, false)
 	trace.RequestedModel = routeName
-	plan, err := a.llm.PrepareCharge(token, primary, estimate)
+	plan, err := a.llm.CheckCall(token, primary, estimate, tokens)
 	if err != nil {
 		payloadErr = err
 		trace.LatencyMillis = time.Since(begin).Milliseconds()
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
 		_ = a.llm.RecordFailedCall(token, nil, primary, trace, serviceErrorCode(err, "insufficient_quota"))
-		fail(c, err)
-		return
-	}
-	if plan.Member != nil {
-		tokens := a.llm.EstimateTokens(primary, req.Messages, req.MaxTokens)
-		for i := 1; i < len(items); i++ {
-			tokens = max(tokens, a.llm.EstimateTokens(&items[i], req.Messages, req.MaxTokens))
-		}
-		if err := a.memberWithinLimits(plan.Member.UserID, plan.Member.RPMLimit, plan.Member.TPMLimit, tokens); err != nil {
-			payloadErr = err
-			trace.LatencyMillis = time.Since(begin).Milliseconds()
-			trace.HTTPStatus = serviceErrorStatus(err, http.StatusTooManyRequests)
-			_ = a.llm.RecordFailedCall(token, plan, primary, trace, serviceErrorCode(err, "rate_limited"))
-			fail(c, err)
-			return
-		}
-	}
-	if err := a.llm.ConsumeToken(token.ID); err != nil {
-		payloadErr = err
-		trace.LatencyMillis = time.Since(begin).Milliseconds()
-		trace.HTTPStatus = serviceErrorStatus(err, http.StatusTooManyRequests)
-		_ = a.llm.RecordFailedCall(token, plan, primary, trace, serviceErrorCode(err, "token_quota_exceeded"))
 		fail(c, err)
 		return
 	}
@@ -1923,18 +1813,6 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 		return
 	}
 	respond(c, http.StatusOK, result)
-}
-
-// memberWithinLimits enforces the per-minute request and token budgets that
-// apply to every API key billing to an organization member.
-func (a *App) memberWithinLimits(userID int64, rpm, tpm, tokens int) error {
-	if rpm > 0 && !a.limiter.Allow("member:rpm:"+strconv.FormatInt(userID, 10), rpm, time.Minute) {
-		return service.ErrMemberRateLimited
-	}
-	if tpm > 0 && !a.limiter.AllowTokens("member:tpm:"+strconv.FormatInt(userID, 10), tpm, tokens, time.Minute) {
-		return service.ErrMemberTPMExceeded
-	}
-	return nil
 }
 
 // --- Organization quota and member allowances ----------------------------

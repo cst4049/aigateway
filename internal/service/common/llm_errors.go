@@ -37,6 +37,7 @@ var (
 	// that bills to that member.
 	ErrMemberRateLimited  = NewError(429, "member_rate_limited", "This member has reached the request-per-minute limit")
 	ErrMemberTPMExceeded  = NewError(429, "member_tpm_exceeded", "This member has reached the token-per-minute limit")
+	ErrUserDisabled       = NewError(403, "user_disabled", "This account has been disabled")
 	ErrInsufficientFunds  = NewError(400, "insufficient_balance", "The balance is too low for this operation")
 	ErrInvalidAmount      = NewError(400, "invalid_amount", "Amount must be greater than zero")
 	ErrInvalidBillingUser = NewError(400, "invalid_billing_user", "The selected member is not active in this organization")

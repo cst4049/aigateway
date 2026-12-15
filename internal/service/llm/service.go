@@ -324,6 +324,10 @@ type Service struct {
 	// code stays independent of this service's state.
 	relayText  *relaytext.Service
 	relayImage *relayimage.Service
+	// limiter holds every rate-limit window (personal, tenant, member, API key
+	// and channel-model). It is an interface so Redis can replace the in-memory
+	// store later without touching the call path.
+	limiter common.RateLimiter
 }
 
 func New(db *gorm.DB, audit *common.AuditService, orgs *orgpkg.Service, settings *settingspkg.Service, secret []byte, timeout time.Duration, usdToCNY float64) *Service {
@@ -349,6 +353,7 @@ func New(db *gorm.DB, audit *common.AuditService, orgs *orgpkg.Service, settings
 		streamClient: &http.Client{},
 		usdToCNY:     usdToCNY,
 		probeQueue:   make(chan int64, 128),
+		limiter:      common.NewMemoryLimiter(),
 	}
 	s.relayText = relaytext.New(relaytext.Deps{
 		Client:        s.client,
@@ -358,13 +363,23 @@ func New(db *gorm.DB, audit *common.AuditService, orgs *orgpkg.Service, settings
 		TrackChannel:  s.trackChannel,
 	})
 	s.relayImage = relayimage.New(relayimage.Deps{
-		Client:        s.client,
-		DecryptKey:    s.decryptChannelKey,
-		UpstreamModel: s.upstreamModel,
-		TrackChannel:  s.trackChannel,
-		OrderChannels: s.OrderChannelsForModel,
+		Client:            s.client,
+		DecryptKey:        s.decryptChannelKey,
+		UpstreamModel:     s.upstreamModel,
+		TrackChannel:      s.trackChannel,
+		OrderChannels:     s.OrderChannelsForModel,
+		CheckChannelModel: func(channelID int64, item *model.Model) error { return s.AllowChannelModel(channelID, item, 0) },
 	})
 	return s
+}
+
+// SetLimiter replaces the shared rate-limit counter store. The HTTP layer
+// injects its limiter so every counter lives in one place; a Redis-backed
+// implementation can be injected the same way.
+func (s *Service) SetLimiter(limiter common.RateLimiter) {
+	if limiter != nil {
+		s.limiter = limiter
+	}
 }
 
 // decryptChannelKey opens the stored channel credential. A missing box means

@@ -54,6 +54,10 @@ func New(cfg config.Config, db *gorm.DB) *App {
 		alerts:        service.NewAlertService(db),
 		limiter:       NewRateLimiter(),
 	}
+	// Share one limiter between the HTTP layer and the model-call path so all
+	// session, trial, token, member, tenant and channel-model counters use the
+	// same store.
+	app.llm.SetLimiter(app.limiter)
 	if !cfg.Production() {
 		gin.SetMode(gin.DebugMode)
 	} else {
