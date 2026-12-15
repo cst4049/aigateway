@@ -46,6 +46,24 @@ export function formatNumber(value: number, language: string | undefined) {
   return new Intl.NumberFormat(intlLocale(language)).format(Number.isFinite(value) ? Math.trunc(value) : 0)
 }
 
+const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'] as const
+
+// formatBytes renders a byte count with binary units. The system monitor uses
+// it for disk, database, memory and network totals so every tile reads on the
+// same scale.
+export function formatBytes(value: number | undefined) {
+  const bytes = Number.isFinite(value) ? Math.max(0, value as number) : 0
+  if (bytes < 1024) return `${Math.round(bytes)} ${BYTE_UNITS[0]}`
+  let amount = bytes
+  let unit = 0
+  while (amount >= 1024 && unit < BYTE_UNITS.length - 1) {
+    amount /= 1024
+    unit++
+  }
+  const digits = amount >= 100 ? 0 : amount >= 10 ? 1 : 2
+  return `${amount.toFixed(digits)} ${BYTE_UNITS[unit]}`
+}
+
 export const modelTypeOptions = [
   { value: 1, label: 'Text' },
   { value: 2, label: 'Audio' },

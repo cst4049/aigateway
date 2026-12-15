@@ -3,6 +3,7 @@ package settings
 import (
 	"encoding/base64"
 	"log"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,6 +34,18 @@ const (
 	// in usage_payloads. It is deliberately off by default because prompts and
 	// completions may contain sensitive user content.
 	settingStoreRequestPayloads = "store_request_payloads"
+	// Monitoring intervals control how often the channel health probes and the
+	// host/container resource sampler run. They are editable at runtime so a
+	// deployment can trade freshness for probe traffic without a restart.
+	settingChannelMonitorIntervalMinutes = "channel_monitor_interval_minutes"
+	settingSystemMonitorIntervalMinutes  = "system_monitor_interval_minutes"
+	// Alert thresholds feed the system alert evaluator. Percent values are
+	// 0-100 and the latency value is milliseconds; 0 disables that check so a
+	// deployment can turn off a noisy alert without removing the others.
+	settingAlertChannelSuccessRatePercent = "alert_channel_success_rate_percent"
+	settingAlertChannelLatencyMS          = "alert_channel_latency_ms"
+	settingAlertDiskUsagePercent          = "alert_disk_usage_percent"
+	settingAlertMemoryUsagePercent        = "alert_memory_usage_percent"
 	// settingDefaultModelRoutingStrategy is no longer editable. It is kept so
 	// stored rows from before the routing policy rework are ignored quietly
 	// instead of failing the numeric parser.
@@ -82,6 +95,18 @@ const (
 	defaultUserRPM   = 10000
 	defaultUserTPM   = 10000
 
+	defaultChannelMonitorMinutes = 1
+	defaultSystemMonitorMinutes  = 5
+	minSettingsMonitorMinutes    = 1
+	maxSettingsMonitorMinutes    = 1440
+
+	defaultAlertChannelSuccessRatePercent = 80
+	defaultAlertChannelLatencyMS          = 10000
+	defaultAlertDiskUsagePercent          = 90
+	defaultAlertMemoryUsagePercent        = 90
+	maxAlertPercent                       = 100
+	maxAlertLatencyMS                     = 3_600_000
+
 	minSettingsSessionIdleMinutes   = 5
 	maxSettingsSessionIdleMinutes   = 10080
 	minSettingsSessionAbsoluteHours = 1
@@ -108,6 +133,24 @@ type SettingsView struct {
 	TenantDefaultTPM     int   `json:"tenant_default_tpm"`
 	UserDefaultRPM       int   `json:"user_default_rpm"`
 	UserDefaultTPM       int   `json:"user_default_tpm"`
+	// The monitoring intervals are expressed in minutes so the settings page
+	// and the persisted values read exactly as an administrator enters them.
+	ChannelMonitorIntervalMinutes int `json:"channel_monitor_interval_minutes"`
+	SystemMonitorIntervalMinutes  int `json:"system_monitor_interval_minutes"`
+	// Alert thresholds; a zero value disables that alert check.
+	AlertChannelSuccessRatePercent int `json:"alert_channel_success_rate_percent"`
+	AlertChannelLatencyMS          int `json:"alert_channel_latency_ms"`
+	AlertDiskUsagePercent          int `json:"alert_disk_usage_percent"`
+	AlertMemoryUsagePercent        int `json:"alert_memory_usage_percent"`
+}
+
+// AlertThresholds is the alert configuration consumed by the system alert
+// evaluator. A zero value disables the corresponding check.
+type AlertThresholds struct {
+	ChannelSuccessRatePercent int
+	ChannelLatencyMS          int
+	DiskUsagePercent          int
+	MemoryUsagePercent        int
 }
 
 type SettingsInput struct {
@@ -122,6 +165,16 @@ type SettingsInput struct {
 	TenantDefaultTPM int
 	UserDefaultRPM   int
 	UserDefaultTPM   int
+	// Zero keeps the current monitoring interval so older callers do not reset
+	// it when they omit the new fields.
+	ChannelMonitorIntervalMinutes int
+	SystemMonitorIntervalMinutes  int
+	// Alert thresholds use pointers so omitted fields keep the current value;
+	// an explicit zero disables the corresponding check.
+	AlertChannelSuccessRatePercent *int
+	AlertChannelLatencyMS          *int
+	AlertDiskUsagePercent          *int
+	AlertMemoryUsagePercent        *int
 }
 
 // SecurityView is the login-security configuration shared by the settings
@@ -200,7 +253,7 @@ type Service struct {
 	menus    map[string][]string
 }
 
-func New(db *gorm.DB, audit *common.AuditService, maxOrgs, trialDailyLimit, trialRPM int, storeRequestPayloads bool, sessionIdle, sessionAbsolute time.Duration) *Service {
+func New(db *gorm.DB, audit *common.AuditService, maxOrgs, trialDailyLimit, trialRPM int, storeRequestPayloads bool, sessionIdle, sessionAbsolute, channelMonitorInterval time.Duration) *Service {
 	if maxOrgs < 1 {
 		maxOrgs = 3
 	}
@@ -209,6 +262,13 @@ func New(db *gorm.DB, audit *common.AuditService, maxOrgs, trialDailyLimit, tria
 	}
 	if trialRPM < 1 {
 		trialRPM = 30
+	}
+	channelMonitorMinutes := int(math.Round(channelMonitorInterval.Minutes()))
+	if channelMonitorMinutes < minSettingsMonitorMinutes {
+		channelMonitorMinutes = defaultChannelMonitorMinutes
+	}
+	if channelMonitorMinutes > maxSettingsMonitorMinutes {
+		channelMonitorMinutes = maxSettingsMonitorMinutes
 	}
 	idleMinutes := int(sessionIdle / time.Minute)
 	if idleMinutes < minSettingsSessionIdleMinutes {
@@ -234,6 +294,14 @@ func New(db *gorm.DB, audit *common.AuditService, maxOrgs, trialDailyLimit, tria
 			TenantDefaultTPM:     defaultTenantTPM,
 			UserDefaultRPM:       defaultUserRPM,
 			UserDefaultTPM:       defaultUserTPM,
+
+			ChannelMonitorIntervalMinutes: channelMonitorMinutes,
+			SystemMonitorIntervalMinutes:  defaultSystemMonitorMinutes,
+
+			AlertChannelSuccessRatePercent: defaultAlertChannelSuccessRatePercent,
+			AlertChannelLatencyMS:          defaultAlertChannelLatencyMS,
+			AlertDiskUsagePercent:          defaultAlertDiskUsagePercent,
+			AlertMemoryUsagePercent:        defaultAlertMemoryUsagePercent,
 		},
 		security: SecurityView{
 			SessionIdleMinutes:   idleMinutes,
@@ -385,6 +453,30 @@ func (s *Service) apply(key, value string, roleMenuVersion int) {
 		if parsed >= 1 && parsed <= MaxTrafficTPM {
 			s.values.UserDefaultTPM = parsed
 		}
+	case settingChannelMonitorIntervalMinutes:
+		if parsed >= minSettingsMonitorMinutes && parsed <= maxSettingsMonitorMinutes {
+			s.values.ChannelMonitorIntervalMinutes = parsed
+		}
+	case settingSystemMonitorIntervalMinutes:
+		if parsed >= minSettingsMonitorMinutes && parsed <= maxSettingsMonitorMinutes {
+			s.values.SystemMonitorIntervalMinutes = parsed
+		}
+	case settingAlertChannelSuccessRatePercent:
+		if parsed >= 0 && parsed <= maxAlertPercent {
+			s.values.AlertChannelSuccessRatePercent = parsed
+		}
+	case settingAlertChannelLatencyMS:
+		if parsed >= 0 && parsed <= maxAlertLatencyMS {
+			s.values.AlertChannelLatencyMS = parsed
+		}
+	case settingAlertDiskUsagePercent:
+		if parsed >= 0 && parsed <= maxAlertPercent {
+			s.values.AlertDiskUsagePercent = parsed
+		}
+	case settingAlertMemoryUsagePercent:
+		if parsed >= 0 && parsed <= maxAlertPercent {
+			s.values.AlertMemoryUsagePercent = parsed
+		}
 	case settingSessionIdleMinutes:
 		if parsed >= minSettingsSessionIdleMinutes && parsed <= maxSettingsSessionIdleMinutes {
 			s.security.SessionIdleMinutes = parsed
@@ -440,6 +532,38 @@ func (s *Service) UserDefaultRPM() int {
 
 func (s *Service) UserDefaultTPM() int {
 	return s.View().UserDefaultTPM
+}
+
+// ChannelMonitorInterval is the runtime interval between channel health
+// probes. The value is at least one minute.
+func (s *Service) ChannelMonitorInterval() time.Duration {
+	return time.Duration(s.View().ChannelMonitorIntervalMinutes) * time.Minute
+}
+
+// SystemMonitorInterval is the runtime interval between host/container
+// resource samples. The value is at least one minute.
+func (s *Service) SystemMonitorInterval() time.Duration {
+	return time.Duration(s.View().SystemMonitorIntervalMinutes) * time.Minute
+}
+
+func (s *Service) ChannelMonitorIntervalMinutes() int {
+	return s.View().ChannelMonitorIntervalMinutes
+}
+
+func (s *Service) SystemMonitorIntervalMinutes() int {
+	return s.View().SystemMonitorIntervalMinutes
+}
+
+// AlertThresholds returns the system alert configuration. A zero value
+// disables the corresponding check.
+func (s *Service) AlertThresholds() AlertThresholds {
+	view := s.View()
+	return AlertThresholds{
+		ChannelSuccessRatePercent: view.AlertChannelSuccessRatePercent,
+		ChannelLatencyMS:          view.AlertChannelLatencyMS,
+		DiskUsagePercent:          view.AlertDiskUsagePercent,
+		MemoryUsagePercent:        view.AlertMemoryUsagePercent,
+	}
 }
 
 func (s *Service) StoreRequestPayloads() bool {
@@ -546,6 +670,45 @@ func (s *Service) Update(actor *model.User, input SettingsInput, meta common.Req
 	// A zero traffic default preserves the stored value so older clients keep
 	// working. Positive values are validated against the shared bounds.
 	current := s.View()
+	// Monitoring intervals follow the same preserve-on-zero rule as the newer
+	// traffic defaults.
+	if input.ChannelMonitorIntervalMinutes == 0 {
+		input.ChannelMonitorIntervalMinutes = current.ChannelMonitorIntervalMinutes
+	}
+	if input.SystemMonitorIntervalMinutes == 0 {
+		input.SystemMonitorIntervalMinutes = current.SystemMonitorIntervalMinutes
+	}
+	if input.ChannelMonitorIntervalMinutes < minSettingsMonitorMinutes || input.ChannelMonitorIntervalMinutes > maxSettingsMonitorMinutes {
+		return nil, common.NewFieldError(400, "invalid_channel_monitor_interval", "Channel monitoring interval must be between 1 and 1440 minutes", map[string]string{"channel_monitor_interval_minutes": "Use 1-1440 minutes"})
+	}
+	if input.SystemMonitorIntervalMinutes < minSettingsMonitorMinutes || input.SystemMonitorIntervalMinutes > maxSettingsMonitorMinutes {
+		return nil, common.NewFieldError(400, "invalid_system_monitor_interval", "System monitoring interval must be between 1 and 1440 minutes", map[string]string{"system_monitor_interval_minutes": "Use 1-1440 minutes"})
+	}
+	// An omitted alert threshold keeps the current value; an explicit zero
+	// disables that check. Percent values are 0-100, latency 0-3600000 ms.
+	alertFields := []struct {
+		name     string
+		code     string
+		value    *int
+		current  int
+		maxValue int
+	}{
+		{"alert_channel_success_rate_percent", "invalid_channel_alert_threshold", input.AlertChannelSuccessRatePercent, current.AlertChannelSuccessRatePercent, maxAlertPercent},
+		{"alert_channel_latency_ms", "invalid_channel_alert_threshold", input.AlertChannelLatencyMS, current.AlertChannelLatencyMS, maxAlertLatencyMS},
+		{"alert_disk_usage_percent", "invalid_disk_alert_threshold", input.AlertDiskUsagePercent, current.AlertDiskUsagePercent, maxAlertPercent},
+		{"alert_memory_usage_percent", "invalid_memory_alert_threshold", input.AlertMemoryUsagePercent, current.AlertMemoryUsagePercent, maxAlertPercent},
+	}
+	resolvedAlerts := map[string]int{}
+	for _, field := range alertFields {
+		if field.value == nil {
+			resolvedAlerts[field.name] = field.current
+			continue
+		}
+		if *field.value < 0 || *field.value > field.maxValue {
+			return nil, common.NewFieldError(400, field.code, "Alert thresholds accept 0-100 percent or 0-3600000 ms; zero disables the alert", map[string]string{field.name: "Use 0-100 percent or 0-3600000 ms"})
+		}
+		resolvedAlerts[field.name] = *field.value
+	}
 	if input.TenantDefaultRPM == 0 {
 		input.TenantDefaultRPM = current.TenantDefaultRPM
 	}
@@ -583,6 +746,12 @@ func (s *Service) Update(actor *model.User, input SettingsInput, meta common.Req
 		{Key: settingTenantDefaultTPM, Value: strconv.Itoa(input.TenantDefaultTPM)},
 		{Key: settingUserDefaultRPM, Value: strconv.Itoa(input.UserDefaultRPM)},
 		{Key: settingUserDefaultTPM, Value: strconv.Itoa(input.UserDefaultTPM)},
+		{Key: settingChannelMonitorIntervalMinutes, Value: strconv.Itoa(input.ChannelMonitorIntervalMinutes)},
+		{Key: settingSystemMonitorIntervalMinutes, Value: strconv.Itoa(input.SystemMonitorIntervalMinutes)},
+		{Key: settingAlertChannelSuccessRatePercent, Value: strconv.Itoa(resolvedAlerts["alert_channel_success_rate_percent"])},
+		{Key: settingAlertChannelLatencyMS, Value: strconv.Itoa(resolvedAlerts["alert_channel_latency_ms"])},
+		{Key: settingAlertDiskUsagePercent, Value: strconv.Itoa(resolvedAlerts["alert_disk_usage_percent"])},
+		{Key: settingAlertMemoryUsagePercent, Value: strconv.Itoa(resolvedAlerts["alert_memory_usage_percent"])},
 	}
 	if err := s.db.Transaction(func(tx *gorm.DB) error {
 		for _, row := range rows {
@@ -605,19 +774,33 @@ func (s *Service) Update(actor *model.User, input SettingsInput, meta common.Req
 		TenantDefaultTPM:     input.TenantDefaultTPM,
 		UserDefaultRPM:       input.UserDefaultRPM,
 		UserDefaultTPM:       input.UserDefaultTPM,
+
+		ChannelMonitorIntervalMinutes: input.ChannelMonitorIntervalMinutes,
+		SystemMonitorIntervalMinutes:  input.SystemMonitorIntervalMinutes,
+
+		AlertChannelSuccessRatePercent: resolvedAlerts["alert_channel_success_rate_percent"],
+		AlertChannelLatencyMS:          resolvedAlerts["alert_channel_latency_ms"],
+		AlertDiskUsagePercent:          resolvedAlerts["alert_disk_usage_percent"],
+		AlertMemoryUsagePercent:        resolvedAlerts["alert_memory_usage_percent"],
 	}
 	view := s.values
 	s.mu.Unlock()
 	s.audit.Record(actor, nil, "settings.update", "settings", "global", map[string]any{
-		"default_max_orgs":       view.DefaultMaxOrgs,
-		"trial_daily_limit":      view.TrialDailyLimit,
-		"trial_rpm":              view.TrialRPM,
-		"trial_require_login":    view.TrialRequireLogin,
-		"store_request_payloads": view.StoreRequestPayloads,
-		"tenant_default_rpm":     view.TenantDefaultRPM,
-		"tenant_default_tpm":     view.TenantDefaultTPM,
-		"user_default_rpm":       view.UserDefaultRPM,
-		"user_default_tpm":       view.UserDefaultTPM,
+		"default_max_orgs":                   view.DefaultMaxOrgs,
+		"trial_daily_limit":                  view.TrialDailyLimit,
+		"trial_rpm":                          view.TrialRPM,
+		"trial_require_login":                view.TrialRequireLogin,
+		"store_request_payloads":             view.StoreRequestPayloads,
+		"tenant_default_rpm":                 view.TenantDefaultRPM,
+		"tenant_default_tpm":                 view.TenantDefaultTPM,
+		"user_default_rpm":                   view.UserDefaultRPM,
+		"user_default_tpm":                   view.UserDefaultTPM,
+		"channel_monitor_interval_minutes":   view.ChannelMonitorIntervalMinutes,
+		"system_monitor_interval_minutes":    view.SystemMonitorIntervalMinutes,
+		"alert_channel_success_rate_percent": view.AlertChannelSuccessRatePercent,
+		"alert_channel_latency_ms":           view.AlertChannelLatencyMS,
+		"alert_disk_usage_percent":           view.AlertDiskUsagePercent,
+		"alert_memory_usage_percent":         view.AlertMemoryUsagePercent,
 	}, meta)
 	return &view, nil
 }

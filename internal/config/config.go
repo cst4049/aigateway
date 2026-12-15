@@ -26,10 +26,13 @@ type Config struct {
 	AdminPassword      string
 	AllowedOrigins     map[string]struct{}
 	WebDist            string
-	TrustedProxies     []string
-	ChatTimeout        time.Duration
-	ChatRPM            int
-	TrialDailyLimit    int
+	// DiskPath is the filesystem the system monitor reports. Inside a
+	// container, point it at the volume or writable layer that matters.
+	DiskPath        string
+	TrustedProxies  []string
+	ChatTimeout     time.Duration
+	ChatRPM         int
+	TrialDailyLimit int
 	// StoreRequestPayloads is the startup default for storing LLM call input
 	// and output. Administrators can change it at runtime from the settings
 	// table, which overrides this value.
@@ -52,6 +55,7 @@ func Load() (Config, error) {
 		AdminUsername:  strings.ToLower(strings.TrimSpace(env("ORG_PORTAL_ADMIN_USERNAME", "admin"))),
 		AdminPassword:  env("ORG_PORTAL_ADMIN_PASSWORD", "1"),
 		WebDist:        env("ORG_PORTAL_WEB_DIST", "web/dist"),
+		DiskPath:       env("ORG_PORTAL_DISK_PATH", "/"),
 		TrustedProxies: splitList(env("ORG_PORTAL_TRUSTED_PROXIES", "")),
 	}
 

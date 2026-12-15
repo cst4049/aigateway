@@ -411,7 +411,53 @@ export interface SystemMonitor {
   last_success_at?: string
   channel_count: number
   model_count: number
+  channel_interval_minutes: number
   channels: ChannelHealth[]
+}
+
+export interface SystemDiskUsage {
+  path: string
+  total_bytes: number
+  used_bytes: number
+  free_bytes: number
+  used_percent: number
+}
+
+export interface SystemDatabaseUsage {
+  name: string
+  size_bytes: number
+}
+
+export interface SystemMemoryUsage {
+  total_bytes: number
+  used_bytes: number
+  available_bytes: number
+  used_percent: number
+}
+
+export interface SystemNetworkUsage {
+  received_bytes: number
+  sent_bytes: number
+  received_rate_bytes_per_second: number
+  sent_rate_bytes_per_second: number
+}
+
+export interface SystemMetricSample {
+  sampled_at: string
+  hostname: string
+  containerized: boolean
+  disk: SystemDiskUsage
+  database: SystemDatabaseUsage
+  memory: SystemMemoryUsage
+  network: SystemNetworkUsage
+}
+
+export interface SystemResources {
+  generated_at: string
+  window: HealthWindow
+  interval_minutes: number
+  latest?: SystemMetricSample
+  history: SystemMetricSample[]
 }
 
 export interface APIToken {
@@ -600,6 +646,20 @@ export interface AlertEntry {
   value_micros: number
   read: boolean
   created_at: string
+}
+
+export type SystemAlertMetric = 'channel_success_rate' | 'channel_latency' | 'disk_usage' | 'memory_usage'
+
+export interface SystemAlertEntry {
+  id: number
+  metric: SystemAlertMetric
+  channel_id: number
+  channel_name: string
+  threshold_value: number
+  value: number
+  resolved: boolean
+  created_at: string
+  resolved_at?: string
 }
 
 export interface Wallet {
@@ -829,6 +889,12 @@ export interface Settings {
   tenant_default_tpm: number
   user_default_rpm: number
   user_default_tpm: number
+  channel_monitor_interval_minutes: number
+  system_monitor_interval_minutes: number
+  alert_channel_success_rate_percent: number
+  alert_channel_latency_ms: number
+  alert_disk_usage_percent: number
+  alert_memory_usage_percent: number
 }
 
 export interface Branding {

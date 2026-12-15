@@ -103,7 +103,7 @@ func setupEnv(t *testing.T) *env {
 		SessionAbsoluteTTL: 7 * 24 * time.Hour,
 	}
 	audit := service.NewAuditService(gdb)
-	settings := service.NewSettingsService(gdb, audit, cfg.MaxOrgsPerUser, cfg.TrialDailyLimit, cfg.ChatRPM, false, cfg.SessionIdleTTL, cfg.SessionAbsoluteTTL)
+	settings := service.NewSettingsService(gdb, audit, cfg.MaxOrgsPerUser, cfg.TrialDailyLimit, cfg.ChatRPM, false, cfg.SessionIdleTTL, cfg.SessionAbsoluteTTL, time.Minute)
 	notify := service.NewNotificationService(gdb, audit, []byte("test-encryption-key-32bytes!"))
 	mailer := &recordingMailer{}
 	auth := service.NewAuthService(gdb, cfg, audit, settings, mailer)
@@ -2840,7 +2840,7 @@ func TestUsagePayloadStorageAndAccess(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, view.StoreRequestPayloads)
 	require.True(t, e.llm.RequestPayloadStorageEnabled())
-	reloaded := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour)
+	reloaded := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour, time.Minute)
 	require.True(t, reloaded.StoreRequestPayloads())
 
 	require.NoError(t, e.llm.SaveUsagePayload("req_payload_1", `{"model":"payload-model"}`, `{"content":"hello"}`, true))
@@ -3672,7 +3672,7 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	require.Equal(t, 50, e.settings.TrialDailyLimit())
 	require.Equal(t, 60, e.settings.TrialRPM())
 
-	reloaded := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour)
+	reloaded := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour, time.Minute)
 	require.Equal(t, int64(5), reloaded.MaxOrgs())
 	require.Equal(t, 50, reloaded.TrialDailyLimit())
 
@@ -3688,7 +3688,7 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "联通算力", branding.PlatformNameZh)
 	require.Equal(t, "https://cdn.example.com/logo.png", branding.LogoURL)
-	require.Equal(t, branding.PlatformNameEn, service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour).Branding().PlatformNameEn)
+	require.Equal(t, branding.PlatformNameEn, service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour, time.Minute).Branding().PlatformNameEn)
 	_, err = e.settings.UpdateBranding(alice, service.BrandingInput{PlatformNameEn: "Nope"}, testMeta)
 	requireCode(t, err, "forbidden")
 	_, err = e.settings.UpdateBranding(e.platformAdmin, service.BrandingInput{}, testMeta)
@@ -3725,7 +3725,7 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	require.False(t, e.settings.MenuAllowed(model.RoleOpsAdmin, service.MenuAdminChannels))
 	require.True(t, e.settings.MenuAllowed(model.RoleAdmin, service.MenuAdminUsers), "the administrator is never locked out by the matrix")
 
-	reloadedPermissions := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour)
+	reloadedPermissions := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour, time.Minute)
 	require.Equal(t, matrix[service.MenuRoleNormal], reloadedPermissions.MenuPermissionsForRole(model.RoleNormal))
 	require.Equal(t, matrix[service.MenuRoleOpsAdmin], reloadedPermissions.MenuPermissionsForRole(model.RoleOpsAdmin))
 	require.Equal(t, matrix[service.MenuRoleOrgAdmin], reloadedPermissions.OrgMenuPermissions())
@@ -3736,7 +3736,7 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	// A matrix stored before the new operations menus existed keeps its chosen
 	// entries and gains the newly introduced defaults once.
 	require.NoError(t, e.db.Where("key = ?", "role_menu_permissions_version").Delete(&model.SystemSetting{}).Error)
-	migratedPermissions := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour)
+	migratedPermissions := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour, time.Minute)
 	migratedOpsMenus := migratedPermissions.MenuPermissionsForRole(model.RoleOpsAdmin)
 	require.Contains(t, migratedOpsMenus, service.MenuAdminUsage, "existing choices are preserved")
 	require.Contains(t, migratedOpsMenus, service.MenuAdminOpsSettings)
@@ -3748,7 +3748,7 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	legacyMatrix := `{"normal":["personal.overview"],"org_admin":["org.overview"],"ops_admin":["admin.overview","admin.model_comparison"]}`
 	require.NoError(t, e.db.Model(&model.SystemSetting{}).Where("key = ?", "role_menu_permissions").Update("value", legacyMatrix).Error)
 	require.NoError(t, e.db.Create(&model.SystemSetting{Key: "role_menu_permissions_version", Value: "2"}).Error)
-	legacyPermissions := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour)
+	legacyPermissions := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour, time.Minute)
 	// The merge adds every menu introduced since version 2, including the
 	// traffic-control menus, while the retired model-comparison entry is gone.
 	require.ElementsMatch(t, []string{
@@ -4241,4 +4241,158 @@ func TestImageGenerationRelayGeminiImagen(t *testing.T) {
 	var openAI dto.ImageResponse
 	require.NoError(t, json.Unmarshal(result.Body, &openAI))
 	require.Len(t, openAI.Data, 2)
+}
+
+func TestMonitoringIntervalSettings(t *testing.T) {
+	e := setupEnv(t)
+	require.Equal(t, 1, e.settings.ChannelMonitorIntervalMinutes())
+	require.Equal(t, 5, e.settings.SystemMonitorIntervalMinutes())
+
+	view, err := e.settings.Update(e.platformAdmin, service.SettingsInput{
+		DefaultMaxOrgs:                3,
+		TrialDailyLimit:               100,
+		TrialRPM:                      30,
+		ChannelMonitorIntervalMinutes: 10,
+		SystemMonitorIntervalMinutes:  30,
+	}, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, 10, view.ChannelMonitorIntervalMinutes)
+	require.Equal(t, 30, view.SystemMonitorIntervalMinutes)
+	require.Equal(t, 10*time.Minute, e.settings.ChannelMonitorInterval())
+	require.Equal(t, 30*time.Minute, e.settings.SystemMonitorInterval())
+
+	reloaded := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour, time.Minute)
+	require.Equal(t, 10, reloaded.ChannelMonitorIntervalMinutes())
+	require.Equal(t, 30, reloaded.SystemMonitorIntervalMinutes())
+
+	_, err = e.settings.Update(e.platformAdmin, service.SettingsInput{
+		DefaultMaxOrgs:                3,
+		TrialDailyLimit:               100,
+		TrialRPM:                      30,
+		ChannelMonitorIntervalMinutes: 1441,
+		SystemMonitorIntervalMinutes:  5,
+	}, testMeta)
+	requireCode(t, err, "invalid_channel_monitor_interval")
+}
+
+func TestSystemMonitorCollectsAndServesResources(t *testing.T) {
+	e := setupEnv(t)
+	monitor := service.NewSystemMonitorService(e.db, e.settings, "/", nil)
+	require.NoError(t, monitor.Sample(context.Background()))
+
+	view, err := monitor.SystemResources("1h")
+	require.NoError(t, err)
+	require.Equal(t, "1h", view.Window)
+	require.Equal(t, 5, view.IntervalMinutes)
+	require.NotNil(t, view.Latest)
+	require.Len(t, view.History, 1)
+	require.Greater(t, view.Latest.Disk.TotalBytes, int64(0))
+	require.GreaterOrEqual(t, view.Latest.Disk.UsedPercent, float64(0))
+	require.LessOrEqual(t, view.Latest.Disk.UsedPercent, float64(100))
+	require.NotEmpty(t, view.Latest.Database.Name)
+	require.Greater(t, view.Latest.Database.SizeBytes, int64(0))
+	require.GreaterOrEqual(t, view.Latest.Memory.TotalBytes, int64(0))
+	require.GreaterOrEqual(t, view.Latest.Network.ReceivedBytes, int64(0))
+
+	_, err = monitor.SystemResources("90d")
+	requireCode(t, err, "invalid_monitor_window")
+}
+
+func TestSystemAlertThresholdsAndEvaluation(t *testing.T) {
+	e := setupEnv(t)
+	view := e.settings.View()
+	require.Equal(t, 80, view.AlertChannelSuccessRatePercent)
+	require.Equal(t, 10000, view.AlertChannelLatencyMS)
+	require.Equal(t, 90, view.AlertDiskUsagePercent)
+	require.Equal(t, 90, view.AlertMemoryUsagePercent)
+
+	// Omitted thresholds keep their values; explicit values and explicit zeros
+	// are applied.
+	diskLow, memoryOff := 1, 0
+	_, err := e.settings.Update(e.platformAdmin, service.SettingsInput{
+		DefaultMaxOrgs:          3,
+		TrialDailyLimit:         100,
+		TrialRPM:                30,
+		AlertDiskUsagePercent:   &diskLow,
+		AlertMemoryUsagePercent: &memoryOff,
+	}, testMeta)
+	require.NoError(t, err)
+	view = e.settings.View()
+	require.Equal(t, 1, view.AlertDiskUsagePercent)
+	require.Equal(t, 0, view.AlertMemoryUsagePercent)
+	require.Equal(t, 80, view.AlertChannelSuccessRatePercent)
+	require.Equal(t, 10000, view.AlertChannelLatencyMS)
+
+	diskInvalid := 101
+	_, err = e.settings.Update(e.platformAdmin, service.SettingsInput{
+		DefaultMaxOrgs:        3,
+		TrialDailyLimit:       100,
+		TrialRPM:              30,
+		AlertDiskUsagePercent: &diskInvalid,
+	}, testMeta)
+	requireCode(t, err, "invalid_disk_alert_threshold")
+
+	// A sample above the disk threshold creates one alert; a second sample does
+	// not duplicate it.
+	alerts := service.NewSystemAlertService(e.db, e.settings)
+	monitor := service.NewSystemMonitorService(e.db, e.settings, "/", alerts)
+	require.NoError(t, monitor.Sample(context.Background()))
+	entries, total, err := alerts.List(1, 20, "active", "")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Equal(t, "disk_usage", entries[0].Metric)
+	require.False(t, entries[0].Resolved)
+	require.InDelta(t, 1, entries[0].ThresholdValue, 0.001)
+	require.NoError(t, monitor.Sample(context.Background()))
+	_, total, err = alerts.List(1, 20, "active", "")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+
+	// Disabling the disk threshold resolves the open alert.
+	diskOff := 0
+	_, err = e.settings.Update(e.platformAdmin, service.SettingsInput{
+		DefaultMaxOrgs:        3,
+		TrialDailyLimit:       100,
+		TrialRPM:              30,
+		AlertDiskUsagePercent: &diskOff,
+	}, testMeta)
+	require.NoError(t, err)
+	require.NoError(t, monitor.Sample(context.Background()))
+	_, total, err = alerts.List(1, 20, "active", "")
+	require.NoError(t, err)
+	require.EqualValues(t, 0, total)
+
+	// Channel probes below the success-rate threshold raise a channel alert
+	// that carries the observed rate and threshold.
+	probeBase := time.Now().UTC().Truncate(time.Minute)
+	probes := []model.ModelProbe{
+		{ModelID: 1, ChannelID: 42, MeasuredAt: probeBase, LatencyMS: 1000, Success: true},
+		{ModelID: 1, ChannelID: 42, MeasuredAt: probeBase.Add(-time.Minute), LatencyMS: 1000},
+		{ModelID: 1, ChannelID: 42, MeasuredAt: probeBase.Add(-2 * time.Minute), LatencyMS: 1000},
+		{ModelID: 1, ChannelID: 42, MeasuredAt: probeBase.Add(-3 * time.Minute), LatencyMS: 1000},
+	}
+	require.NoError(t, e.db.Create(&probes).Error)
+	alerts.EvaluateChannels()
+	entries, total, err = alerts.List(1, 20, "active", "")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Equal(t, "channel_success_rate", entries[0].Metric)
+	require.EqualValues(t, 42, entries[0].ChannelID)
+	require.InDelta(t, 25, entries[0].Value, 0.001)
+	require.InDelta(t, 80, entries[0].ThresholdValue, 0.001)
+
+	// Disabling the success-rate check resolves the open channel alert.
+	rateOff := 0
+	_, err = e.settings.Update(e.platformAdmin, service.SettingsInput{
+		DefaultMaxOrgs: 3, TrialDailyLimit: 100, TrialRPM: 30,
+		AlertChannelSuccessRatePercent: &rateOff,
+	}, testMeta)
+	require.NoError(t, err)
+	alerts.EvaluateChannels()
+	_, total, err = alerts.List(1, 20, "active", "")
+	require.NoError(t, err)
+	require.EqualValues(t, 0, total)
+	_, resolvedTotal, err := alerts.List(1, 20, "resolved", "")
+	require.NoError(t, err)
+	require.EqualValues(t, 2, resolvedTotal)
 }

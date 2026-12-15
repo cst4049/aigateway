@@ -174,6 +174,8 @@ func (a *App) routes() {
 	admin.PATCH("/channels/:channelId", a.handleUpdateChannel)
 	admin.DELETE("/channels/:channelId", a.handleDeleteChannel)
 	admin.GET("/monitor/health", a.handleMonitorHealth)
+	admin.GET("/monitor/system", a.handleMonitorSystem)
+	admin.GET("/system-alerts", a.handleListSystemAlerts)
 	admin.GET("/models", a.handleListModels)
 	admin.POST("/models", a.handleCreateModel)
 	admin.PATCH("/models/:modelId", a.handleUpdateModel)

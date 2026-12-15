@@ -15,15 +15,23 @@ func (a *App) handleGetOpsSettings(c *gin.Context) {
 }
 
 type settingsRequest struct {
-	DefaultMaxOrgs       int64 `json:"default_max_orgs"`
-	TrialDailyLimit      int   `json:"trial_daily_limit"`
-	TrialRPM             int   `json:"trial_rpm"`
-	TrialRequireLogin    bool  `json:"trial_require_login"`
-	StoreRequestPayloads bool  `json:"store_request_payloads"`
-	TenantDefaultRPM     int   `json:"tenant_default_rpm"`
-	TenantDefaultTPM     int   `json:"tenant_default_tpm"`
-	UserDefaultRPM       int   `json:"user_default_rpm"`
-	UserDefaultTPM       int   `json:"user_default_tpm"`
+	DefaultMaxOrgs                int64 `json:"default_max_orgs"`
+	TrialDailyLimit               int   `json:"trial_daily_limit"`
+	TrialRPM                      int   `json:"trial_rpm"`
+	TrialRequireLogin             bool  `json:"trial_require_login"`
+	StoreRequestPayloads          bool  `json:"store_request_payloads"`
+	TenantDefaultRPM              int   `json:"tenant_default_rpm"`
+	TenantDefaultTPM              int   `json:"tenant_default_tpm"`
+	UserDefaultRPM                int   `json:"user_default_rpm"`
+	UserDefaultTPM                int   `json:"user_default_tpm"`
+	ChannelMonitorIntervalMinutes int   `json:"channel_monitor_interval_minutes"`
+	SystemMonitorIntervalMinutes  int   `json:"system_monitor_interval_minutes"`
+	// Alert thresholds are pointers so an omitted field keeps the current
+	// value, while an explicit zero disables that check.
+	AlertChannelSuccessRatePercent *int `json:"alert_channel_success_rate_percent"`
+	AlertChannelLatencyMS          *int `json:"alert_channel_latency_ms"`
+	AlertDiskUsagePercent          *int `json:"alert_disk_usage_percent"`
+	AlertMemoryUsagePercent        *int `json:"alert_memory_usage_percent"`
 }
 
 func (a *App) handleUpdateOpsSettings(c *gin.Context) {
@@ -32,15 +40,21 @@ func (a *App) handleUpdateOpsSettings(c *gin.Context) {
 		return
 	}
 	view, err := a.settings.Update(currentUser(c), service.SettingsInput{
-		DefaultMaxOrgs:       req.DefaultMaxOrgs,
-		TrialDailyLimit:      req.TrialDailyLimit,
-		TrialRPM:             req.TrialRPM,
-		TrialRequireLogin:    req.TrialRequireLogin,
-		StoreRequestPayloads: req.StoreRequestPayloads,
-		TenantDefaultRPM:     req.TenantDefaultRPM,
-		TenantDefaultTPM:     req.TenantDefaultTPM,
-		UserDefaultRPM:       req.UserDefaultRPM,
-		UserDefaultTPM:       req.UserDefaultTPM,
+		DefaultMaxOrgs:                 req.DefaultMaxOrgs,
+		TrialDailyLimit:                req.TrialDailyLimit,
+		TrialRPM:                       req.TrialRPM,
+		TrialRequireLogin:              req.TrialRequireLogin,
+		StoreRequestPayloads:           req.StoreRequestPayloads,
+		TenantDefaultRPM:               req.TenantDefaultRPM,
+		TenantDefaultTPM:               req.TenantDefaultTPM,
+		UserDefaultRPM:                 req.UserDefaultRPM,
+		UserDefaultTPM:                 req.UserDefaultTPM,
+		ChannelMonitorIntervalMinutes:  req.ChannelMonitorIntervalMinutes,
+		SystemMonitorIntervalMinutes:   req.SystemMonitorIntervalMinutes,
+		AlertChannelSuccessRatePercent: req.AlertChannelSuccessRatePercent,
+		AlertChannelLatencyMS:          req.AlertChannelLatencyMS,
+		AlertDiskUsagePercent:          req.AlertDiskUsagePercent,
+		AlertMemoryUsagePercent:        req.AlertMemoryUsagePercent,
 	}, requestMeta(c))
 	if err != nil {
 		fail(c, err)

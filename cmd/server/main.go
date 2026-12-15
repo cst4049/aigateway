@@ -44,7 +44,7 @@ func main() {
 	}
 	audit := service.NewAuditService(gdb)
 	notify := service.NewNotificationService(gdb, audit, cfg.EncryptionKey)
-	settings := service.NewSettingsService(gdb, audit, cfg.MaxOrgsPerUser, cfg.TrialDailyLimit, cfg.ChatRPM, cfg.StoreRequestPayloads, cfg.SessionIdleTTL, cfg.SessionAbsoluteTTL)
+	settings := service.NewSettingsService(gdb, audit, cfg.MaxOrgsPerUser, cfg.TrialDailyLimit, cfg.ChatRPM, cfg.StoreRequestPayloads, cfg.SessionIdleTTL, cfg.SessionAbsoluteTTL, cfg.ModelProbeInterval)
 	auth := service.NewAuthService(gdb, cfg, audit, settings, notify)
 	if err := auth.EnsureBootstrapAdmin(); err != nil {
 		log.Fatalf("bootstrap admin: %v", err)

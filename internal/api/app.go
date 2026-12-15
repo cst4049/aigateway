@@ -22,6 +22,8 @@ type App struct {
 	notify        *service.NotificationService
 	license       *service.LicenseService
 	llm           *service.LLMService
+	systemMonitor *service.SystemMonitorService
+	systemAlerts  *service.SystemAlertService
 	announcements *service.AnnouncementService
 	alerts        *service.AlertService
 	limiter       *RateLimiter
@@ -31,9 +33,10 @@ type App struct {
 func New(cfg config.Config, db *gorm.DB) *App {
 	audit := service.NewAuditService(db)
 	notify := service.NewNotificationService(db, audit, cfg.EncryptionKey)
-	settings := service.NewSettingsService(db, audit, cfg.MaxOrgsPerUser, cfg.TrialDailyLimit, cfg.ChatRPM, cfg.StoreRequestPayloads, cfg.SessionIdleTTL, cfg.SessionAbsoluteTTL)
+	settings := service.NewSettingsService(db, audit, cfg.MaxOrgsPerUser, cfg.TrialDailyLimit, cfg.ChatRPM, cfg.StoreRequestPayloads, cfg.SessionIdleTTL, cfg.SessionAbsoluteTTL, cfg.ModelProbeInterval)
 	license := service.NewLicenseService(db, audit, cfg.EncryptionKey, cfg.LicensePublicKey, cfg.LicensePrivateKey)
 	orgs := service.NewOrgService(db, audit, settings)
+	systemAlerts := service.NewSystemAlertService(db, settings)
 	app := &App{
 		cfg:           cfg,
 		auth:          service.NewAuthService(db, cfg, audit, settings, notify),
@@ -45,6 +48,8 @@ func New(cfg config.Config, db *gorm.DB) *App {
 		notify:        notify,
 		license:       license,
 		llm:           service.NewLLMService(db, audit, orgs, settings, cfg.EncryptionKey, cfg.ChatTimeout, cfg.USDToCNYRate),
+		systemMonitor: service.NewSystemMonitorService(db, settings, cfg.DiskPath, systemAlerts),
+		systemAlerts:  systemAlerts,
 		announcements: service.NewAnnouncementService(db, audit),
 		alerts:        service.NewAlertService(db),
 		limiter:       NewRateLimiter(),
@@ -75,10 +80,15 @@ func (a *App) Handler() *gin.Engine {
 	return a.engine
 }
 
-// StartProbes starts the periodic model health monitor when enabled.
+// StartProbes starts the periodic health and resource monitors. Channel probes
+// and their alert evaluation follow ORG_PORTAL_MODEL_PROBE_ENABLED; the system
+// resource sampler always runs so the monitoring page always has current disk,
+// database and network numbers, and its samples feed the disk and memory
+// alerts. All intervals are read from the runtime settings.
 func (a *App) StartProbes(ctx context.Context) {
-	if !a.cfg.ModelProbeEnabled {
-		return
+	if a.cfg.ModelProbeEnabled {
+		a.llm.StartMonitor(ctx)
+		a.systemAlerts.Start(ctx)
 	}
-	a.llm.StartMonitor(ctx, a.cfg.ModelProbeInterval)
+	a.systemMonitor.Start(ctx)
 }

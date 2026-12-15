@@ -1,13 +1,13 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Activity, Boxes, Network, TrendingUp } from 'lucide-react'
+import { Activity, Boxes, Database, HardDrive, MemoryStick, Network, TrendingUp } from 'lucide-react'
 import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import { errorText } from '@/i18n'
-import { formatDateTime } from '@/lib/format'
+import { formatBytes, formatDateTime } from '@/lib/format'
 import { channelProviderOption } from '@/lib/channel-providers'
-import type { HealthStatus, HealthWindow, SystemMonitor } from '@/lib/types'
+import type { HealthStatus, HealthWindow, SystemMetricSample, SystemMonitor, SystemResources } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, EmptyState, PageHeader, Select, Spinner, statusTone } from '@/components/ui'
 import {
   HEALTH_STATUS_META,
@@ -26,6 +26,12 @@ export function AdminMonitorPage() {
   const monitor = useQuery({
     queryKey: queryKeys.monitorHealth(window),
     queryFn: () => api<SystemMonitor>(`/admin/monitor/health?window=${window}`),
+    refetchInterval: 60_000,
+    retry: false,
+  })
+  const system = useQuery({
+    queryKey: queryKeys.monitorSystem(window),
+    queryFn: () => api<SystemResources>(`/admin/monitor/system?window=${window}`),
     refetchInterval: 60_000,
     retry: false,
   })
@@ -56,6 +62,13 @@ export function AdminMonitorPage() {
             ))}
           </Select>
         }
+      />
+
+      <SystemResourcesCard
+        resources={system.data}
+        loading={system.isPending}
+        error={system.isError}
+        language={i18n.language}
       />
 
       {monitor.isPending ? (
@@ -183,10 +196,160 @@ export function AdminMonitorPage() {
 
           <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <Boxes className="size-3.5" aria-hidden="true" />
-            {t('Health probes run every minute and do not consume customer balance or quotas.')}
+            {data.channel_interval_minutes === 1
+              ? t('Health probes run every minute and do not consume customer balance or quotas.')
+              : t('Health probes run every {{count}} minutes and do not consume customer balance or quotas.', { count: data.channel_interval_minutes })}
           </p>
         </div>
       )}
     </div>
   )
+}
+
+function SystemResourcesCard(props: { resources?: SystemResources; loading: boolean; error: boolean; language: string }) {
+  const { t } = useTranslation()
+  const data = props.resources
+  const latest = data?.latest
+  return (
+    <Card className="mb-6">
+      <CardHeader
+        title={t('System resources')}
+        description={t('Disk, database, memory and network usage sampled at the configured interval.')}
+        actions={
+          latest ? (
+            <span className="text-xs text-muted-foreground">
+              {t('Last sampled {{time}}', { time: formatDateTime(latest.sampled_at, props.language) })}
+            </span>
+          ) : undefined
+        }
+      />
+      <CardBody>
+        {props.loading ? (
+          <div className="flex justify-center py-8"><Spinner /></div>
+        ) : props.error ? (
+          <p className="text-sm text-danger">{t('System resource data is unavailable right now.')}</p>
+        ) : !data || !latest ? (
+          <p className="text-sm text-muted-foreground">
+            {t('No system metrics yet. The first sample is collected when the service starts.')}
+          </p>
+        ) : (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <Badge tone="neutral">{latest.containerized ? t('Container') : t('Host')}</Badge>
+              <span className="font-mono">{latest.hostname || '—'}</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {data.interval_minutes === 1
+                  ? t('Sampled every minute')
+                  : t('Sampled every {{count}} minutes', { count: data.interval_minutes })}
+              </span>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <ResourceTile
+                icon={<HardDrive className="size-4" aria-hidden="true" />}
+                label={t('Disk usage')}
+                value={`${latest.disk.used_percent.toFixed(1)}%`}
+                hint={t('{{used}} of {{total}} used', {
+                  used: formatBytes(latest.disk.used_bytes),
+                  total: formatBytes(latest.disk.total_bytes),
+                })}
+                percent={latest.disk.used_percent}
+              />
+              <ResourceTile
+                icon={<Database className="size-4" aria-hidden="true" />}
+                label={t('Database size')}
+                value={formatBytes(latest.database.size_bytes)}
+                hint={latest.database.name ? t('Database {{name}}', { name: latest.database.name }) : '—'}
+              />
+              <ResourceTile
+                icon={<MemoryStick className="size-4" aria-hidden="true" />}
+                label={t('Memory usage')}
+                value={`${latest.memory.used_percent.toFixed(1)}%`}
+                hint={t('{{used}} of {{total}} used', {
+                  used: formatBytes(latest.memory.used_bytes),
+                  total: formatBytes(latest.memory.total_bytes),
+                })}
+                percent={latest.memory.used_percent}
+              />
+              <ResourceTile
+                icon={<Network className="size-4" aria-hidden="true" />}
+                label={t('Network traffic')}
+                value={`↓ ${formatRate(latest.network.received_rate_bytes_per_second)}`}
+                hint={`↑ ${formatRate(latest.network.sent_rate_bytes_per_second)} · ${t('{{received}} received / {{sent}} sent', {
+                  received: formatBytes(latest.network.received_bytes),
+                  sent: formatBytes(latest.network.sent_bytes),
+                })}`}
+              />
+            </div>
+
+            {latest.containerized ? (
+              <p className="rounded-lg border border-sky-500/30 bg-sky-500/5 px-3 py-2 text-xs text-muted-foreground">
+                {t("Containerized deployment: disk reflects the filesystem mounted in the container; memory uses its cgroup limit when one is set, and network reflects its network namespace.")}
+              </p>
+            ) : null}
+
+            {data.history.length > 1 ? (
+              <details className="rounded-xl border bg-muted/20 p-3">
+                <summary className="cursor-pointer text-sm font-medium">{t('Recent samples')}</summary>
+                <div className="mt-3 overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="text-muted-foreground">
+                      <tr>
+                        <th className="py-1 pr-4 font-medium">{t('Time')}</th>
+                        <th className="py-1 pr-4 font-medium">{t('Disk')}</th>
+                        <th className="py-1 pr-4 font-medium">{t('Database')}</th>
+                        <th className="py-1 pr-4 font-medium">{t('Memory')}</th>
+                        <th className="py-1 font-medium">{t('Network')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {data.history.slice(-12).reverse().map((sample: SystemMetricSample) => (
+                        <tr key={sample.sampled_at}>
+                          <td className="whitespace-nowrap py-2 pr-4 text-muted-foreground">
+                            {formatDateTime(sample.sampled_at, props.language)}
+                          </td>
+                          <td className="py-2 pr-4 tabular-nums">{sample.disk.used_percent.toFixed(1)}%</td>
+                          <td className="py-2 pr-4 tabular-nums">{formatBytes(sample.database.size_bytes)}</td>
+                          <td className="py-2 pr-4 tabular-nums">{sample.memory.used_percent.toFixed(1)}%</td>
+                          <td className="whitespace-nowrap py-2 tabular-nums">
+                            ↓ {formatRate(sample.network.received_rate_bytes_per_second)} / ↑ {formatRate(sample.network.sent_rate_bytes_per_second)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+            ) : null}
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  )
+}
+
+function ResourceTile(props: { icon: ReactNode; label: string; value: string; hint: string; percent?: number }) {
+  return (
+    <div className="rounded-xl border bg-muted/20 p-4">
+      <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+        {props.icon}
+        <span>{props.label}</span>
+      </div>
+      <div className="mt-2 text-2xl font-semibold tabular-nums">{props.value}</div>
+      <div className="mt-1 break-words text-xs text-muted-foreground">{props.hint}</div>
+      {props.percent !== undefined ? (
+        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted">
+          <div
+            className="h-full rounded-full bg-primary"
+            style={{ width: `${Math.min(100, Math.max(0, props.percent))}%` }}
+          />
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function formatRate(value: number | undefined) {
+  return `${formatBytes(value)}/s`
 }

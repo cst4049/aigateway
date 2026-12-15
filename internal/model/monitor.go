@@ -22,3 +22,39 @@ type ModelProbe struct {
 func (ModelProbe) TableName() string {
 	return "model_probes"
 }
+
+// SystemMetric is one periodic sample of the host or container the service
+// runs in. Sizes are stored in bytes and network rates in bytes per second so
+// the monitoring page never needs to know how the sample was collected.
+// Containerized marks a deployment whose numbers describe the container's
+// cgroup and network namespace rather than the physical host.
+type SystemMetric struct {
+	ID        int64     `json:"id" gorm:"primaryKey;autoIncrement"`
+	SampledAt time.Time `json:"sampled_at" gorm:"not null;uniqueIndex"`
+
+	Hostname      string `json:"hostname" gorm:"size:255"`
+	Containerized bool   `json:"containerized"`
+
+	DiskPath       string `json:"disk_path" gorm:"size:512"`
+	DiskTotalBytes int64  `json:"disk_total_bytes"`
+	DiskUsedBytes  int64  `json:"disk_used_bytes"`
+	DiskFreeBytes  int64  `json:"disk_free_bytes"`
+
+	DatabaseName      string `json:"database_name" gorm:"size:128"`
+	DatabaseSizeBytes int64  `json:"database_size_bytes"`
+
+	MemoryTotalBytes     int64 `json:"memory_total_bytes"`
+	MemoryUsedBytes      int64 `json:"memory_used_bytes"`
+	MemoryAvailableBytes int64 `json:"memory_available_bytes"`
+
+	NetworkRXBytes int64   `json:"network_rx_bytes"`
+	NetworkTXBytes int64   `json:"network_tx_bytes"`
+	NetworkRXRate  float64 `json:"network_rx_rate"`
+	NetworkTXRate  float64 `json:"network_tx_rate"`
+
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func (SystemMetric) TableName() string {
+	return "system_metrics"
+}

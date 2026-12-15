@@ -54,3 +54,33 @@ type Alert struct {
 func (Alert) TableName() string {
 	return "alerts"
 }
+
+const (
+	SystemAlertMetricChannelSuccessRate = "channel_success_rate"
+	SystemAlertMetricChannelLatency     = "channel_latency"
+	SystemAlertMetricDiskUsage          = "disk_usage"
+	SystemAlertMetricMemoryUsage        = "memory_usage"
+)
+
+// SystemAlert records one platform-health threshold crossing evaluated by the
+// server, such as a channel whose probe success rate fell below the configured
+// percentage or disk usage above the configured limit. An alert is created
+// once when the condition starts and stays open until the condition recovers,
+// which stamps ResolvedAt; the page shows open alerts as active.
+type SystemAlert struct {
+	ID int64 `json:"id" gorm:"primaryKey;autoIncrement"`
+	// Metric is one of the SystemAlertMetric* constants. ChannelID is the
+	// channel for channel metrics and 0 for host metrics; ChannelName is the
+	// display name captured when the alert fired.
+	Metric         string     `json:"metric" gorm:"size:32;not null;index"`
+	ChannelID      int64      `json:"channel_id" gorm:"not null;default:0;index"`
+	ChannelName    string     `json:"channel_name" gorm:"size:255;not null;default:''"`
+	ThresholdValue float64    `json:"threshold_value" gorm:"not null;default:0"`
+	Value          float64    `json:"value" gorm:"not null;default:0"`
+	ResolvedAt     *time.Time `json:"resolved_at" gorm:"index"`
+	CreatedAt      time.Time  `json:"created_at" gorm:"index"`
+}
+
+func (SystemAlert) TableName() string {
+	return "system_alerts"
+}

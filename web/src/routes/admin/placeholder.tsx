@@ -39,16 +39,6 @@ function AdminPlaceholderPage(props: {
   )
 }
 
-export function AdminSystemAlertsPage() {
-  return (
-    <AdminPlaceholderPage
-      title="System alerts"
-      description="Configure and review alerts for platform and channel health."
-      planned={['Alert rules and thresholds', 'Notification channels', 'Open and acknowledged alert history']}
-    />
-  )
-}
-
 export function AdminAnnouncementSettingsPage() {
   return (
     <AdminPlaceholderPage

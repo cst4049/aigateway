@@ -879,6 +879,27 @@ func (a *App) handleMonitorHealth(c *gin.Context) {
 	respond(c, http.StatusOK, view)
 }
 
+func (a *App) handleMonitorSystem(c *gin.Context) {
+	view, err := a.systemMonitor.SystemResources(c.Query("window"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
+// handleListSystemAlerts returns the platform-health alert history shown on
+// the system alerts page.
+func (a *App) handleListSystemAlerts(c *gin.Context) {
+	page, pageSize := pagination(c)
+	views, total, err := a.systemAlerts.List(page, pageSize, c.Query("status"), c.Query("q"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respondList(c, views, total, page, pageSize)
+}
+
 type channelModelRequest struct {
 	ModelID       int64  `json:"model_id"`
 	UpstreamModel string `json:"upstream_model"`

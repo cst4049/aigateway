@@ -21,6 +21,12 @@ const settingsSchema = z.object({
   tenant_default_tpm: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-1000000000').max(1000000000, 'Use 1-1000000000'),
   user_default_rpm: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-1000000').max(1000000, 'Use 1-1000000'),
   user_default_tpm: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-1000000000').max(1000000000, 'Use 1-1000000000'),
+  channel_monitor_interval_minutes: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-1440').max(1440, 'Use 1-1440'),
+  system_monitor_interval_minutes: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-1440').max(1440, 'Use 1-1440'),
+  alert_channel_success_rate_percent: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-100, 0 disables').max(100, 'Use 0-100, 0 disables'),
+  alert_channel_latency_ms: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-3600000, 0 disables').max(3600000, 'Use 0-3600000, 0 disables'),
+  alert_disk_usage_percent: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-100, 0 disables').max(100, 'Use 0-100, 0 disables'),
+  alert_memory_usage_percent: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-100, 0 disables').max(100, 'Use 0-100, 0 disables'),
 })
 
 type SettingsValues = z.infer<typeof settingsSchema>
@@ -48,6 +54,12 @@ export function AdminOpsSettingsPage() {
       tenant_default_tpm: 100000,
       user_default_rpm: 10000,
       user_default_tpm: 10000,
+      channel_monitor_interval_minutes: 1,
+      system_monitor_interval_minutes: 5,
+      alert_channel_success_rate_percent: 80,
+      alert_channel_latency_ms: 10000,
+      alert_disk_usage_percent: 90,
+      alert_memory_usage_percent: 90,
     },
   })
 
@@ -63,6 +75,12 @@ export function AdminOpsSettingsPage() {
       tenant_default_tpm: settings.data.tenant_default_tpm,
       user_default_rpm: settings.data.user_default_rpm,
       user_default_tpm: settings.data.user_default_tpm,
+      channel_monitor_interval_minutes: settings.data.channel_monitor_interval_minutes,
+      system_monitor_interval_minutes: settings.data.system_monitor_interval_minutes,
+      alert_channel_success_rate_percent: settings.data.alert_channel_success_rate_percent,
+      alert_channel_latency_ms: settings.data.alert_channel_latency_ms,
+      alert_disk_usage_percent: settings.data.alert_disk_usage_percent,
+      alert_memory_usage_percent: settings.data.alert_memory_usage_percent,
     })
   }, [settings.data, form])
 
@@ -186,6 +204,76 @@ export function AdminOpsSettingsPage() {
                 error={form.formState.errors.user_default_tpm?.message ? t(form.formState.errors.user_default_tpm.message) : undefined}
               >
                 <Input id="ops-user-tpm" type="number" min={1} max={1000000000} {...form.register('user_default_tpm', { setValueAs: number })} />
+              </Field>
+            </div>
+          </CardBody>
+        </Card>
+
+        <Card className="xl:col-span-2">
+          <CardHeader
+            title={t('Monitoring frequency')}
+            description={t('How often channel health probes and system resource samples run. Changes apply to the running service without a restart.')}
+          />
+          <CardBody>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field
+                label={t('Channel monitoring interval (minutes)')}
+                htmlFor="ops-channel-monitor-interval"
+                hint={t('How often channel health probes run. The default is 1 minute.')}
+                error={form.formState.errors.channel_monitor_interval_minutes?.message ? t(form.formState.errors.channel_monitor_interval_minutes.message) : undefined}
+              >
+                <Input id="ops-channel-monitor-interval" type="number" min={1} max={1440} {...form.register('channel_monitor_interval_minutes', { setValueAs: number })} />
+              </Field>
+              <Field
+                label={t('System monitoring interval (minutes)')}
+                htmlFor="ops-system-monitor-interval"
+                hint={t('How often disk, database, memory and network usage are sampled. The default is 5 minutes.')}
+                error={form.formState.errors.system_monitor_interval_minutes?.message ? t(form.formState.errors.system_monitor_interval_minutes.message) : undefined}
+              >
+                <Input id="ops-system-monitor-interval" type="number" min={1} max={1440} {...form.register('system_monitor_interval_minutes', { setValueAs: number })} />
+              </Field>
+            </div>
+          </CardBody>
+        </Card>
+
+        <Card className="xl:col-span-2">
+          <CardHeader
+            title={t('Alert thresholds')}
+            description={t('When a value crosses its threshold, an alert is recorded on the system alerts page until the condition recovers. A zero value disables that check.')}
+          />
+          <CardBody>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <Field
+                label={t('Channel success rate (%)')}
+                htmlFor="ops-alert-channel-success-rate"
+                hint={t('Alert when a channel success rate drops below this value. The default is 80.')}
+                error={form.formState.errors.alert_channel_success_rate_percent?.message ? t(form.formState.errors.alert_channel_success_rate_percent.message) : undefined}
+              >
+                <Input id="ops-alert-channel-success-rate" type="number" min={0} max={100} {...form.register('alert_channel_success_rate_percent', { setValueAs: number })} />
+              </Field>
+              <Field
+                label={t('Channel latency (ms)')}
+                htmlFor="ops-alert-channel-latency"
+                hint={t('Alert when a channel average probe latency exceeds this value. The default is 10000.')}
+                error={form.formState.errors.alert_channel_latency_ms?.message ? t(form.formState.errors.alert_channel_latency_ms.message) : undefined}
+              >
+                <Input id="ops-alert-channel-latency" type="number" min={0} max={3600000} {...form.register('alert_channel_latency_ms', { setValueAs: number })} />
+              </Field>
+              <Field
+                label={t('Disk usage (%)')}
+                htmlFor="ops-alert-disk"
+                hint={t('Alert when disk usage exceeds this percentage. The default is 90.')}
+                error={form.formState.errors.alert_disk_usage_percent?.message ? t(form.formState.errors.alert_disk_usage_percent.message) : undefined}
+              >
+                <Input id="ops-alert-disk" type="number" min={0} max={100} {...form.register('alert_disk_usage_percent', { setValueAs: number })} />
+              </Field>
+              <Field
+                label={t('Memory usage (%)')}
+                htmlFor="ops-alert-memory"
+                hint={t('Alert when memory usage exceeds this percentage. The default is 90.')}
+                error={form.formState.errors.alert_memory_usage_percent?.message ? t(form.formState.errors.alert_memory_usage_percent.message) : undefined}
+              >
+                <Input id="ops-alert-memory" type="number" min={0} max={100} {...form.register('alert_memory_usage_percent', { setValueAs: number })} />
               </Field>
             </div>
           </CardBody>

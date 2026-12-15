@@ -130,6 +130,7 @@ func Migrate(gdb *gorm.DB) error {
 		&model.APIToken{},
 		&model.TokenTraffic{},
 		&model.ModelProbe{},
+		&model.SystemMetric{},
 		&model.QuotaAllocation{},
 		&model.UsageLog{},
 		&model.UsagePayload{},
@@ -137,6 +138,7 @@ func Migrate(gdb *gorm.DB) error {
 		&model.Announcement{},
 		&model.AlertRule{},
 		&model.Alert{},
+		&model.SystemAlert{},
 	); err != nil {
 		return fmt.Errorf("auto migrate: %w", err)
 	}
