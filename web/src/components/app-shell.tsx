@@ -4,7 +4,6 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import {
   Activity,
-  Bell,
   BellRing,
   Boxes,
   Building2,
@@ -30,7 +29,6 @@ import {
   X,
 } from 'lucide-react'
 import { api } from '@/lib/api'
-import { queryKeys } from '@/lib/queries'
 import { isStaffRole, isOrgManagerRole, orgRoleLabel } from '@/lib/roles'
 import type { Announcement, PlatformRole, SessionResponse } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -42,11 +40,9 @@ import {
   type MenuDefinition,
   type MenuKey,
 } from '@/lib/menus'
-import { AccountMenu } from '@/components/account-menu'
-import { AnnouncementTicker } from '@/components/announcement-ticker'
-import { AppTopBar } from '@/components/top-bar'
+import { SiteHeader } from '@/components/site-header'
 import { BrandLogo } from '@/components/brand'
-import { Button, Select } from '@/components/ui'
+import { Select } from '@/components/ui'
 import { dismissAnnouncement, isAnnouncementDismissed } from '@/lib/announcement-dismiss'
 import { isAnnouncementPinned } from '@/lib/announcements'
 
@@ -199,8 +195,8 @@ export function AppShell(props: AppShellProps) {
 
   return (
     <div className="min-h-screen">
-      <AnnouncementTicker userID={user.id} />
-      <AppTopBar
+      <SiteHeader
+        user={user}
         leading={
           <button
             type="button"
@@ -211,10 +207,6 @@ export function AppShell(props: AppShellProps) {
             <Menu className="size-5" aria-hidden="true" />
           </button>
         }
-        actions={
-          <>{!isStaff && canOpen(MenuKeys.personalAlerts) ? <AlertBell /> : null}</>
-        }
-        account={<AccountMenu user={user} />}
       />
 
       <div className="lg:grid lg:grid-cols-[260px_minmax(0,1fr)] lg:min-h-[calc(100vh-4rem)]">
@@ -338,36 +330,6 @@ export function AppShell(props: AppShellProps) {
       </main>
       </div>
     </div>
-  )
-}
-
-function AlertBell() {
-  const { t } = useTranslation()
-  const navigate = useNavigate()
-  const unread = useQuery({
-    queryKey: queryKeys.alertUnread,
-    queryFn: () => api<{ count: number }>('/me/alerts/unread-count'),
-    staleTime: 30_000,
-    refetchInterval: 60_000,
-    refetchOnWindowFocus: true,
-  })
-  const count = unread.data?.count ?? 0
-  return (
-    <Button
-      variant="ghost"
-      size="sm"
-      className="relative px-2"
-      aria-label={count > 0 ? t('Alerts, {{count}} unread', { count }) : t('Alerts')}
-      title={t('Alerts')}
-      onClick={() => void navigate({ to: '/alerts' })}
-    >
-      <Bell className="size-4" aria-hidden="true" />
-      {count > 0 ? (
-        <span className="absolute -right-0.5 -top-0.5 flex min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-semibold leading-4 text-danger-foreground">
-          {count > 99 ? '99+' : count}
-        </span>
-      ) : null}
-    </Button>
   )
 }
 

@@ -7,10 +7,10 @@ import { z } from 'zod'
 import { useTranslation } from 'react-i18next'
 import { Building2, KeyRound, LockKeyhole, RefreshCw, ShieldCheck } from 'lucide-react'
 import { api, ApiError, setCSRFToken } from '@/lib/api'
-import { queryKeys, useAuthConfig } from '@/lib/queries'
+import { rememberSession, useAuthConfig } from '@/lib/queries'
 import type { CaptchaChallenge, LoginResponse, SessionResponse } from '@/lib/types'
 import { BrandCopyright, BrandIcon, useBrandName } from '@/components/brand'
-import { PublicAccountControl } from '@/components/public-shell'
+import { PublicAccountControl } from '@/components/site-header'
 import { AppTopBar } from '@/components/top-bar'
 import { Button, Field, FieldError, Input } from '@/components/ui'
 import { notifyError, notifySuccess } from '@/lib/notify'
@@ -115,7 +115,7 @@ export function LoginPage() {
 
   const finish = (session: SessionResponse) => {
     setCSRFToken(session.csrf_token)
-    queryClient.setQueryData(queryKeys.session, session)
+    rememberSession(queryClient, session)
     void navigate({ to: session.user.must_change_password ? '/change-password' : '/dashboard' })
   }
 
@@ -326,7 +326,7 @@ export function RegisterPage() {
       }),
     onSuccess: (session) => {
       setCSRFToken(session.csrf_token)
-      queryClient.setQueryData(queryKeys.session, session)
+      rememberSession(queryClient, session)
       notifySuccess(t('Create account'))
       void navigate({ to: '/dashboard' })
     },
@@ -454,7 +454,7 @@ export function ChangePasswordPage() {
       }),
     onSuccess: (session) => {
       setCSRFToken(session.csrf_token)
-      queryClient.setQueryData(queryKeys.session, session)
+      rememberSession(queryClient, session)
       notifySuccess(t('Password updated'))
       void navigate({ to: '/dashboard' })
     },

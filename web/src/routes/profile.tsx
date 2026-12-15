@@ -7,10 +7,10 @@ import { z } from 'zod'
 import { useTranslation } from 'react-i18next'
 import { KeyRound, MonitorSmartphone, ShieldCheck, UserRound } from 'lucide-react'
 import { api, ApiError, setCSRFToken } from '@/lib/api'
-import { queryKeys, useSession } from '@/lib/queries'
+import { queryKeys, rememberSession, useSession } from '@/lib/queries'
 import { formatDate, formatDateTime } from '@/lib/format'
 import { notifyError, notifySuccess } from '@/lib/notify'
-import type { SessionInfo, SessionResponse, User } from '@/lib/types'
+import type { PublicSession, SessionInfo, SessionResponse, User } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, EmptyState, Field, Input, PageHeader, Spinner } from '@/components/ui'
 import { platformRoleLabel } from '@/lib/roles'
 
@@ -62,6 +62,9 @@ export function ProfilePage() {
     mutationFn: (values: ProfileValues) => api<User>('/me/profile', { method: 'PATCH', body: values }),
     onSuccess: (user) => {
       queryClient.setQueryData<SessionResponse>(queryKeys.session, (current) => (current ? { ...current, user } : current))
+      queryClient.setQueryData<PublicSession>(queryKeys.publicSession, (current) =>
+        current?.authenticated ? { ...current, user } : current,
+      )
       notifySuccess(t('Profile updated'))
     },
     onError: (error) => {
@@ -82,7 +85,7 @@ export function ProfilePage() {
       }),
     onSuccess: (next) => {
       setCSRFToken(next.csrf_token)
-      queryClient.setQueryData(queryKeys.session, next)
+      rememberSession(queryClient, next)
       passwordForm.reset()
       void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
       notifySuccess(t('Password updated'))

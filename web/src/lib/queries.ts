@@ -1,4 +1,4 @@
-import { queryOptions, useQuery } from '@tanstack/react-query'
+import { queryOptions, useQuery, type QueryClient } from '@tanstack/react-query'
 import { api, setCSRFToken } from './api'
 import type { AuthConfig, Branding, PublicSession, SessionResponse } from './types'
 
@@ -63,9 +63,13 @@ export const queryKeys = {
 
 export const sessionQuery = queryOptions<SessionResponse>({
   queryKey: queryKeys.session,
-  queryFn: async () => {
+  queryFn: async ({ client }) => {
     const session = await api<SessionResponse>('/auth/session')
     setCSRFToken(session.csrf_token)
+    // The public header reads the public session; echoing the console session
+    // here means the first trip from the console back to the home page renders
+    // the signed-in header immediately instead of a loading placeholder.
+    cachePublicSession(client, session)
     return session
   },
   retry: false,
@@ -91,6 +95,25 @@ export const publicSessionQuery = queryOptions<PublicSession>({
 
 export function usePublicSession() {
   return useQuery(publicSessionQuery)
+}
+
+// rememberSession stores a freshly issued session under both keys. The public
+// header reads the public session, so without this a sign-in from the landing
+// page would keep rendering the signed-out header until the next refetch.
+export function rememberSession(client: QueryClient, session: SessionResponse) {
+  client.setQueryData(queryKeys.session, session)
+  cachePublicSession(client, session)
+}
+
+// cachePublicSession mirrors the console session into the public session shape
+// the shared header uses outside the console.
+export function cachePublicSession(client: QueryClient, session: SessionResponse) {
+  client.setQueryData<PublicSession>(queryKeys.publicSession, {
+    authenticated: true,
+    user: session.user,
+    memberships: session.memberships,
+    csrf_token: session.csrf_token,
+  })
 }
 
 // Branding is public display data shared by the public site, the sign-in page
