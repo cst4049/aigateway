@@ -12,7 +12,7 @@ import { MarkdownText } from '@/components/markdown'
 // SystemAnnouncementsPage is the read-only announcement center every account
 // can open. The API returns only published notices; the page shows their date,
 // title and content, newest first, and colors the title by message level.
-export function SystemAnnouncementsPage() {
+export function SystemAnnouncementsPage(props: { embedded?: boolean }) {
   const { t, i18n } = useTranslation()
   const sentinel = useRef<HTMLDivElement>(null)
   const history = useInfiniteQuery({
@@ -50,10 +50,12 @@ export function SystemAnnouncementsPage() {
 
   return (
     <div>
-      <PageHeader
-        title={t('System announcements')}
-        description={t('Published platform notices, newest first. This page is read-only.')}
-      />
+      {props.embedded ? null : (
+        <PageHeader
+          title={t('System announcements')}
+          description={t('Published platform notices, newest first. This page is read-only.')}
+        />
+      )}
 
       {history.isPending ? (
         <div className="flex justify-center py-20"><Spinner /></div>

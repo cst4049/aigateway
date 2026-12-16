@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { ChevronDown, ChevronRight, LayoutDashboard, LogOut, Mail, UserRound, Wallet } from 'lucide-react'
+import { Bell, ChevronDown, LogOut, Mail, UserRound, Wallet } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { User } from '@/lib/types'
 import { cn, initials } from '@/lib/utils'
@@ -12,7 +12,6 @@ import { Badge } from '@/components/ui'
 
 interface AccountMenuProps {
   user: User
-  consoleTo?: '/dashboard'
   logoutTo?: '/login' | '/'
 }
 
@@ -96,40 +95,38 @@ export function AccountMenu(props: AccountMenuProps) {
                 {user.email}
               </p>
             ) : null}
+          </div>
+
+          <div className="space-y-1 p-2">
             <Link
               to="/profile"
               role="menuitem"
-              className="mt-3 flex items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors hover:bg-muted"
+              className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-muted"
             >
               <UserRound className="size-4 text-muted-foreground" aria-hidden="true" />
-              <span className="flex-1">{t('Personal information')}</span>
-              <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
+              <span className="flex-1">{t('Personal center')}</span>
             </Link>
             {isStaffRole(props.user.role) ? null : (
               <Link
                 to="/personal/wallet"
                 role="menuitem"
-                className="mt-1 flex items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors hover:bg-muted"
+                className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-muted"
               >
                 <Wallet className="size-4 text-muted-foreground" aria-hidden="true" />
                 <span className="flex-1">{t('Wallet')}</span>
-                <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
               </Link>
             )}
+            <Link
+              to="/notifications"
+              role="menuitem"
+              className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-muted"
+            >
+              <Bell className="size-4 text-muted-foreground" aria-hidden="true" />
+              <span className="flex-1">{t('Notifications')}</span>
+            </Link>
           </div>
 
-          <div className="p-2">
-            {props.consoleTo ? (
-              <Link
-                to={props.consoleTo}
-                role="menuitem"
-                className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-muted"
-              >
-                <LayoutDashboard className="size-4 text-muted-foreground" aria-hidden="true" />
-                <span className="flex-1">{t('Console')}</span>
-                <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
-              </Link>
-            ) : null}
+          <div className="border-t p-2">
             <button
               type="button"
               role="menuitem"

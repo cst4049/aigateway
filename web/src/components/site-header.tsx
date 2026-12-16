@@ -73,7 +73,7 @@ function AlertBell() {
       className="relative px-2"
       aria-label={count > 0 ? t('Alerts, {{count}} unread', { count }) : t('Alerts')}
       title={t('Alerts')}
-      onClick={() => void navigate({ to: '/alerts' })}
+      onClick={() => void navigate({ to: '/notifications' })}
     >
       <Bell className="size-4" aria-hidden="true" />
       {count > 0 ? (

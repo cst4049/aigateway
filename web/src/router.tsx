@@ -2,7 +2,7 @@ import { QueryClient } from '@tanstack/react-query'
 import { Outlet, createRootRouteWithContext, createRoute, createRouter, redirect, Navigate } from '@tanstack/react-router'
 import type { SessionResponse } from '@/lib/types'
 import { queryKeys, sessionQuery, useSession } from '@/lib/queries'
-import { firstAdminPath, firstOrgMenuPath, firstPersonalPath, menuForPath, orgMenuForPath } from '@/lib/menus'
+import { firstAdminPath, firstOrgMenuPath, firstPersonalPath, menuForPath, orgMenuAllowed, orgMenuForPath } from '@/lib/menus'
 import { isOrgManagerRole, isStaffRole } from '@/lib/roles'
 import { Spinner } from '@/components/ui'
 import { BrandDocumentTitle } from '@/components/brand'
@@ -23,7 +23,6 @@ import { OrgOverviewPage } from '@/routes/org/overview'
 import { OrgMembersPage } from '@/routes/org/members'
 import { OrgDepartmentsPage } from '@/routes/org/departments'
 import { OrgDepartmentPage } from '@/routes/org/department'
-import { OrgInvitesPage } from '@/routes/org/invites'
 import { OrgTokensPage } from '@/routes/org/tokens'
 import { OrgQuotaPage } from '@/routes/org/quota'
 import { OrgTrafficPage } from '@/routes/org/traffic'
@@ -38,8 +37,8 @@ import { PersonalTrafficPage } from '@/routes/personal/traffic'
 import { PersonalTrialPage } from '@/routes/personal/trial'
 import { PersonalWalletPage } from '@/routes/personal/wallet'
 import { PersonalUsagePage } from '@/routes/personal/usage'
-import { AlertsPage } from '@/routes/alerts'
 import { SystemAnnouncementsPage } from '@/routes/system-announcements'
+import { NotificationsPage } from '@/routes/notifications'
 import { AdminLayout } from '@/routes/admin/layout'
 import { AdminOverviewPage } from '@/routes/admin/overview'
 import { AdminUsersPage } from '@/routes/admin/users'
@@ -219,7 +218,11 @@ const appLayoutRoute = createRoute({
     // can maintain their own account, but personal wallets and organizations
     // are not part of their workspace.
     if (isStaffRole(session.user.role)) {
-      if (location.pathname === '/profile' || location.pathname === '/system-announcements') {
+      if (
+        location.pathname === '/profile' ||
+        location.pathname === '/notifications' ||
+        location.pathname === '/system-announcements'
+      ) {
         return
       }
       if (!location.pathname.startsWith('/admin')) {
@@ -239,7 +242,7 @@ const appLayoutRoute = createRoute({
       const membership = session.memberships.find((item) => item.organization_id === orgId)
       const menu = orgMenuForPath(location.pathname)
       const orgPermissions = session.org_menu_permissions ?? []
-      if (membership && isOrgManagerRole(membership.role) && menu && !orgPermissions.includes(menu)) {
+      if (membership && isOrgManagerRole(membership.role) && menu && !orgMenuAllowed(menu, orgPermissions)) {
         throw redirect({ to: (firstOrgMenuPath(orgId, orgPermissions) ?? '/organizations') as never })
       }
     }
@@ -287,10 +290,14 @@ const orgOverviewRoute = createRoute({
   component: OrgOverviewPage,
 })
 
+function OrgMembersRouteComponent() {
+  return <OrgMembersPage initialTab="members" />
+}
+
 const orgMembersRoute = createRoute({
   getParentRoute: () => orgLayoutRoute,
   path: 'members',
-  component: OrgMembersPage,
+  component: OrgMembersRouteComponent,
 })
 
 const orgDepartmentsRoute = createRoute({
@@ -307,10 +314,14 @@ const orgDepartmentRoute = createRoute({
   component: OrgDepartmentPage,
 })
 
+function OrgInvitesRouteComponent() {
+  return <OrgMembersPage initialTab="invites" />
+}
+
 const orgInvitesRoute = createRoute({
   getParentRoute: () => orgLayoutRoute,
   path: 'invites',
-  component: OrgInvitesPage,
+  component: OrgInvitesRouteComponent,
 })
 
 const orgTokensRoute = createRoute({
@@ -407,16 +418,26 @@ const personalUsageRoute = createRoute({
   component: PersonalUsagePage,
 })
 
+function NotificationsRouteComponent(props: { initialTab?: 'personal' | 'announcements' }) {
+  return <NotificationsPage initialTab={props.initialTab} />
+}
+
+const notificationsRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: '/notifications',
+  component: () => <NotificationsRouteComponent />,
+})
+
 const alertsRoute = createRoute({
   getParentRoute: () => appLayoutRoute,
   path: '/alerts',
-  component: AlertsPage,
+  component: () => <NotificationsRouteComponent initialTab="personal" />,
 })
 
 const systemAnnouncementsRoute = createRoute({
   getParentRoute: () => appLayoutRoute,
   path: '/system-announcements',
-  component: SystemAnnouncementsPage,
+  component: () => <NotificationsRouteComponent initialTab="announcements" />,
 })
 
 const adminLayoutRoute = createRoute({
@@ -587,6 +608,7 @@ const routeTree = rootRoute.addChildren([
       personalTrialRoute,
       personalWalletRoute,
       personalUsageRoute,
+      notificationsRoute,
       alertsRoute,
       systemAnnouncementsRoute,
       orgLayoutRoute.addChildren([

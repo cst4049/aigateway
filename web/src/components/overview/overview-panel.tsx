@@ -99,7 +99,7 @@ export function OverviewPanel(props: OverviewPanelProps) {
               <KpiTile icon={<Building2 className="size-5" />} label={t('Organization count')} value={formatCompactNumber(overview.org_count ?? 0, i18n.language)} />
               <KpiTile
                 icon={<UsersRound className="size-5" />}
-                label={t('Organization members')}
+                label={t('Organization member count')}
                 value={props.orgMembers !== undefined ? formatCompactNumber(props.orgMembers, i18n.language) : '—'}
                 caption={props.orgMembersComplete === false ? t('Partial count') : undefined}
               />

@@ -65,6 +65,9 @@
   "My organizations": "我的组织",
   "Profile": "个人资料",
   "Personal information": "个人信息",
+  "Personal center": "个人中心",
+  "Personal notifications": "个人通知",
+  "Personal notifications and platform announcements in one place.": "集中查看个人通知与平台公告。",
   "Overview": "概览",
   "Organization management": "组织管理",
   "Organization info": "组织信息",
@@ -1319,7 +1322,7 @@
   "Login security": "登录安全",
   "Password policy": "密码规范",
   "Registration": "注册设置",
-  "Notifications": "通告设置",
+  "Notifications": "通知",
   "License management": "License 管理",
   "Planned": "规划中",
   "WeChat notifications": "微信通告",
@@ -2071,7 +2074,8 @@
   "You do not have permission to view system alerts.": "当前角色无权查看系统告警。",
   "Organization, trial, traffic, alert threshold and call-data settings managed by the operations team.": "由运营团队管理的组织、试用、流量、告警阈值和调用数据设置。",
   "Organization count": "组织数",
-  "Organization members": "组织成员数",
+  "Organization members": "组织成员",
+  "Organization member count": "组织成员数",
   "User count": "用户数",
   "Model count": "模型数",
   "Recharge amount": "充值金额",
@@ -2079,5 +2083,6 @@
   "Channel alerts": "渠道告警",
   "Partial count": "部分统计",
   "{{count}} top-up records": "共 {{count}} 条充值记录",
-  "Latest {{loaded}} of {{total}} records": "最近 {{loaded}} 条，共 {{total}} 条"
+  "Latest {{loaded}} of {{total}} records": "最近 {{loaded}} 条，共 {{total}} 条",
+  "Me in this organization": "组织下的我"
 }

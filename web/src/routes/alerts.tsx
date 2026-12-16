@@ -74,7 +74,7 @@ function activeMemberships(memberships: Membership[]) {
   return memberships.filter((membership) => membership.status === 'active')
 }
 
-export function AlertsPage() {
+export function AlertsPage(props: { embedded?: boolean }) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const session = useSession()
@@ -216,18 +216,29 @@ export function AlertsPage() {
 
   return (
     <div>
-      <PageHeader
-        title={t('Alerts')}
-        description={t('Get notified before a wallet or organization balance runs out.')}
-        actions={
-          metricOptions.length > 0 ? (
+      {props.embedded ? (
+        metricOptions.length > 0 ? (
+          <div className="mb-4 flex justify-end">
             <Button onClick={openCreate}>
               <Plus className="size-4" aria-hidden="true" />
               {t('New alert rule')}
             </Button>
-          ) : null
-        }
-      />
+          </div>
+        ) : null
+      ) : (
+        <PageHeader
+          title={t('Alerts')}
+          description={t('Get notified before a wallet or organization balance runs out.')}
+          actions={
+            metricOptions.length > 0 ? (
+              <Button onClick={openCreate}>
+                <Plus className="size-4" aria-hidden="true" />
+                {t('New alert rule')}
+              </Button>
+            ) : null
+          }
+        />
+      )}
 
       <div className="space-y-6">
         <Card>

@@ -39,7 +39,7 @@ export function DashboardPage() {
   return (
     <div>
       <PageHeader
-        title={t('Personal overview')}
+        title={t('My overview')}
         description={t('Calls, spending and models used by your personal API keys. Organization usage is shown separately.')}
         actions={
           <Button onClick={() => void navigate({ to: '/organizations' })}>

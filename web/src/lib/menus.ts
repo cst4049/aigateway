@@ -197,15 +197,11 @@ export const adminMenuSections: MenuSection[] = [
 export const personalMenuSections: MenuSection[] = [
   {
     title: 'Personal',
-    items: [{ key: MenuKeys.personalOverview, label: 'Personal overview', to: '/dashboard' }],
-  },
-  {
-    title: 'System management',
     items: [
+      { key: MenuKeys.personalOverview, label: 'My overview', to: '/dashboard' },
       { key: MenuKeys.personalTokens, label: 'API keys', to: '/personal/tokens' },
       { key: MenuKeys.personalUsage, label: 'Call log', to: '/personal/usage' },
-      { key: MenuKeys.personalOrganizations, label: 'Organization management', to: '/organizations' },
-      { key: MenuKeys.personalAlerts, label: 'Alerts', to: '/alerts' },
+      { key: MenuKeys.personalOrganizations, label: 'My organizations', to: '/organizations' },
     ],
   },
   {
@@ -214,6 +210,10 @@ export const personalMenuSections: MenuSection[] = [
       { key: MenuKeys.personalTrial, label: 'Online chat', to: '/personal/trial' },
       { key: MenuKeys.personalWallet, label: 'Wallet', to: '/personal/wallet' },
     ],
+  },
+  {
+    title: 'Alerts',
+    items: [{ key: MenuKeys.personalAlerts, label: 'Alerts', to: '/alerts' }],
   },
 ]
 
@@ -230,19 +230,19 @@ export interface OrgMenuDefinition {
 export const orgMenuSections: { title: string; items: OrgMenuDefinition[] }[] = [
   {
     title: 'Organization',
-    items: [
-      { key: MenuKeys.orgOverview, label: 'Organization overview', path: '' },
-      { key: MenuKeys.orgQuota, label: 'Quota and usage', path: '/quota' },
-      { key: MenuKeys.orgTraffic, label: 'Traffic control', path: '/traffic' },
-      { key: MenuKeys.orgUsage, label: 'Call log', path: '/usage' },
-    ],
+    items: [{ key: MenuKeys.orgOverview, label: 'Organization overview', path: '' }],
   },
   {
     title: 'Organization management',
     items: [
-      { key: MenuKeys.orgMembers, label: 'Member management', path: '/members' },
       { key: MenuKeys.orgDepartments, label: 'Organization structure', path: '/departments' },
+      { key: MenuKeys.orgMembers, label: 'Organization members', path: '/members' },
       { key: MenuKeys.orgInvites, label: 'Invite codes', path: '/invites' },
+      { key: MenuKeys.orgQuota, label: 'Quota management', path: '/quota' },
+      { key: MenuKeys.orgTraffic, label: 'Traffic control', path: '/traffic' },
+      { key: MenuKeys.orgUsage, label: 'Call log', path: '/usage' },
+      // The organization-wide key page is kept addressable for compatibility;
+      // the sidebar exposes each member's own keys under the member workspace.
       { key: MenuKeys.orgTokens, label: 'API keys', path: '/tokens' },
     ],
   },
@@ -272,8 +272,16 @@ export function orgMenuForPath(pathname: string): MenuKey | null {
 }
 
 export function firstOrgMenuPath(orgId: number, permissions: string[]): string | null {
-  const allowed = orgMenus.find((item) => permissions.includes(item.key))
+  const allowed = orgMenus.find((item) => orgMenuAllowed(item.key, permissions))
   return allowed ? `/orgs/${orgId}${allowed.path}` : null
+}
+
+// Members and invite codes share one tabbed page, so either permission grants
+// access to that page. The page itself hides the tab the caller cannot use.
+export function orgMenuAllowed(menu: MenuKey, permissions: string[]): boolean {
+  if (permissions.includes(menu)) return true
+  const sharedMembersPage = menu === MenuKeys.orgMembers || menu === MenuKeys.orgInvites
+  return sharedMembersPage && (permissions.includes(MenuKeys.orgMembers) || permissions.includes(MenuKeys.orgInvites))
 }
 
 const routeMenus: { prefix: string; menu: MenuKey }[] = [

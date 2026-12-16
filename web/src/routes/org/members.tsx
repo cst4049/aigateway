@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Search, ShieldMinus, ShieldPlus, Trash2, UsersRound } from 'lucide-react'
+import { Search, ShieldMinus, ShieldPlus, Ticket, Trash2, UsersRound, type LucideIcon } from 'lucide-react'
 import { api } from '@/lib/api'
 import { queryKeys, useSession } from '@/lib/queries'
+import { MenuKeys } from '@/lib/menus'
 import { formatDate } from '@/lib/format'
 import { notifyError, notifySuccess } from '@/lib/notify'
 import type { OrgMember, Unit } from '@/lib/types'
@@ -11,8 +12,58 @@ import { Badge, Button, Card, EmptyState, Input, Modal, Select, Spinner } from '
 import { cn } from '@/lib/utils'
 import { orgRoleLabel, orgRoleRank } from '@/lib/roles'
 import { useOrg } from './layout'
+import { OrgInvitesPage } from './invites'
 
-export function OrgMembersPage() {
+type OrgMemberTab = 'members' | 'invites'
+
+export function OrgMembersPage(props: { initialTab?: OrgMemberTab }) {
+  const { t } = useTranslation()
+  const session = useSession()
+  const { canManage } = useOrg()
+  const [tab, setTab] = useState<OrgMemberTab>(props.initialTab ?? 'members')
+  const orgPermissions = session.data?.org_menu_permissions ?? []
+  const tabs: { id: OrgMemberTab; label: string; icon: LucideIcon }[] = [
+    ...(!canManage || orgPermissions.includes(MenuKeys.orgMembers) ? [{ id: 'members' as const, label: 'Organization members', icon: UsersRound }] : []),
+    ...(canManage && orgPermissions.includes(MenuKeys.orgInvites) ? [{ id: 'invites' as const, label: 'Invite codes', icon: Ticket }] : []),
+  ]
+  const activeTab = tabs.some((item) => item.id === tab) ? tab : (tabs[0]?.id ?? 'members')
+
+  return (
+    <div>
+      {tabs.length > 1 ? (
+        <div className="mb-6 flex gap-1 overflow-x-auto border-b" role="tablist" aria-label={t('Organization members')}>
+          {tabs.map((item) => (
+            <button
+              key={item.id}
+              id={`org-members-tab-${item.id}`}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === item.id}
+              aria-controls={`org-members-panel-${item.id}`}
+              onClick={() => setTab(item.id)}
+              className={cn(
+                '-mb-px inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2 text-sm transition-colors',
+                activeTab === item.id ? 'border-primary font-medium text-primary' : 'border-transparent text-muted-foreground hover:text-foreground',
+              )}
+            >
+              <item.icon className="size-4" aria-hidden="true" />
+              {t(item.label)}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <div
+        role="tabpanel"
+        id={`org-members-panel-${activeTab}`}
+        aria-labelledby={tabs.length > 1 ? `org-members-tab-${activeTab}` : undefined}
+      >
+        {activeTab === 'members' ? <OrgMembersPanel /> : <OrgInvitesPage />}
+      </div>
+    </div>
+  )
+}
+
+function OrgMembersPanel() {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const session = useSession()

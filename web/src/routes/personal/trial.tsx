@@ -83,7 +83,7 @@ export function OrgMemberTrialPage(props: { orgId: number }) {
 
 function TrialPage(props: TrialPageProps) {
   const { t } = useTranslation()
-  const title = props.variant === 'org' ? t('Online chat') : t('Online trial')
+  const title = t('Online chat')
   const description = props.variant === 'org'
     ? t('Choose one of your keys in this organization and a model or smart route, then send a real request through the gateway.')
     : t('Choose one of your API keys and a model or smart route, then send a real request through the gateway.')
