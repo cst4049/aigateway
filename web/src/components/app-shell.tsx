@@ -86,6 +86,9 @@ const menuIcons: Partial<Record<MenuKey, ReactNode>> = {
 }
 
 const groupIcons: Record<string, ReactNode> = {
+  'Relay management': <Boxes className="size-4" />,
+  'Operations center': <ClipboardList className="size-4" />,
+  'System management': <Settings2 className="size-4" />,
   'Model management': <Boxes className="size-4" />,
   'Operations management': <ClipboardList className="size-4" />,
   'System settings': <Settings2 className="size-4" />,
@@ -418,6 +421,10 @@ function AnnouncementBanner(props: { userID: number }) {
   )
 }
 
+function menuEntryActive(match: MenuKey | null, entry: { key: MenuKey; activeKeys?: MenuKey[] }) {
+  return match !== null && (entry.activeKeys ?? [entry.key]).includes(match)
+}
+
 function AdminSidebar(props: {
   role: PlatformRole
   allowed: (key: MenuKey) => boolean
@@ -425,6 +432,7 @@ function AdminSidebar(props: {
 }) {
   const { t } = useTranslation()
   const entries = props.role === 'ops_admin' ? opsAdminMenuTree : adminMenuTree
+  const match = menuForPath(props.pathname)
   return (
     <div className="space-y-2">
       {entries.map((entry) => {
@@ -445,7 +453,7 @@ function AdminSidebar(props: {
             to={entry.to}
             label={t(entry.label)}
             icon={menuIcons[entry.key] ?? <Settings2 className="size-4" />}
-            active={menuForPath(props.pathname) === entry.key || (entry.alwaysVisible === true && props.pathname === entry.to)}
+            active={menuEntryActive(match, entry) || (entry.alwaysVisible === true && props.pathname === entry.to)}
           />
         )
       })}
@@ -460,7 +468,8 @@ function SidebarMenuGroup(props: {
 }) {
   const { t } = useTranslation()
   const items = props.entry.items.filter((item) => props.allowed(item.key))
-  const active = items.some((item) => menuForPath(props.pathname) === item.key)
+  const match = menuForPath(props.pathname)
+  const active = items.some((item) => menuEntryActive(match, item))
   const [open, setOpen] = useState(active)
 
   useEffect(() => {
@@ -497,7 +506,7 @@ function SidebarMenuGroup(props: {
               to={item.to}
               label={t(item.label)}
               icon={menuIcons[item.key] ?? <Settings2 className="size-4" />}
-              active={menuForPath(props.pathname) === item.key}
+              active={menuEntryActive(match, item)}
               nested
             />
           ))}

@@ -69,6 +69,20 @@ function alertMessage(alert: SystemAlertEntry, t: TFunction) {
 }
 
 export function AdminSystemAlertsPage() {
+  const { t } = useTranslation()
+  return (
+    <div>
+      <PageHeader
+        title={t('System alerts')}
+        description={t('Threshold crossings for channel health, disk and memory. Configure the thresholds under operations settings.')}
+      />
+      <AdminSystemAlertsPanel />
+    </div>
+  )
+}
+
+// AdminSystemAlertsPanel is embedded in the combined Monitoring & alerts page.
+export function AdminSystemAlertsPanel() {
   const { t, i18n } = useTranslation()
   const [status, setStatus] = useState<string>('all')
   const [search, setSearch] = useState('')
@@ -91,11 +105,6 @@ export function AdminSystemAlertsPage() {
 
   return (
     <div>
-      <PageHeader
-        title={t('System alerts')}
-        description={t('Threshold crossings for channel health, disk and memory. Configure the thresholds under operations settings.')}
-      />
-
       <Card>
         <div className="flex flex-wrap items-center gap-2 border-b px-5 py-4">
           <form

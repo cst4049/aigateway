@@ -36,6 +36,21 @@ function isLogoSrc(value: string) {
 }
 
 export function AdminBrandingPage() {
+  const { t } = useTranslation()
+  return (
+    <div>
+      <PageHeader
+        title={t('Platform branding')}
+        description={t('Set the platform name, logo and copyright shown on the public site, the sign-in page and the console.')}
+      />
+      <BrandingPanel />
+    </div>
+  )
+}
+
+// BrandingPanel is the form and live preview embedded in the System settings
+// 品牌设置 tab. AdminBrandingPage keeps the standalone route for bookmarks.
+export function BrandingPanel() {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const branding = useBranding()
@@ -114,13 +129,7 @@ export function AdminBrandingPage() {
     : `© ${year} ${previewName}`
 
   return (
-    <div>
-      <PageHeader
-        title={t('Platform branding')}
-        description={t('Set the platform name, logo and copyright shown on the public site, the sign-in page and the console.')}
-      />
-
-      <div className="grid gap-6 xl:grid-cols-[1.4fr_1fr]">
+    <div className="grid gap-6 xl:grid-cols-[1.4fr_1fr]">
         <Card>
           <CardHeader title={t('Brand identity')} description={t('Changes take effect immediately for every visitor.')} />
           <CardBody>
@@ -235,7 +244,6 @@ export function AdminBrandingPage() {
             </p>
           </CardBody>
         </Card>
-      </div>
     </div>
   )
 }

@@ -63,6 +63,9 @@ export interface MenuDefinition {
   key: MenuKey
   label: string
   to: string
+  // activeKeys lets one navigation entry highlight across several routes, such
+  // as the monitoring and alerts tabs that share one sidebar entry.
+  activeKeys?: MenuKey[]
 }
 
 export interface MenuSection {
@@ -75,6 +78,9 @@ export interface AdminMenuLink {
   key: MenuKey
   label: string
   to: string
+  // activeKeys lets one navigation entry highlight across several routes, such
+  // as the monitoring and alerts tabs that share one sidebar entry.
+  activeKeys?: MenuKey[]
   // alwaysVisible links stay in the sidebar for every console role instead of
   // being filtered by the menu permission matrix. The read-only notice center
   // uses this because it is not a configurable admin menu.
@@ -100,42 +106,46 @@ const modelMenuItems: MenuDefinition[] = [
 const operationsMenuItems: MenuDefinition[] = [
   { key: MenuKeys.adminOrganizations, label: 'Organization management', to: '/admin/organizations' },
   { key: MenuKeys.adminRecharges, label: 'Recharge management', to: '/admin/recharges' },
-  { key: MenuKeys.adminAnnouncements, label: 'Announcement management', to: '/admin/announcements' },
   { key: MenuKeys.adminUsage, label: 'Call log', to: '/admin/usage' },
-  { key: MenuKeys.adminBranding, label: 'Brand settings', to: '/admin/branding' },
   { key: MenuKeys.adminOpsSettings, label: 'Operations settings', to: '/admin/ops-settings' },
 ]
 
 const adminSystemMenuItems: MenuDefinition[] = [
+  { key: MenuKeys.adminUsers, label: 'User management', to: '/admin/users' },
+  { key: MenuKeys.adminPermissions, label: 'Permission management', to: '/admin/permissions' },
+  { key: MenuKeys.adminAnnouncements, label: 'Announcement management', to: '/admin/announcements' },
   { key: MenuKeys.adminSettings, label: 'System settings', to: '/admin/settings' },
-  { key: MenuKeys.adminAudit, label: 'Operation log', to: '/admin/audit' },
-  { key: MenuKeys.adminMonitor, label: 'System monitoring', to: '/admin/monitor' },
-  { key: MenuKeys.adminSystemAlerts, label: 'System alerts', to: '/admin/system-alerts' },
+  {
+    key: MenuKeys.adminMonitor,
+    label: 'Monitoring & alerts',
+    to: '/admin/monitor',
+    activeKeys: [MenuKeys.adminMonitor, MenuKeys.adminSystemAlerts],
+  },
 ]
 
 const opsSystemMenuItems: MenuDefinition[] = [
-  { key: MenuKeys.adminAudit, label: 'Operation log', to: '/admin/audit' },
-  { key: MenuKeys.adminAnnouncementSettings, label: 'Announcement settings', to: '/admin/announcement-settings' },
-  { key: MenuKeys.adminSystemAlerts, label: 'System alerts', to: '/admin/system-alerts' },
+  { key: MenuKeys.adminUsers, label: 'User management', to: '/admin/users' },
+  { key: MenuKeys.adminAnnouncements, label: 'Announcement management', to: '/admin/announcements' },
+  {
+    key: MenuKeys.adminSystemAlerts,
+    label: 'Monitoring & alerts',
+    to: '/admin/system-alerts',
+    activeKeys: [MenuKeys.adminMonitor, MenuKeys.adminSystemAlerts],
+  },
 ]
 
 export const adminMenuTree: AdminMenuEntry[] = [
   { type: 'link', key: MenuKeys.adminOverview, label: 'System overview', to: '/admin/overview' },
-  { type: 'group', label: 'Model management', items: modelMenuItems },
-  { type: 'group', label: 'Operations management', items: operationsMenuItems },
-  { type: 'link', key: MenuKeys.adminUsers, label: 'User management', to: '/admin/users' },
-  { type: 'link', key: MenuKeys.adminPermissions, label: 'Permission management', to: '/admin/permissions' },
-  { type: 'link', key: MenuKeys.adminSystemAnnouncements, label: 'System announcements', to: '/system-announcements', alwaysVisible: true },
-  { type: 'group', label: 'System settings', items: adminSystemMenuItems },
+  { type: 'group', label: 'Relay management', items: modelMenuItems },
+  { type: 'group', label: 'Operations center', items: operationsMenuItems },
+  { type: 'group', label: 'System management', items: adminSystemMenuItems },
 ]
 
 export const opsAdminMenuTree: AdminMenuEntry[] = [
   { type: 'link', key: MenuKeys.adminOverview, label: 'Operations overview', to: '/admin/overview' },
-  { type: 'group', label: 'Model management', items: modelMenuItems },
-  { type: 'group', label: 'Operations management', items: operationsMenuItems },
-  { type: 'link', key: MenuKeys.adminUsers, label: 'User management', to: '/admin/users' },
-  { type: 'link', key: MenuKeys.adminSystemAnnouncements, label: 'System announcements', to: '/system-announcements', alwaysVisible: true },
-  { type: 'group', label: 'Platform settings', items: opsSystemMenuItems },
+  { type: 'group', label: 'Relay management', items: modelMenuItems },
+  { type: 'group', label: 'Operations center', items: operationsMenuItems },
+  { type: 'group', label: 'System management', items: opsSystemMenuItems },
 ]
 
 export function flattenAdminMenus(entries: AdminMenuEntry[]): MenuDefinition[] {
@@ -161,25 +171,25 @@ export const adminMenuSections: MenuSection[] = [
     items: [{ key: MenuKeys.adminOverview, label: 'System overview', to: '/admin/overview' }],
   },
   {
-    title: 'Model management',
+    title: 'Relay management',
     items: modelMenuItems,
   },
   {
-    title: 'Operations management',
+    title: 'Operations center',
     items: operationsMenuItems,
   },
   {
-    title: 'Access control',
+    title: 'System management',
     items: [
       { key: MenuKeys.adminUsers, label: 'User management', to: '/admin/users' },
       { key: MenuKeys.adminPermissions, label: 'Permission management', to: '/admin/permissions' },
-    ],
-  },
-  {
-    title: 'System settings',
-    items: [
-      ...adminSystemMenuItems,
+      { key: MenuKeys.adminAnnouncements, label: 'Announcement management', to: '/admin/announcements' },
+      { key: MenuKeys.adminSettings, label: 'System settings', to: '/admin/settings' },
+      { key: MenuKeys.adminBranding, label: 'Brand settings', to: '/admin/branding' },
       { key: MenuKeys.adminAnnouncementSettings, label: 'Announcement settings', to: '/admin/announcement-settings' },
+      { key: MenuKeys.adminAudit, label: 'Operation log', to: '/admin/audit' },
+      { key: MenuKeys.adminMonitor, label: 'System monitoring', to: '/admin/monitor' },
+      { key: MenuKeys.adminSystemAlerts, label: 'System alerts', to: '/admin/system-alerts' },
     ],
   },
 ]

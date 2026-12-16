@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Activity, Boxes, Building2, Coins, Cpu, Layers, Network, UsersRound, Wallet } from 'lucide-react'
-import { formatCompactNumber, formatMicros, formatNumber } from '@/lib/format'
-import type { Overview, OverviewWindow } from '@/lib/types'
+import { Activity, BellRing, Boxes, Building2, Coins, Cpu, Database, HardDrive, Layers, MemoryStick, Network, UsersRound, Wallet } from 'lucide-react'
+import { formatBytes, formatCompactNumber, formatMicros, formatNumber } from '@/lib/format'
+import type { Overview, OverviewWindow, Settings, SystemResources } from '@/lib/types'
 import { Card, CardBody, CardHeader, EmptyState, Spinner } from '@/components/ui'
 import { TrendChart } from '@/components/charts/trend-chart'
 import { cn } from '@/lib/utils'
@@ -16,6 +16,13 @@ interface OverviewPanelProps {
   onWindowChange: (window: OverviewWindow) => void
   variant: 'personal' | 'org' | 'admin'
   canManageOrg?: boolean
+  overviewRole?: 'administrator' | 'operations'
+  systemResources?: SystemResources
+  activeAlerts?: { total: number; channel: number; channelComplete: boolean }
+  settings?: Settings
+  orgMembers?: number
+  orgMembersComplete?: boolean
+  recharge?: { amountMicros: number; loaded: number; total: number; complete: boolean }
 }
 
 const windows: OverviewWindow[] = ['7d', '30d', '90d']
@@ -86,12 +93,110 @@ export function OverviewPanel(props: OverviewPanelProps) {
       ) : null}
 
       {props.variant === 'admin' ? (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <KpiTile icon={<UsersRound className="size-5" />} label={t('Users')} value={formatCompactNumber(overview.user_count ?? 0, i18n.language)} />
-          <KpiTile icon={<Building2 className="size-5" />} label={t('Organizations')} value={formatCompactNumber(overview.org_count ?? 0, i18n.language)} />
-          <KpiTile icon={<Network className="size-5" />} label={t('Channels')} value={formatCompactNumber(overview.channel_count ?? 0, i18n.language)} />
-          <KpiTile icon={<Boxes className="size-5" />} label={t('Models')} value={formatCompactNumber(overview.model_count ?? 0, i18n.language)} />
-        </div>
+        props.overviewRole === 'operations' ? (
+          <>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <KpiTile icon={<Building2 className="size-5" />} label={t('Organization count')} value={formatCompactNumber(overview.org_count ?? 0, i18n.language)} />
+              <KpiTile
+                icon={<UsersRound className="size-5" />}
+                label={t('Organization members')}
+                value={props.orgMembers !== undefined ? formatCompactNumber(props.orgMembers, i18n.language) : '—'}
+                caption={props.orgMembersComplete === false ? t('Partial count') : undefined}
+              />
+              <KpiTile icon={<UsersRound className="size-5" />} label={t('User count')} value={formatCompactNumber(overview.user_count ?? 0, i18n.language)} />
+              <KpiTile icon={<Network className="size-5" />} label={t('Channels')} value={formatCompactNumber(overview.channel_count ?? 0, i18n.language)} />
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <KpiTile icon={<Boxes className="size-5" />} label={t('Model count')} value={formatCompactNumber(overview.model_count ?? 0, i18n.language)} />
+              <KpiTile
+                icon={<Coins className="size-5" />}
+                label={t('Recharge amount')}
+                value={props.recharge ? formatMicros(props.recharge.amountMicros, i18n.language) : '—'}
+                caption={props.recharge
+                  ? props.recharge.complete
+                    ? t('{{count}} top-up records', { count: props.recharge.total })
+                    : t('Latest {{loaded}} of {{total}} records', { loaded: props.recharge.loaded, total: props.recharge.total })
+                  : undefined}
+              />
+              <KpiTile
+                icon={<BellRing className="size-5" />}
+                label={t('Active alerts')}
+                value={props.activeAlerts ? formatCompactNumber(props.activeAlerts.total, i18n.language) : '—'}
+              />
+              <KpiTile
+                icon={<Network className="size-5" />}
+                label={t('Channel alerts')}
+                value={props.activeAlerts ? formatCompactNumber(props.activeAlerts.channel, i18n.language) : '—'}
+                caption={props.activeAlerts && !props.activeAlerts.channelComplete ? t('Partial count') : undefined}
+              />
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <KpiTile
+                icon={<Layers className="size-5" />}
+                label={t('Default tenant RPM')}
+                value={props.settings ? `${formatNumber(props.settings.tenant_default_rpm, i18n.language)} RPM` : '—'}
+              />
+              <KpiTile
+                icon={<Layers className="size-5" />}
+                label={t('Default tenant TPM')}
+                value={props.settings ? `${formatNumber(props.settings.tenant_default_tpm, i18n.language)} TPM` : '—'}
+              />
+              <KpiTile
+                icon={<Layers className="size-5" />}
+                label={t('Default personal RPM')}
+                value={props.settings ? `${formatNumber(props.settings.user_default_rpm, i18n.language)} RPM` : '—'}
+              />
+              <KpiTile
+                icon={<Layers className="size-5" />}
+                label={t('Default personal TPM')}
+                value={props.settings ? `${formatNumber(props.settings.user_default_tpm, i18n.language)} TPM` : '—'}
+              />
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <KpiTile icon={<UsersRound className="size-5" />} label={t('User count')} value={formatCompactNumber(overview.user_count ?? 0, i18n.language)} />
+              <KpiTile icon={<Building2 className="size-5" />} label={t('Organization count')} value={formatCompactNumber(overview.org_count ?? 0, i18n.language)} />
+              <KpiTile icon={<Network className="size-5" />} label={t('Channels')} value={formatCompactNumber(overview.channel_count ?? 0, i18n.language)} />
+              <KpiTile icon={<Boxes className="size-5" />} label={t('Models')} value={formatCompactNumber(overview.model_count ?? 0, i18n.language)} />
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <KpiTile
+                icon={<HardDrive className="size-5" />}
+                label={t('Disk usage')}
+                value={props.systemResources?.latest ? `${props.systemResources.latest.disk.used_percent.toFixed(1)}%` : '—'}
+                caption={props.systemResources?.latest
+                  ? t('{{used}} of {{total}} used', {
+                      used: formatBytes(props.systemResources.latest.disk.used_bytes),
+                      total: formatBytes(props.systemResources.latest.disk.total_bytes),
+                    })
+                  : undefined}
+              />
+              <KpiTile
+                icon={<MemoryStick className="size-5" />}
+                label={t('Memory usage')}
+                value={props.systemResources?.latest ? `${props.systemResources.latest.memory.used_percent.toFixed(1)}%` : '—'}
+                caption={props.systemResources?.latest
+                  ? t('{{used}} of {{total}} used', {
+                      used: formatBytes(props.systemResources.latest.memory.used_bytes),
+                      total: formatBytes(props.systemResources.latest.memory.total_bytes),
+                    })
+                  : undefined}
+              />
+              <KpiTile
+                icon={<Database className="size-5" />}
+                label={t('Database size')}
+                value={props.systemResources?.latest ? formatBytes(props.systemResources.latest.database.size_bytes) : '—'}
+              />
+              <KpiTile
+                icon={<BellRing className="size-5" />}
+                label={t('Active alerts')}
+                value={props.activeAlerts ? formatCompactNumber(props.activeAlerts.total, i18n.language) : '—'}
+              />
+            </div>
+          </>
+        )
       ) : null}
 
       <div className="grid gap-6 xl:grid-cols-[1.6fr_1fr]">

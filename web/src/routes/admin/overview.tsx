@@ -5,14 +5,70 @@ import { useTranslation } from 'react-i18next'
 import { ArrowRight, ClipboardList, Network, Settings2, ShieldCheck } from 'lucide-react'
 import { api, apiList } from '@/lib/api'
 import { queryKeys, useSession } from '@/lib/queries'
-import type { Application, Overview, OverviewWindow } from '@/lib/types'
+import type {
+  AdminOrg,
+  AdminWalletRecord,
+  Application,
+  Overview,
+  OverviewWindow,
+  Settings,
+  SystemAlertEntry,
+  SystemResources,
+} from '@/lib/types'
+import { MenuKeys } from '@/lib/menus'
 import { Card, CardBody, PageHeader } from '@/components/ui'
 import { OverviewPanel } from '@/components/overview/overview-panel'
+
+interface OrganizationMemberSummary {
+  members: number
+  complete: boolean
+}
+
+interface RechargeSummary {
+  amountMicros: number
+  loaded: number
+  total: number
+  complete: boolean
+}
+
+async function fetchOrganizationMemberSummary(): Promise<OrganizationMemberSummary> {
+  let page = 1
+  let totalOrgs = 0
+  let members = 0
+  let loadedOrgs = 0
+  // The overview needs the total member count across organizations. Read pages
+  // of 100 with a cap so a very large platform still keeps the dashboard fast.
+  for (; page <= 10; page += 1) {
+    const result = await apiList<AdminOrg>(`/admin/organizations?page=${page}&page_size=100`)
+    totalOrgs = result.meta.total
+    loadedOrgs += result.data.length
+    members += result.data.reduce((sum, org) => sum + org.member_count, 0)
+    if (result.data.length === 0 || loadedOrgs >= totalOrgs) break
+  }
+  return { members, complete: loadedOrgs >= totalOrgs }
+}
+
+async function fetchRechargeSummary(): Promise<RechargeSummary> {
+  let page = 1
+  let total = 0
+  let loaded = 0
+  let amountMicros = 0
+  // Balance-changing adjustments are excluded; this tracks wallet top-ups only.
+  for (; page <= 5; page += 1) {
+    const result = await apiList<AdminWalletRecord>(`/admin/recharges?kind=topup&page=${page}&page_size=100`)
+    total = result.meta.total
+    loaded += result.data.length
+    amountMicros += result.data.reduce((sum, record) => sum + record.amount_micros, 0)
+    if (result.data.length === 0 || loaded >= total) break
+  }
+  return { amountMicros, loaded, total, complete: loaded >= total }
+}
 
 export function AdminOverviewPage() {
   const { t } = useTranslation()
   const session = useSession()
   const isOpsAdmin = session.data?.user.role === 'ops_admin'
+  const permissions = session.data?.menu_permissions ?? []
   const [window, setWindow] = useState<OverviewWindow>('7d')
   const overview = useQuery({
     queryKey: queryKeys.adminOverview(window),
@@ -22,6 +78,42 @@ export function AdminOverviewPage() {
     queryKey: ['admin', 'applications', 'pending-count'],
     queryFn: () => apiList<Application>('/admin/applications?status=pending&page=1&page_size=1'),
   })
+  const systemResources = useQuery({
+    queryKey: queryKeys.monitorSystem('7d'),
+    queryFn: () => api<SystemResources>('/admin/monitor/system?window=7d'),
+    enabled: !isOpsAdmin && permissions.includes(MenuKeys.adminMonitor),
+    refetchInterval: 60_000,
+    retry: false,
+  })
+  const activeAlerts = useQuery({
+    queryKey: ['admin', 'overview', 'active-alerts'],
+    queryFn: () => apiList<SystemAlertEntry>('/admin/system-alerts?status=active&page=1&page_size=100'),
+    enabled: permissions.includes(MenuKeys.adminSystemAlerts),
+    refetchInterval: 60_000,
+  })
+  const opsSettings = useQuery({
+    queryKey: queryKeys.settings,
+    queryFn: () => api<Settings>('/admin/ops-settings'),
+    enabled: isOpsAdmin && permissions.includes(MenuKeys.adminOpsSettings),
+  })
+  const orgMemberSummary = useQuery({
+    queryKey: ['admin', 'overview', 'organization-members'],
+    queryFn: fetchOrganizationMemberSummary,
+    enabled: isOpsAdmin && permissions.includes(MenuKeys.adminOrganizations),
+  })
+  const rechargeSummary = useQuery({
+    queryKey: ['admin', 'overview', 'recharge-summary'],
+    queryFn: fetchRechargeSummary,
+    enabled: isOpsAdmin && permissions.includes(MenuKeys.adminRecharges),
+  })
+  const activeAlertRows = activeAlerts.data?.data ?? []
+  const alertSummary = activeAlerts.data
+    ? {
+        total: activeAlerts.data.meta.total,
+        channel: activeAlertRows.filter((alert) => alert.metric.startsWith('channel_')).length,
+        channelComplete: activeAlertRows.length >= activeAlerts.data.meta.total,
+      }
+    : undefined
 
   return (
     <div>
@@ -62,6 +154,13 @@ export function AdminOverviewPage() {
         window={window}
         onWindowChange={setWindow}
         variant="admin"
+        overviewRole={isOpsAdmin ? 'operations' : 'administrator'}
+        systemResources={systemResources.data}
+        activeAlerts={alertSummary}
+        settings={opsSettings.data}
+        orgMembers={orgMemberSummary.data?.members}
+        orgMembersComplete={orgMemberSummary.data?.complete}
+        recharge={rechargeSummary.data}
       />
 
       <div className="mt-6 grid gap-4 sm:grid-cols-3">

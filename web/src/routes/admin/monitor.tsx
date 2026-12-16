@@ -20,6 +20,20 @@ import {
 } from '@/components/llm/health-view'
 
 export function AdminMonitorPage() {
+  const { t } = useTranslation()
+  return (
+    <div>
+      <PageHeader
+        title={t('System monitoring')}
+        description={t('Probe results for every channel and model, including success rate and latency trends.')}
+      />
+      <AdminMonitorPanel />
+    </div>
+  )
+}
+
+// AdminMonitorPanel is embedded in the combined Monitoring & alerts page.
+export function AdminMonitorPanel() {
   const { t, i18n } = useTranslation()
   const [window, setWindow] = useState<HealthWindow>('24h')
   const [expanded, setExpanded] = useState<string | null>(null)
@@ -47,22 +61,18 @@ export function AdminMonitorPage() {
 
   return (
     <div>
-      <PageHeader
-        title={t('System monitoring')}
-        description={t('Probe results for every channel and model, including success rate and latency trends.')}
-        actions={
-          <Select
-            className="h-9 w-40 text-sm"
-            aria-label={t('Time window')}
-            value={window}
-            onChange={(event) => setWindow(event.target.value as HealthWindow)}
-          >
-            {HEALTH_WINDOWS.map((value) => (
-              <option key={value} value={value}>{t(HEALTH_WINDOW_LABELS[value])}</option>
-            ))}
-          </Select>
-        }
-      />
+      <div className="mb-4 flex justify-end">
+        <Select
+          className="h-9 w-40 text-sm"
+          aria-label={t('Time window')}
+          value={window}
+          onChange={(event) => setWindow(event.target.value as HealthWindow)}
+        >
+          {HEALTH_WINDOWS.map((value) => (
+            <option key={value} value={value}>{t(HEALTH_WINDOW_LABELS[value])}</option>
+          ))}
+        </Select>
+      </div>
 
       <SystemResourcesCard
         resources={system.data}

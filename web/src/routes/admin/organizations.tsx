@@ -43,15 +43,18 @@ export function AdminOrganizationsPage() {
         title={t('Organization management')}
         description={t('Create organizations, assign owners, review applications and manage their lifecycle.')}
       />
-      <nav className="mb-6 flex gap-1 overflow-x-auto border-b" aria-label={t('Organization management')}>
+      <div className="mb-6 flex gap-1 overflow-x-auto border-b" role="tablist" aria-label={t('Organization management')}>
         {([
           { value: 'organizations' as const, label: t('Organizations'), icon: Building2 },
           { value: 'applications' as const, label: t('Organization applications'), icon: ClipboardList },
         ]).map((item) => (
           <button
             key={item.value}
+            id={`organizations-tab-${item.value}`}
             type="button"
-            aria-current={tab === item.value ? 'page' : undefined}
+            role="tab"
+            aria-selected={tab === item.value}
+            aria-controls={`organizations-panel-${item.value}`}
             onClick={() => selectTab(item.value)}
             className={cn(
               '-mb-px inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2 text-sm transition-colors',
@@ -62,8 +65,10 @@ export function AdminOrganizationsPage() {
             {item.label}
           </button>
         ))}
-      </nav>
-      {tab === 'organizations' ? <OrganizationsTable /> : <AdminApplicationsPage embedded />}
+      </div>
+      <div role="tabpanel" id={`organizations-panel-${tab}`} aria-labelledby={`organizations-tab-${tab}`}>
+        {tab === 'organizations' ? <OrganizationsTable /> : <AdminApplicationsPage embedded />}
+      </div>
     </div>
   )
 }

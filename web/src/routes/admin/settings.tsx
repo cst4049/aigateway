@@ -10,10 +10,11 @@ import {
   Download,
   FileUp,
   KeyRound,
+  Palette,
   Save,
   ShieldAlert,
   ShieldCheck,
-  UserPlus,
+  SlidersHorizontal,
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
@@ -25,6 +26,7 @@ import type {
   PasswordPolicySettings,
   RegistrationSettings,
   SecuritySettings,
+  Settings,
 } from '@/lib/types'
 import {
   Badge,
@@ -41,16 +43,18 @@ import {
   Textarea,
 } from '@/components/ui'
 import { NotificationSettingsPanel } from '@/components/notification-settings'
+import { BrandingPanel } from './branding'
 import { cn } from '@/lib/utils'
 
-type SettingsTab = 'login' | 'password' | 'registration' | 'notifications' | 'license'
+type SettingsTab = 'login' | 'password' | 'notifications' | 'general' | 'branding' | 'license'
 
 const settingsTabs: { value: SettingsTab; label: string; icon: ReactNode }[] = [
   { value: 'login', label: 'Login security', icon: <ShieldCheck className="size-4" /> },
   { value: 'password', label: 'Password policy', icon: <KeyRound className="size-4" /> },
-  { value: 'registration', label: 'Registration', icon: <UserPlus className="size-4" /> },
   { value: 'notifications', label: 'Notifications', icon: <Bell className="size-4" /> },
-  { value: 'license', label: 'License management', icon: <BadgeCheck className="size-4" /> },
+  { value: 'general', label: 'General settings', icon: <SlidersHorizontal className="size-4" /> },
+  { value: 'branding', label: 'Brand settings', icon: <Palette className="size-4" /> },
+  { value: 'license', label: 'License', icon: <BadgeCheck className="size-4" /> },
 ]
 
 export function AdminSettingsPage() {
@@ -61,7 +65,7 @@ export function AdminSettingsPage() {
     <div>
       <PageHeader
         title={t('System settings')}
-        description={t('Platform security, registration, notifications and license settings.')}
+        description={t('Platform security, password policy, notifications, general defaults, branding and license settings.')}
       />
 
       <div className="mb-6 flex gap-1 overflow-x-auto border-b" role="tablist" aria-label={t('System settings')}>
@@ -86,10 +90,16 @@ export function AdminSettingsPage() {
       </div>
 
       <div role="tabpanel" id={`settings-panel-${tab}`} aria-labelledby={`settings-tab-${tab}`}>
-        {tab === 'login' ? <LoginSecurityPanel /> : null}
+        {tab === 'login' ? (
+          <div className="space-y-6">
+            <LoginSecurityPanel />
+            <RegistrationPanel onOpenNotifications={() => setTab('notifications')} />
+          </div>
+        ) : null}
         {tab === 'password' ? <PasswordPolicyPanel /> : null}
-        {tab === 'registration' ? <RegistrationPanel onOpenNotifications={() => setTab('notifications')} /> : null}
         {tab === 'notifications' ? <NotificationSettingsPanel compact /> : null}
+        {tab === 'general' ? <GeneralSettingsPanel /> : null}
+        {tab === 'branding' ? <BrandingPanel /> : null}
         {tab === 'license' ? <LicensePanel /> : null}
       </div>
     </div>
@@ -448,6 +458,105 @@ function RegistrationPanel(props: { onOpenNotifications: () => void }) {
         </Button>
       </CardBody>
     </Card>
+  )
+}
+
+const generalSettingsSchema = z.object({
+  channel_monitor_interval_minutes: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-1440').max(1440, 'Use 1-1440'),
+  system_monitor_interval_minutes: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-1440').max(1440, 'Use 1-1440'),
+})
+
+type GeneralSettingsValues = z.infer<typeof generalSettingsSchema>
+
+function GeneralSettingsPanel() {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const settings = useQuery({
+    queryKey: queryKeys.settings,
+    queryFn: () => api<Settings>('/admin/ops-settings'),
+  })
+  const form = useForm<GeneralSettingsValues>({
+    resolver: zodResolver(generalSettingsSchema),
+    defaultValues: {
+      channel_monitor_interval_minutes: 1,
+      system_monitor_interval_minutes: 5,
+    },
+  })
+
+  useEffect(() => {
+    if (!settings.data) return
+    form.reset({
+      channel_monitor_interval_minutes: settings.data.channel_monitor_interval_minutes,
+      system_monitor_interval_minutes: settings.data.system_monitor_interval_minutes,
+    })
+  }, [settings.data, form])
+
+  const save = useMutation({
+    mutationFn: (values: GeneralSettingsValues) => {
+      // The operations settings endpoint replaces the whole record, so send
+      // the current values together with the changed monitoring intervals.
+      if (!settings.data) {
+        throw new Error(t('Could not load the operations settings.'))
+      }
+      return api<Settings>('/admin/ops-settings', {
+        method: 'PATCH',
+        body: {
+          ...settings.data,
+          channel_monitor_interval_minutes: values.channel_monitor_interval_minutes,
+          system_monitor_interval_minutes: values.system_monitor_interval_minutes,
+        },
+      })
+    },
+    onSuccess: (view) => {
+      queryClient.setQueryData(queryKeys.settings, view)
+      notifySuccess(t('Settings saved'))
+      void queryClient.invalidateQueries({ queryKey: queryKeys.settings })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.session })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.publicSession })
+    },
+    onError: (error) => notifyError(error),
+  })
+
+  if (settings.isPending) {
+    return <div className="flex justify-center py-20"><Spinner /></div>
+  }
+  if (settings.isError || !settings.data) {
+    return <p className="py-10 text-center text-sm text-muted-foreground">{t('Could not load the operations settings.')}</p>
+  }
+
+  return (
+    <form onSubmit={form.handleSubmit((values) => save.mutate(values))} noValidate>
+      <Card>
+        <CardHeader
+          title={t('Monitoring frequency')}
+          description={t('How often channel health probes and system resource samples run. Changes apply to the running service without a restart.')}
+        />
+        <CardBody className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field
+              label={t('Channel monitoring interval (minutes)')}
+              htmlFor="settings-channel-monitor-interval"
+              hint={t('How often channel health probes run. The default is 1 minute.')}
+              error={form.formState.errors.channel_monitor_interval_minutes?.message ? t(form.formState.errors.channel_monitor_interval_minutes.message) : undefined}
+            >
+              <Input id="settings-channel-monitor-interval" type="number" min={1} max={1440} {...form.register('channel_monitor_interval_minutes', { setValueAs: number })} />
+            </Field>
+            <Field
+              label={t('System monitoring interval (minutes)')}
+              htmlFor="settings-system-monitor-interval"
+              hint={t('How often disk, database, memory and network usage are sampled. The default is 5 minutes.')}
+              error={form.formState.errors.system_monitor_interval_minutes?.message ? t(form.formState.errors.system_monitor_interval_minutes.message) : undefined}
+            >
+              <Input id="settings-system-monitor-interval" type="number" min={1} max={1440} {...form.register('system_monitor_interval_minutes', { setValueAs: number })} />
+            </Field>
+          </div>
+          <Button type="submit" loading={save.isPending}>
+            <Save className="size-4" aria-hidden="true" />
+            {t('Save changes')}
+          </Button>
+        </CardBody>
+      </Card>
+    </form>
   )
 }
 

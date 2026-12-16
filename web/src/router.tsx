@@ -59,8 +59,7 @@ import { AdminSettingsPage } from '@/routes/admin/settings'
 import { AdminOpsSettingsPage } from '@/routes/admin/ops-settings'
 import { AdminUsagePage } from '@/routes/admin/usage'
 import { AdminAnnouncementSettingsPage } from '@/routes/admin/announcement-settings'
-import { AdminMonitorPage } from '@/routes/admin/monitor'
-import { AdminSystemAlertsPage } from '@/routes/admin/system-alerts'
+import { AdminMonitoringPage } from '@/routes/admin/monitoring'
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -535,16 +534,24 @@ const adminTrafficRoute = createRoute({
   component: AdminTrafficPage,
 })
 
+function AdminMonitorRouteComponent() {
+  return <AdminMonitoringPage initialTab="monitor" />
+}
+
+function AdminSystemAlertsRouteComponent() {
+  return <AdminMonitoringPage initialTab="alerts" />
+}
+
 const adminMonitorRoute = createRoute({
   getParentRoute: () => adminLayoutRoute,
   path: 'monitor',
-  component: AdminMonitorPage,
+  component: AdminMonitorRouteComponent,
 })
 
 const adminSystemAlertsRoute = createRoute({
   getParentRoute: () => adminLayoutRoute,
   path: 'system-alerts',
-  component: AdminSystemAlertsPage,
+  component: AdminSystemAlertsRouteComponent,
 })
 
 const adminAnnouncementSettingsRoute = createRoute({

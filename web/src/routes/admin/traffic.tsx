@@ -253,8 +253,8 @@ export function AdminTrafficPage() {
     : traffic.data.users
 
   const tabs: { id: 'organizations' | 'users'; label: string }[] = [
-    { id: 'organizations', label: t('Organization control') },
-    { id: 'users', label: t('User control') },
+    { id: 'organizations', label: t('Tenant traffic') },
+    { id: 'users', label: t('Personal traffic') },
   ]
   const description = tab === 'organizations'
     ? t('Set request and token limits for tenants. Tenant administrators can then set member limits below their tenant limit, and users can cap their own API keys.')
