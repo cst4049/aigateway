@@ -4,7 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { ArrowDown, ArrowUp, Pencil, Plus, Route as RouteIcon, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Pencil, Plus, Power, PowerOff, Route as RouteIcon, Trash2, X } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import { smartRouteStrategies, smartRouteStrategyHintKey, smartRouteStrategyLabelKey, smartRouteTargetHintKey } from '@/lib/routing'
@@ -137,6 +137,29 @@ export function SmartRouteManager(props: { apiBase: string }) {
     },
   })
 
+  const toggleStatus = useMutation({
+    mutationFn: (route: SmartRoute) => api<SmartRoute>(`${props.apiBase}/routes/${route.id}`, {
+      method: 'PATCH',
+      body: {
+        name: route.name,
+        display_name: route.display_name,
+        description: route.description,
+        strategy: route.strategy,
+        status: route.status === 'active' ? 'disabled' : 'active',
+        targets: route.targets.map((target) => ({
+          model_id: target.model_id,
+          priority: target.priority,
+          weight: target.weight,
+        })),
+      },
+    }),
+    onSuccess: (_result, route) => {
+      notifySuccess(route.status === 'active' ? t('Smart route disabled') : t('Smart route enabled'))
+      invalidate()
+    },
+    onError: (error) => notifyError(error),
+  })
+
   const remove = useMutation({
     mutationFn: (route: SmartRoute) => api<{ ok: boolean }>(`${props.apiBase}/routes/${route.id}`, { method: 'DELETE' }),
     onSuccess: () => {
@@ -249,6 +272,18 @@ export function SmartRouteManager(props: { apiBase: string }) {
                     </td>
                     <td className="px-5 py-3">
                       <div className="flex justify-end gap-1">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          title={route.status === 'active' ? t('Disable') : t('Enable')}
+                          aria-label={route.status === 'active' ? t('Disable') : t('Enable')}
+                          loading={toggleStatus.isPending && toggleStatus.variables?.id === route.id}
+                          onClick={() => toggleStatus.mutate(route)}
+                        >
+                          {route.status === 'active'
+                            ? <PowerOff className="size-4 text-warning" aria-hidden="true" />
+                            : <Power className="size-4 text-success" aria-hidden="true" />}
+                        </Button>
                         <Button variant="ghost" size="sm" onClick={() => openEdit(route)} aria-label={t('Edit')}>
                           <Pencil className="size-4" aria-hidden="true" />
                         </Button>

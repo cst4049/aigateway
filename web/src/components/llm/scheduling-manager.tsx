@@ -4,7 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Pencil, Plus, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { Pencil, Plus, Power, PowerOff, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import { modelRoutingStrategies, modelRoutingStrategyHintKey, modelRoutingStrategyLabelKey } from '@/lib/routing'
@@ -129,6 +129,22 @@ export function SchedulingManager() {
       }
       notifyError(error)
     },
+  })
+
+  const toggleStatus = useMutation({
+    mutationFn: (item: ModelScheduling) =>
+      api<ModelScheduling>(`/admin/scheduling/${item.model_id}`, {
+        method: 'PATCH',
+        body: {
+          strategy: item.strategy === 'auto' ? 'priority' : item.strategy,
+          enabled: !item.enabled,
+        },
+      }),
+    onSuccess: (_result, item) => {
+      notifySuccess(item.enabled ? t('Scheduling disabled') : t('Scheduling enabled'))
+      invalidate()
+    },
+    onError: (error) => notifyError(error),
   })
 
   const remove = useMutation({
@@ -299,6 +315,18 @@ export function SchedulingManager() {
                       </td>
                       <td className="px-5 py-3">
                         <div className="flex justify-end gap-1">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            title={item.enabled ? t('Disable') : t('Enable')}
+                            aria-label={item.enabled ? t('Disable') : t('Enable')}
+                            loading={toggleStatus.isPending && toggleStatus.variables?.model_id === item.model_id}
+                            onClick={() => toggleStatus.mutate(item)}
+                          >
+                            {item.enabled
+                              ? <PowerOff className="size-4 text-warning" aria-hidden="true" />
+                              : <Power className="size-4 text-success" aria-hidden="true" />}
+                          </Button>
                           <Button variant="ghost" size="sm" onClick={() => openEdit(item)} aria-label={t('Edit')}>
                             <Pencil className="size-4" aria-hidden="true" />
                           </Button>

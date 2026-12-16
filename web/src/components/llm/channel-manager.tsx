@@ -4,7 +4,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useTranslation } from 'react-i18next'
-import { Activity, Network, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Activity, Network, Pencil, Plus, Power, PowerOff, Trash2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import { billingModeLabel, modelTypeLabel } from '@/lib/format'
@@ -127,6 +127,34 @@ export function ChannelManager(props: { apiBase: string }) {
       }
       notifyError(error)
     },
+  })
+
+  const toggleStatus = useMutation({
+    mutationFn: (channel: Channel) => api<Channel>(`${props.apiBase}/channels/${channel.id}`, {
+      method: 'PATCH',
+      body: {
+        name: channel.name,
+        display_name: channel.display_name,
+        description: channel.description,
+        provider: channelProviderOption(channel.provider).value,
+        base_url: channel.base_url,
+        api_key: '',
+        status: channel.status === 'active' ? 'disabled' : 'active',
+        probe_enabled: channel.probe_enabled,
+        model_links: (channel.models ?? []).map((item) => ({
+          model_id: item.model_id,
+          upstream_model: item.upstream_model ?? '',
+          rpm: item.rpm ?? 0,
+          tpm: item.tpm ?? 0,
+          context_length: item.context_length ?? 0,
+        })),
+      },
+    }),
+    onSuccess: (_result, channel) => {
+      notifySuccess(channel.status === 'active' ? t('Channel disabled') : t('Channel enabled'))
+      invalidate()
+    },
+    onError: (error) => notifyError(error),
   })
 
   const remove = useMutation({
@@ -263,6 +291,18 @@ export function ChannelManager(props: { apiBase: string }) {
                         <Button variant="ghost" size="sm" onClick={() => setDetail(channel)} aria-label={t('Details')} title={t('Details')}>
                           <Activity className="size-4" aria-hidden="true" />
                           {t('Details')}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          title={channel.status === 'active' ? t('Disable') : t('Enable')}
+                          aria-label={channel.status === 'active' ? t('Disable') : t('Enable')}
+                          loading={toggleStatus.isPending && toggleStatus.variables?.id === channel.id}
+                          onClick={() => toggleStatus.mutate(channel)}
+                        >
+                          {channel.status === 'active'
+                            ? <PowerOff className="size-4 text-warning" aria-hidden="true" />
+                            : <Power className="size-4 text-success" aria-hidden="true" />}
                         </Button>
                         <Button variant="ghost" size="sm" onClick={() => openEdit(channel)} aria-label={t('Edit')}>
                           <Pencil className="size-4" aria-hidden="true" />
