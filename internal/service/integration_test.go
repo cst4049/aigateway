@@ -2090,14 +2090,19 @@ func TestTrafficControlLimits(t *testing.T) {
 	_, err = e.llm.SetMemberTraffic(member, org.ID, owner.ID, 100, 100, testMeta)
 	requireCode(t, err, "forbidden")
 
-	// Personal users outside organizations can receive an account-level
-	// traffic limit. Organization members and staff are not offered by the
-	// personal-user selector.
+	// Personal traffic limits apply to a regular account's personal API keys,
+	// including when the account is also an active organization member.
 	personalUser := e.register(t, "personaluser")
 	userOptions, err := e.llm.UserTrafficOptions(e.platformAdmin)
 	require.NoError(t, err)
-	require.Len(t, userOptions, 1)
-	require.Equal(t, personalUser.ID, userOptions[0].ID)
+	optionIDs := make(map[int64]bool, len(userOptions))
+	for _, option := range userOptions {
+		optionIDs[option.ID] = true
+	}
+	require.True(t, optionIDs[personalUser.ID])
+	require.True(t, optionIDs[member.ID], "organization members remain eligible for personal limits")
+	require.True(t, optionIDs[owner.ID])
+	require.False(t, optionIDs[e.platformAdmin.ID], "staff accounts are not offered")
 
 	_, err = e.llm.SetUserTraffic(owner, personalUser.ID, 1, 1, testMeta)
 	requireCode(t, err, "forbidden")

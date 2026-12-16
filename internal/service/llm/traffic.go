@@ -69,8 +69,9 @@ type TenantTrafficOption struct {
 }
 
 // UserTrafficOption is the minimal identity used by the "add personal limit"
-// selector. Only active personal accounts that are not active organization
-// members are offered.
+// selector. Every active regular account is offered, including accounts that
+// are also organization members: their personal API keys use the personal
+// traffic-control chain even while their organization keys use the tenant chain.
 type UserTrafficOption struct {
 	ID          int64  `json:"id"`
 	Username    string `json:"username"`
@@ -309,10 +310,9 @@ func (s *Service) AdminTraffic(actor *model.User) (*AdminTrafficView, error) {
 }
 
 // UserTrafficOptions lists the personal accounts an administrator can
-// configure: active regular users without an active organization membership.
-// Staff accounts and organization members use their own traffic-control
-// chains. It is separate from AdminTraffic so the list response can stay
-// records-only.
+// configure: every active regular user, including organization members. Staff
+// accounts do not have personal keys and are not offered. It is separate from
+// AdminTraffic so the list response can stay records-only.
 func (s *Service) UserTrafficOptions(actor *model.User) ([]UserTrafficOption, error) {
 	if actor == nil || !actor.IsStaff() {
 		return nil, common.ErrForbidden
@@ -320,7 +320,6 @@ func (s *Service) UserTrafficOptions(actor *model.User) ([]UserTrafficOption, er
 	var users []model.User
 	if err := s.db.Select("id", "username", "display_name").
 		Where("role = ? AND status = ?", model.RoleNormal, model.UserStatusActive).
-		Where("NOT EXISTS (SELECT 1 FROM organization_members AS m WHERE m.user_id = users.id AND m.status = ?)", model.MemberStatusActive).
 		Order("username ASC").Find(&users).Error; err != nil {
 		return nil, err
 	}

@@ -7,6 +7,7 @@ import { errorText } from '@/i18n'
 import { notifyError, notifySuccess } from '@/lib/notify'
 import type { AdminTraffic, TenantTraffic, TenantTrafficOption, UserTraffic, UserTrafficOption } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, statusTone } from '@/components/ui'
+import { cn } from '@/lib/utils'
 
 interface TrafficDraft {
   tenant: TenantTraffic | null
@@ -25,10 +26,12 @@ interface UserTrafficDraft {
 // AdminTrafficPage is the platform traffic-control page. It manages the upper
 // bound every member of a tenant must stay within and the account-level limit
 // of personal users outside organizations; a blank value means the matching
-// global default applies.
+// global default applies. Organization limits and personal user limits are
+// shown on separate tabs.
 export function AdminTrafficPage() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const [tab, setTab] = useState<'organizations' | 'users'>('organizations')
   const [draft, setDraft] = useState<TrafficDraft | null>(null)
   const [clearing, setClearing] = useState<TenantTraffic | null>(null)
   const [search, setSearch] = useState('')
@@ -249,61 +252,89 @@ export function AdminTrafficPage() {
         user.username.toLowerCase().includes(userTerm))
     : traffic.data.users
 
+  const tabs: { id: 'organizations' | 'users'; label: string }[] = [
+    { id: 'organizations', label: t('Organization control') },
+    { id: 'users', label: t('User control') },
+  ]
+  const description = tab === 'organizations'
+    ? t('Set request and token limits for tenants. Tenant administrators can then set member limits below their tenant limit, and users can cap their own API keys.')
+    : t('Set account-level request and token limits for personal accounts, including organization members. Every personal API key of the user shares this limit; a user can cap individual keys below it.')
+
   return (
     <div>
       <PageHeader
         title={t('Traffic control')}
-        description={t('Set request and token limits for tenants and personal users outside organizations. Tenant administrators can then set member limits below their tenant limit, and users can cap their own API keys.')}
+        description={description}
         actions={
-          availableTenants.length > 0 || availableUsers.length > 0 ? (
-            <div className="flex flex-wrap gap-2">
-              {availableTenants.length > 0 ? (
-                <Button onClick={openCreate}>
-                  <Plus className="size-4" aria-hidden="true" />
-                  {t('Add tenant limit')}
-                </Button>
-              ) : null}
-              {availableUsers.length > 0 ? (
-                <Button onClick={openUserCreate}>
-                  <Plus className="size-4" aria-hidden="true" />
-                  {t('Add personal limit')}
-                </Button>
-              ) : null}
-            </div>
-          ) : undefined
+          tab === 'organizations' ? (
+            availableTenants.length > 0 ? (
+              <Button onClick={openCreate}>
+                <Plus className="size-4" aria-hidden="true" />
+                {t('Add tenant limit')}
+              </Button>
+            ) : undefined
+          ) : (
+            availableUsers.length > 0 ? (
+              <Button onClick={openUserCreate}>
+                <Plus className="size-4" aria-hidden="true" />
+                {t('Add personal limit')}
+              </Button>
+            ) : undefined
+          )
         }
       />
 
-      <div className="mb-6 grid gap-4 sm:grid-cols-2">
-        <Card>
-          <CardBody>
-            <p className="text-xs uppercase tracking-wide text-muted-foreground">{t('Default tenant limits')}</p>
-            <p className="mt-2 text-2xl font-semibold tabular-nums">{defaults.tenant_rpm.toLocaleString()} RPM</p>
-            <p className="mt-1 text-sm text-muted-foreground">{defaults.tenant_tpm.toLocaleString()} TPM</p>
-            <p className="mt-2 text-xs text-muted-foreground">{t('Applied to a tenant that has no limit of its own.')}</p>
-          </CardBody>
-        </Card>
-        <Card>
-          <CardBody>
-            <p className="text-xs uppercase tracking-wide text-muted-foreground">{t('Default personal limits')}</p>
-            <p className="mt-2 text-2xl font-semibold tabular-nums">{defaults.user_rpm.toLocaleString()} RPM</p>
-            <p className="mt-1 text-sm text-muted-foreground">{defaults.user_tpm.toLocaleString()} TPM</p>
-            <p className="mt-2 text-xs text-muted-foreground">{t('Applied to personal users and API keys that have no limit of their own.')}</p>
-          </CardBody>
-        </Card>
+      <div role="tablist" aria-label={t('Traffic control')} className="mb-6 flex flex-wrap gap-1 border-b">
+        {tabs.map((item) => (
+          <button
+            key={item.id}
+            id={`traffic-tab-${item.id}`}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.id}
+            aria-controls={`traffic-panel-${item.id}`}
+            onClick={() => setTab(item.id)}
+            className={cn(
+              'relative -mb-px border-b-2 px-4 py-2.5 text-sm font-medium transition-colors',
+              tab === item.id
+                ? 'border-primary text-foreground'
+                : 'border-transparent text-muted-foreground hover:text-foreground',
+            )}
+          >
+            {item.label}
+          </button>
+        ))}
       </div>
 
-      <div className="mb-3 w-full max-w-xs">
-        <Input
-          type="search"
-          value={search}
-          placeholder={t('Search tenants')}
-          aria-label={t('Search tenants')}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-      </div>
+      <div
+        role="tabpanel"
+        id={`traffic-panel-${tab}`}
+        aria-labelledby={`traffic-tab-${tab}`}
+      >
+        {tab === 'organizations' ? (
+          <>
+            <div className="mb-6">
+              <Card>
+                <CardBody>
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground">{t('Default tenant limits')}</p>
+                  <p className="mt-2 text-2xl font-semibold tabular-nums">{defaults.tenant_rpm.toLocaleString()} RPM</p>
+                  <p className="mt-1 text-sm text-muted-foreground">{defaults.tenant_tpm.toLocaleString()} TPM</p>
+                  <p className="mt-2 text-xs text-muted-foreground">{t('Applied to a tenant that has no limit of its own.')}</p>
+                </CardBody>
+              </Card>
+            </div>
 
-      <Card>
+            <div className="mb-3 w-full max-w-xs">
+              <Input
+                type="search"
+                value={search}
+                placeholder={t('Search tenants')}
+                aria-label={t('Search tenants')}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            </div>
+
+            <Card>
         {tenantList.isPending ? (
           <div className="flex justify-center py-10"><Spinner /></div>
         ) : traffic.data.tenants.length === 0 ? (
@@ -375,28 +406,41 @@ export function AdminTrafficPage() {
             </table>
           </div>
         )}
-      </Card>
+            </Card>
+          </>
+        ) : (
+          <>
+            <div className="mb-6">
+              <Card>
+                <CardBody>
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground">{t('Default personal limits')}</p>
+                  <p className="mt-2 text-2xl font-semibold tabular-nums">{defaults.user_rpm.toLocaleString()} RPM</p>
+                  <p className="mt-1 text-sm text-muted-foreground">{defaults.user_tpm.toLocaleString()} TPM</p>
+                  <p className="mt-2 text-xs text-muted-foreground">{t('Applied to personal users and API keys that have no limit of their own.')}</p>
+                </CardBody>
+              </Card>
+            </div>
 
-      <div className="mt-6 mb-3 w-full max-w-xs">
-        <Input
-          type="search"
-          value={userSearch}
-          placeholder={t('Search personal users')}
-          aria-label={t('Search personal users')}
-          onChange={(event) => setUserSearch(event.target.value)}
-        />
-      </div>
+            <div className="mb-3 w-full max-w-xs">
+              <Input
+                type="search"
+                value={userSearch}
+                placeholder={t('Search personal users')}
+                aria-label={t('Search personal users')}
+                onChange={(event) => setUserSearch(event.target.value)}
+              />
+            </div>
 
-      <Card>
-        <CardHeader
-          title={t('Personal user limits')}
-          description={t('Set account-level request and token limits for personal users who are not organization members. Every personal API key of the user shares this limit; a user can cap individual keys below it.')}
-        />
+            <Card>
+              <CardHeader
+                title={t('Personal user limits')}
+                description={t('Set account-level request and token limits for personal accounts, including organization members. Every personal API key of the user shares this limit; a user can cap individual keys below it.')}
+              />
         {userList.isPending ? (
           <div className="flex justify-center py-10"><Spinner /></div>
         ) : traffic.data.users.length === 0 ? (
           allUsers.length === 0 ? (
-            <EmptyState icon={<Gauge className="size-6" />} title={t('No personal users yet')} description={t('Personal limits can be configured after a personal account that is not an organization member is created.')} />
+            <EmptyState icon={<Gauge className="size-6" />} title={t('No personal users yet')} description={t('Personal limits can be configured after a regular account is created.')} />
           ) : (
             <EmptyState icon={<Gauge className="size-6" />} title={t('No personal limits yet')} description={t('Add a personal limit to create a traffic-control record. Users without a record follow the platform personal default.')} />
           )
@@ -461,7 +505,10 @@ export function AdminTrafficPage() {
             </table>
           </div>
         )}
-      </Card>
+            </Card>
+          </>
+        )}
+      </div>
 
       <Modal
         open={draft !== null}

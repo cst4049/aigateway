@@ -30,8 +30,8 @@ func (a *App) handleAdminTrafficOptions(c *gin.Context) {
 	respond(c, http.StatusOK, options)
 }
 
-// handleAdminUserTrafficOptions lists personal accounts, without an active
-// organization membership, that can receive a personal traffic limit.
+// handleAdminUserTrafficOptions lists regular accounts that can receive a
+// personal traffic limit, including organization members.
 func (a *App) handleAdminUserTrafficOptions(c *gin.Context) {
 	options, err := a.llm.UserTrafficOptions(currentUser(c))
 	if err != nil {
