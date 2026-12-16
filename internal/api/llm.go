@@ -320,17 +320,16 @@ func (a *App) handleTokenChat(c *gin.Context) {
 	}
 	primary := &items[0]
 	// A route may contain models with different prices. Reserve the highest
-	// estimate and token budget so a fallback cannot run past the account
-	// checks or rate limits done up front.
+	// price estimate so a fallback cannot run past the account checks. TPM
+	// reserves the prompt only; measured usage is added when the call settles.
 	estimate := a.llm.EstimateCostMicrosForRequest(primary, &req)
-	tokens := a.llm.EstimateTokensForRequest(primary, &req)
+	promptTokens := a.llm.EstimatePromptTokensForRequest(&req)
 	for i := 1; i < len(items); i++ {
 		estimate = max(estimate, a.llm.EstimateCostMicrosForRequest(&items[i], &req))
-		tokens = max(tokens, a.llm.EstimateTokensForRequest(&items[i], &req))
 	}
 	trace := requestTrace(c, requestID, nil, stream)
 	trace.RequestedModel = routeName
-	plan, err := a.llm.CheckCall(token, primary, estimate, tokens)
+	plan, err := a.llm.CheckCall(token, primary, estimate, promptTokens)
 	if err != nil {
 		payloadErr = err
 		trace.LatencyMillis = time.Since(begin).Milliseconds()
@@ -1734,17 +1733,16 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 	}
 	primary := &items[0]
 	// A route may contain models with different prices. Reserve the highest
-	// estimate and token budget so a fallback cannot run past the account
-	// checks or rate limits done up front.
+	// price estimate so a fallback cannot run past the account checks. TPM
+	// reserves the prompt only; measured usage is added when the call settles.
 	estimate := a.llm.EstimateCostMicros(primary, req.Messages, req.MaxTokens)
-	tokens := a.llm.EstimateTokens(primary, req.Messages, req.MaxTokens)
+	promptTokens := a.llm.EstimatePromptTokensForMessages(req.Messages)
 	for i := 1; i < len(items); i++ {
 		estimate = max(estimate, a.llm.EstimateCostMicros(&items[i], req.Messages, req.MaxTokens))
-		tokens = max(tokens, a.llm.EstimateTokens(&items[i], req.Messages, req.MaxTokens))
 	}
 	trace := requestTrace(c, requestID, channel, false)
 	trace.RequestedModel = routeName
-	plan, err := a.llm.CheckCall(token, primary, estimate, tokens)
+	plan, err := a.llm.CheckCall(token, primary, estimate, promptTokens)
 	if err != nil {
 		payloadErr = err
 		trace.LatencyMillis = time.Since(begin).Milliseconds()

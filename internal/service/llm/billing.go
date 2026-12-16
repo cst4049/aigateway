@@ -210,6 +210,11 @@ type ChargePlan struct {
 	// allowance is the only way to spend the organization wallet: once it is
 	// used up the call is refused. Zero allowance means the member cannot call.
 	Capped bool
+	// rateTPMKeys are the token-rate counters that admitted this call. They are
+	// recorded again at settlement with the difference between the prompt
+	// reservation and the measured usage.
+	rateTPMKeys        []string
+	rateReservedTokens int
 }
 
 // CostMicros converts measured usage into millionths of a CNY according to the
@@ -253,19 +258,33 @@ func (s *Service) CostMicros(item *model.Model, usage ChatUsage) int64 {
 	return int64(math.Round(value))
 }
 
-// EstimateCostMicros is a conservative pre-flight estimate. Token models are
-// priced from the prompt length and maximum output; image and duration models
-// reserve at least one billed unit before the upstream call.
-// EstimateTokens approximates the tokens a call will consume: the prompt plus
-// the requested completion. It drives the member token-per-minute budget.
-func (s *Service) EstimateTokens(item *model.Model, messages []ChatMessage, requestedTokens int) int {
+func estimateMessagePromptTokens(messages []ChatMessage) int {
 	promptTokens := 0
 	for _, message := range messages {
 		promptTokens += len([]rune(message.Content))/3 + 8
 	}
-	return promptTokens + chatMaxTokens(item, requestedTokens)
+	return promptTokens
 }
 
+// EstimateTokens approximates the tokens a call will consume: the prompt plus
+// the requested completion. It bounds pre-flight estimates for channel-model
+// limits and trial budgets; traffic-control TPM reserves the prompt and records
+// measured usage at settlement.
+func (s *Service) EstimateTokens(item *model.Model, messages []ChatMessage, requestedTokens int) int {
+	return estimateMessagePromptTokens(messages) + chatMaxTokens(item, requestedTokens)
+}
+
+// EstimatePromptTokensForMessages returns the prompt-only token reservation for
+// a chat request. Traffic-control TPM uses it before the call and adds measured
+// usage after settlement, so an unset max_tokens does not reserve the model's
+// entire output ceiling.
+func (s *Service) EstimatePromptTokensForMessages(messages []ChatMessage) int {
+	return estimateMessagePromptTokens(messages)
+}
+
+// EstimateCostMicros is a conservative pre-flight estimate. Token models are
+// priced from the prompt length and maximum output; image and duration models
+// reserve at least one billed unit before the upstream call.
 func (s *Service) EstimateCostMicros(item *model.Model, messages []ChatMessage, requestedTokens int) int64 {
 	if item == nil {
 		return 0
@@ -276,22 +295,27 @@ func (s *Service) EstimateCostMicros(item *model.Model, messages []ChatMessage, 
 	case model.BillingModeDuration:
 		return s.CostMicros(item, ChatUsage{DurationMillis: 1000})
 	}
-	promptTokens := 0
-	for _, message := range messages {
-		promptTokens += len([]rune(message.Content))/3 + 8
-	}
 	return s.CostMicros(item, ChatUsage{
-		PromptTokens:     promptTokens,
+		PromptTokens:     estimateMessagePromptTokens(messages),
 		CompletionTokens: chatMaxTokens(item, requestedTokens),
 	})
 }
 
-// EstimateTokensForRequest is the pre-flight token budget for a full
-// OpenAI-compatible request, including tools. It drives the member TPM limit.
+// EstimateTokensForRequest is the conservative pre-flight token budget for a
+// full OpenAI-compatible request, including tools. It bounds channel-model TPM
+// reservations; traffic-control TPM reserves only the prompt and records
+// measured usage at settlement.
 func (s *Service) EstimateTokensForRequest(item *model.Model, request *dto.GeneralOpenAIRequest) int {
 	prompt := estimatePromptTokens(request)
 	completion := chatMaxTokens(item, requestedOutputTokens(request))
 	return min(prompt+completion, maxTokenCount)
+}
+
+// EstimatePromptTokensForRequest returns the prompt-only token reservation for
+// a full OpenAI-compatible request. Traffic-control TPM uses it before the call
+// and adds measured usage after settlement.
+func (s *Service) EstimatePromptTokensForRequest(request *dto.GeneralOpenAIRequest) int {
+	return estimatePromptTokens(request)
 }
 
 // EstimateCostMicrosForRequest is the conservative pre-flight cost for a full
@@ -413,6 +437,7 @@ func (s *Service) SettleCharge(token *model.APIToken, plan *ChargePlan, item *mo
 	if plan == nil {
 		plan = &ChargePlan{Source: BillingSourceFree}
 	}
+	s.recordCallTokenUsage(plan, usage)
 	cost := s.CostMicros(item, usage)
 	charged := int64(0)
 	source := plan.Source
@@ -478,6 +503,21 @@ func (s *Service) SettleCharge(token *model.APIToken, plan *ChargePlan, item *mo
 	}
 	s.evaluateChargeAlerts(plan)
 	return nil
+}
+
+// recordCallTokenUsage adds the measured tokens beyond the prompt reservation
+// to every TPM counter that admitted the call. The request was already counted
+// at pre-flight, so only the positive difference is recorded here.
+func (s *Service) recordCallTokenUsage(plan *ChargePlan, usage ChatUsage) {
+	if s.limiter == nil || plan == nil || len(plan.rateTPMKeys) == 0 {
+		return
+	}
+	total := max(usage.TotalTokens, usage.PromptTokens+usage.CompletionTokens)
+	delta := total - plan.rateReservedTokens
+	if delta < 1 {
+		return
+	}
+	s.limiter.AddTokens(plan.rateTPMKeys, delta, time.Minute)
 }
 
 // evaluateChargeAlerts checks the thresholds that the settled charge may have

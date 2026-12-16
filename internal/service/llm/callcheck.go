@@ -15,29 +15,38 @@ import (
 // (text, image and video). It verifies that the paying account and
 // organization are enabled, that the balance, member allowance and
 // organization wallet cover estimateMicros, that every rate-limit layer in the
-// traffic-control chain has room for the request and estimatedTokens. On
-// success it returns the charge plan to settle after the upstream call.
+// traffic-control chain has room for the request and promptTokens. On success
+// it returns the charge plan to settle after the upstream call.
 //
 // The caller resolves the candidate models and estimates both the cost and the
-// token count before calling this, so a route with several fallback models
-// reserves the highest estimate of its candidates.
-func (s *Service) CheckCall(token *model.APIToken, item *model.Model, estimateMicros int64, estimatedTokens int) (*ChargePlan, error) {
+// prompt tokens before calling this, so a route with several fallback models
+// reserves the highest cost estimate. Completion tokens are measured and
+// recorded when the call settles.
+func (s *Service) CheckCall(token *model.APIToken, item *model.Model, estimateMicros int64, promptTokens int) (*ChargePlan, error) {
 	plan, err := s.PrepareCharge(token, item, estimateMicros)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkCallRateLimits(token, plan, estimatedTokens); err != nil {
+	if err := s.checkCallRateLimits(token, plan, promptTokens); err != nil {
 		return nil, err
 	}
 	return plan, nil
 }
 
-// callRateCheck is one traffic-control budget with the error it reports when
-// exceeded.
+type callRateScope uint8
+
+const (
+	callRateScopeOrganization callRateScope = iota
+	callRateScopeUser
+	callRateScopeAPIKey
+)
+
+// callRateCheck is one traffic-control budget with the scope and dimension
+// reported when it is exceeded.
 type callRateCheck struct {
-	check  common.RateCheck
-	member bool
-	tpm    bool
+	check common.RateCheck
+	scope callRateScope
+	tpm   bool
 }
 
 // callRateLayer builds the request and token budgets for one hierarchy level.
@@ -51,33 +60,56 @@ type callRateCheck struct {
 //	rpm:user:{userID}:token:{tokenID}
 //
 // The tpm family mirrors rpm.
-func callRateLayer(base string, rpm, tpm, tokens int, member bool) []callRateCheck {
+func callRateLayer(base string, rpm, tpm, tokens int, scope callRateScope) []callRateCheck {
 	return []callRateCheck{
-		{check: common.RateCheck{Key: "rpm:" + base, Limit: rpm, Weight: 1}, member: member},
-		{check: common.RateCheck{Key: "tpm:" + base, Limit: tpm, Weight: tokens}, member: member, tpm: true},
+		{check: common.RateCheck{Key: "rpm:" + base, Limit: rpm, Weight: 1}, scope: scope},
+		{check: common.RateCheck{Key: "tpm:" + base, Limit: tpm, Weight: tokens}, scope: scope, tpm: true},
 	}
 }
 
 // allowCallRates commits every layer of one call together. If any layer is
 // full, no counter moves, so a parent total always equals the sum of the
-// requests admitted for its children.
-func (s *Service) allowCallRates(checks []callRateCheck) error {
+// requests admitted for its children. On success it records the TPM counters
+// that admitted the call so settlement can add the measured usage.
+func (s *Service) allowCallRates(plan *ChargePlan, checks []callRateCheck, reservedTokens int) error {
 	requests := make([]common.RateCheck, len(checks))
 	for i, item := range checks {
 		requests[i] = item.check
 	}
 	failed := s.limiter.AllowBatch(requests, time.Minute)
-	if failed < 0 || failed >= len(checks) {
-		return nil
-	}
-	item := checks[failed]
-	if item.member {
-		if item.tpm {
-			return common.ErrMemberTPMExceeded
+	if failed >= 0 && failed < len(checks) {
+		item := checks[failed]
+		switch item.scope {
+		case callRateScopeOrganization:
+			if item.tpm {
+				return common.ErrOrgTPMExceeded
+			}
+			return common.ErrOrgRateLimited
+		case callRateScopeUser:
+			if item.tpm {
+				return common.ErrUserTPMExceeded
+			}
+			return common.ErrUserRateLimited
+		case callRateScopeAPIKey:
+			if item.tpm {
+				return common.ErrAPIKeyTPMExceeded
+			}
+			return common.ErrAPIKeyRateLimited
+		default:
+			return common.ErrRateLimited
 		}
-		return common.ErrMemberRateLimited
 	}
-	return common.ErrRateLimited
+	if plan != nil {
+		keys := make([]string, 0, len(checks))
+		for _, item := range checks {
+			if item.tpm && item.check.Limit > 0 {
+				keys = append(keys, item.check.Key)
+			}
+		}
+		plan.rateTPMKeys = keys
+		plan.rateReservedTokens = reservedTokens
+	}
+	return nil
 }
 
 // checkCallRateLimits applies the full traffic-control chain in one atomic
@@ -111,9 +143,9 @@ func (s *Service) checkCallRateLimits(token *model.APIToken, plan *ChargePlan, t
 		base := "user:" + userID
 		tokenBase := base + ":token:" + tokenID
 		rpm, tpm := effectiveTokenLimits(traffic, userRPM, userTPM)
-		checks := callRateLayer(base, userRPM, userTPM, tokens, false)
-		checks = append(checks, callRateLayer(tokenBase, rpm, tpm, tokens, false)...)
-		return s.allowCallRates(checks)
+		checks := callRateLayer(base, userRPM, userTPM, tokens, callRateScopeUser)
+		checks = append(checks, callRateLayer(tokenBase, rpm, tpm, tokens, callRateScopeAPIKey)...)
+		return s.allowCallRates(plan, checks, tokens)
 	case model.ResourceScopeOrg:
 		tenantRPM, tenantTPM, err := s.tenantEffectiveLimitsForID(token.OrganizationID)
 		if err != nil {
@@ -142,10 +174,10 @@ func (s *Service) checkCallRateLimits(token *model.APIToken, plan *ChargePlan, t
 		}
 		memberRPM, memberTPM := memberEffectiveLimits(memberOverrideRPM, memberOverrideTPM, tenantRPM, tenantTPM)
 		rpm, tpm := effectiveTokenLimits(traffic, memberRPM, memberTPM)
-		checks := callRateLayer(tenantBase, tenantRPM, tenantTPM, tokens, false)
-		checks = append(checks, callRateLayer(memberBase, memberRPM, memberTPM, tokens, true)...)
-		checks = append(checks, callRateLayer(tokenBase, rpm, tpm, tokens, false)...)
-		return s.allowCallRates(checks)
+		checks := callRateLayer(tenantBase, tenantRPM, tenantTPM, tokens, callRateScopeOrganization)
+		checks = append(checks, callRateLayer(memberBase, memberRPM, memberTPM, tokens, callRateScopeUser)...)
+		checks = append(checks, callRateLayer(tokenBase, rpm, tpm, tokens, callRateScopeAPIKey)...)
+		return s.allowCallRates(plan, checks, tokens)
 	default:
 		return common.ErrInvalidToken
 	}

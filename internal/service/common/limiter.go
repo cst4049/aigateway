@@ -24,6 +24,10 @@ type RateLimiter interface {
 	// when all of them pass. It returns -1 when every check passes, otherwise
 	// the index of the first check that exceeded its limit.
 	AllowBatch(checks []RateCheck, window time.Duration) int
+	// AddTokens records measured tokens against the given counters without
+	// enforcing a limit. It is used after a call settles to charge the actual
+	// completion tokens that pre-flight could only estimate.
+	AddTokens(keys []string, weight int, window time.Duration)
 	Reset(key string)
 }
 
@@ -106,6 +110,26 @@ func (r *MemoryLimiter) AllowBatch(checks []RateCheck, window time.Duration) int
 		r.lastCleanup = now
 	}
 	return -1
+}
+
+// AddTokens appends measured token usage to the current window of each
+// counter. A non-positive weight is ignored because callers pass only the
+// tokens that still need to be charged.
+func (r *MemoryLimiter) AddTokens(keys []string, weight int, window time.Duration) {
+	if weight < 1 || len(keys) == 0 {
+		return
+	}
+	now := time.Now()
+	cutoff := now.Add(-window)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, key := range keys {
+		r.buckets[key] = append(r.buckets[key], rateEntry{at: now, weight: weight})
+	}
+	if now.Sub(r.lastCleanup) > 10*time.Minute {
+		r.cleanup(cutoff)
+		r.lastCleanup = now
+	}
 }
 
 func (r *MemoryLimiter) cleanup(cutoff time.Time) {

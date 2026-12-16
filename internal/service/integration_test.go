@@ -3017,6 +3017,10 @@ func TestOpenAIChatForwardsClientOutputBudget(t *testing.T) {
 	// Pre-flight billing estimates must use the client's budget, not a small
 	// legacy cap, otherwise long answers would be under-reserved.
 	require.GreaterOrEqual(t, e.llm.EstimateTokensForRequest(&storedModel, request), 8192)
+	// Traffic-control TPM reserves only the prompt before the call so a small
+	// request with a large output ceiling can still pass a low TPM limit.
+	require.Less(t, e.llm.EstimatePromptTokensForRequest(request), 100)
+	require.LessOrEqual(t, e.llm.EstimatePromptTokensForRequest(request), e.llm.EstimateTokensForRequest(&storedModel, request))
 }
 
 // A Gemini-compatible channel receives the native generateContent URL and
@@ -4493,14 +4497,14 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	_, err = e.llm.CheckCall(rpmToken, &item, service.MicrosPerCNY, 1)
 	require.NoError(t, err)
 	_, err = e.llm.CheckCall(rpmToken, &item, service.MicrosPerCNY, 1)
-	requireCode(t, err, "rate_limited")
+	requireCode(t, err, "api_key_rate_limited")
 
 	tpmCreated, err := e.llm.CreateUserToken(personal, service.TokenInput{Name: "tpm key", TPM: 100}, testMeta)
 	require.NoError(t, err)
 	tpmToken, err := e.llm.ResolveToken(tpmCreated.Key)
 	require.NoError(t, err)
 	_, err = e.llm.CheckCall(tpmToken, &item, service.MicrosPerCNY, 101)
-	requireCode(t, err, "rate_limited")
+	requireCode(t, err, "api_key_tpm_exceeded")
 
 	defaultUser := e.register(t, "checkdefaulttpm")
 	defaultCreated, err := e.llm.CreateUserToken(defaultUser, service.TokenInput{Name: "default tpm key"}, testMeta)
@@ -4510,7 +4514,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	_, err = e.llm.AdjustUserBalance(e.platformAdmin, defaultUser.ID, service.MicrosPerCNY, "top up", testMeta)
 	require.NoError(t, err)
 	_, err = e.llm.CheckCall(defaultToken, &item, service.MicrosPerCNY, 10001)
-	requireCode(t, err, "rate_limited")
+	requireCode(t, err, "user_tpm_exceeded")
 
 	// An explicit personal user limit applies to every personal key of the
 	// account, replacing the global personal default as the shared user layer.
@@ -4530,7 +4534,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	_, err = e.llm.CheckCall(overrideToken, &item, service.MicrosPerCNY, 50)
 	require.NoError(t, err)
 	_, err = e.llm.CheckCall(overrideToken, &item, service.MicrosPerCNY, 50)
-	requireCode(t, err, "rate_limited")
+	requireCode(t, err, "user_rate_limited")
 
 	disabledUser := e.register(t, "checkdisabled")
 	disabledCreated, err := e.llm.CreateUserToken(disabledUser, service.TokenInput{Name: "disabled key"}, testMeta)
@@ -4606,7 +4610,11 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 		require.NoError(t, err)
 	}
 	_, err = e.llm.CheckCall(tenantToken, &item, service.MicrosPerCNY, 10)
-	requireCode(t, err, "rate_limited")
+	requireCode(t, err, "organization_rate_limited")
+	_, err = e.llm.SetTenantTraffic(e.platformAdmin, tenantOrg.ID, 100000, 100, testMeta)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(tenantToken, &item, service.MicrosPerCNY, 81)
+	requireCode(t, err, "organization_tpm_exceeded")
 
 	// Member RPM/TPM and API key RPM/TPM apply inside one organization.
 	memberOwner := e.register(t, "memberrateowner")
@@ -4633,7 +4641,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	_, err = e.llm.CheckCall(memberRPMToken, &item, service.MicrosPerCNY, 10)
 	require.NoError(t, err)
 	_, err = e.llm.CheckCall(memberRPMToken, &item, service.MicrosPerCNY, 10)
-	requireCode(t, err, "member_rate_limited")
+	requireCode(t, err, "user_rate_limited")
 
 	memberTPMUser := newMember("membertpmuser")
 	_, err = e.llm.SetMemberTraffic(memberOwner, memberOrg.ID, memberTPMUser.ID, 0, 100, testMeta)
@@ -4645,7 +4653,26 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	memberTPMToken, err := e.llm.ResolveToken(memberTPMCreated.Key)
 	require.NoError(t, err)
 	_, err = e.llm.CheckCall(memberTPMToken, &item, service.MicrosPerCNY, 101)
-	requireCode(t, err, "member_tpm_exceeded")
+	requireCode(t, err, "user_tpm_exceeded")
+
+	// Traffic-control TPM reserves only the prompt estimate before the call
+	// and records the measured completion tokens when settlement runs.
+	settleTPMUser := newMember("settletpmuser")
+	_, err = e.llm.SetMemberTraffic(memberOwner, memberOrg.ID, settleTPMUser.ID, 0, 100, testMeta)
+	require.NoError(t, err)
+	settleTPMCreated, err := e.llm.CreateToken(settleTPMUser, memberOrg.ID, service.TokenInput{
+		Name: "settle tpm key",
+	}, testMeta)
+	require.NoError(t, err)
+	settleTPMToken, err := e.llm.ResolveToken(settleTPMCreated.Key)
+	require.NoError(t, err)
+	settlePlan, err := e.llm.CheckCall(settleTPMToken, &item, 0, 10)
+	require.NoError(t, err, "a small prompt is admitted even when the output ceiling exceeds TPM")
+	require.NoError(t, e.llm.SettleCharge(settleTPMToken, settlePlan, &item, service.ChatUsage{
+		PromptTokens: 10, CompletionTokens: 85, TotalTokens: 95,
+	}, service.CallTrace{RequestID: "req_settle_tpm"}))
+	_, err = e.llm.CheckCall(settleTPMToken, &item, 0, 6)
+	requireCode(t, err, "user_tpm_exceeded")
 
 	tokenLimitUser := newMember("tokenlimituser")
 	tokenRPMLimitCreated, err := e.llm.CreateToken(tokenLimitUser, memberOrg.ID, service.TokenInput{
@@ -4657,7 +4684,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	_, err = e.llm.CheckCall(tokenRPMLimit, &item, service.MicrosPerCNY, 1)
 	require.NoError(t, err)
 	_, err = e.llm.CheckCall(tokenRPMLimit, &item, service.MicrosPerCNY, 1)
-	requireCode(t, err, "rate_limited")
+	requireCode(t, err, "api_key_rate_limited")
 
 	tokenTPMLimitCreated, err := e.llm.CreateToken(tokenLimitUser, memberOrg.ID, service.TokenInput{
 		Name: "token tpm key", TPM: 100,
@@ -4666,7 +4693,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	tokenTPMLimit, err := e.llm.ResolveToken(tokenTPMLimitCreated.Key)
 	require.NoError(t, err)
 	_, err = e.llm.CheckCall(tokenTPMLimit, &item, service.MicrosPerCNY, 101)
-	requireCode(t, err, "rate_limited")
+	requireCode(t, err, "api_key_tpm_exceeded")
 }
 
 // Channel-model effective RPM/TPM limits come from the link override or the

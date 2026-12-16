@@ -144,6 +144,51 @@ func TestRedisRateLimiterFullWindowTTL(t *testing.T) {
 	assert.LessOrEqual(t, repairTTL, time.Minute)
 }
 
+func TestRedisRateLimiterAddTokensKeepsWindow(t *testing.T) {
+	addr := redisTestAddr(t)
+	client := newRedisClient(addr)
+	require.NotNil(t, client)
+	limiter := NewRedisRateLimiter(addr)
+	require.NotNil(t, limiter)
+
+	suffix := fmt.Sprintf("%s:%d", t.Name(), time.Now().UnixNano())
+	parent := "tpm:org:1:" + suffix
+	child := parent + ":user:2"
+	repair := "tpm:user:3:" + suffix
+	redisKeys := []string{rateLimitPrefix + parent, rateLimitPrefix + child, rateLimitPrefix + repair}
+	t.Cleanup(func() { _ = client.Del(context.Background(), redisKeys...).Err() })
+
+	require.Equal(t, -1, limiter.AllowBatch([]common.RateCheck{
+		{Key: parent, Limit: 1000, Weight: 10},
+		{Key: child, Limit: 1000, Weight: 10},
+	}, time.Minute))
+	require.NoError(t, client.PExpire(context.Background(), redisKeys[0], 10*time.Second).Err())
+	require.NoError(t, client.PExpire(context.Background(), redisKeys[1], 10*time.Second).Err())
+
+	limiter.AddTokens([]string{parent, child}, 85, time.Minute)
+	parentValue, err := client.Get(context.Background(), redisKeys[0]).Int()
+	require.NoError(t, err)
+	assert.Equal(t, 95, parentValue)
+	childValue, err := client.Get(context.Background(), redisKeys[1]).Int()
+	require.NoError(t, err)
+	assert.Equal(t, 95, childValue)
+	parentTTL, err := client.PTTL(context.Background(), redisKeys[0]).Result()
+	require.NoError(t, err)
+	assert.LessOrEqual(t, parentTTL, 10*time.Second, "settlement keeps the admitting window TTL")
+	assert.Greater(t, parentTTL, time.Duration(0))
+
+	// A counter missing its TTL is repaired instead of increasing forever.
+	require.NoError(t, client.Set(context.Background(), redisKeys[2], 5, 0).Err())
+	limiter.AddTokens([]string{repair}, 7, time.Minute)
+	repairValue, err := client.Get(context.Background(), redisKeys[2]).Int()
+	require.NoError(t, err)
+	assert.Equal(t, 12, repairValue)
+	repairTTL, err := client.PTTL(context.Background(), redisKeys[2]).Result()
+	require.NoError(t, err)
+	assert.Greater(t, repairTTL, time.Minute-time.Second)
+	assert.LessOrEqual(t, repairTTL, time.Minute)
+}
+
 func TestTrafficLimitCacheReadsAndInvalidates(t *testing.T) {
 	addr := redisTestAddr(t)
 	client := newRedisClient(addr)

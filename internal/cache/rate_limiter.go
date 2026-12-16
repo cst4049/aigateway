@@ -74,6 +74,34 @@ end
 return 0
 `
 
+// addTokensScript records measured tokens without checking limits. Existing
+// windows keep their remaining TTL so recorded usage expires with the window
+// that admitted the request; a batch whose keys all expired opens a new window.
+const addTokensScript = `
+local window = tonumber(ARGV[1])
+local weight = tonumber(ARGV[2])
+if weight < 1 or #KEYS == 0 then
+  return 0
+end
+local windowTTL = 0
+for i = 1, #KEYS do
+  local pttl = redis.call('PTTL', KEYS[i])
+  if pttl > 0 and (windowTTL == 0 or pttl < windowTTL) then
+    windowTTL = pttl
+  end
+end
+if windowTTL <= 0 then
+  windowTTL = window
+end
+for i = 1, #KEYS do
+  redis.call('INCRBY', KEYS[i], weight)
+  if redis.call('PTTL', KEYS[i]) < 0 then
+    redis.call('PEXPIRE', KEYS[i], windowTTL)
+  end
+end
+return 1
+`
+
 // RedisRateLimiter keeps shared rate-limit counters in Redis so every gateway
 // instance enforces one set of budgets. Updates are atomic across all layers of
 // a call. When Redis is unreachable it falls back to an in-process limiter and
@@ -132,6 +160,31 @@ func (r *RedisRateLimiter) AllowBatch(checks []common.RateCheck, window time.Dur
 		return int(result - 1)
 	}
 	return -1
+}
+
+func (r *RedisRateLimiter) AddTokens(keys []string, weight int, window time.Duration) {
+	if len(keys) == 0 || weight < 1 {
+		return
+	}
+	if window <= 0 {
+		r.fallback.AddTokens(keys, weight, window)
+		return
+	}
+	if until := r.downUntil.Load(); until > time.Now().UnixNano() {
+		r.fallback.AddTokens(keys, weight, window)
+		return
+	}
+	redisKeys := make([]string, len(keys))
+	for i, key := range keys {
+		redisKeys[i] = rateLimitPrefix + key
+	}
+	err := r.client.Eval(context.Background(), addTokensScript, redisKeys, window.Milliseconds(), weight).Err()
+	if err != nil {
+		r.markDown()
+		r.fallback.AddTokens(keys, weight, window)
+		return
+	}
+	r.markUp()
 }
 
 func (r *RedisRateLimiter) Reset(key string) {

@@ -31,11 +31,15 @@ var (
 	// billing member is used up. A member never falls back to unassigned
 	// organization money.
 	ErrMemberQuotaExhausted = NewError(402, "member_quota_exhausted", "The quota assigned to this member is used up")
-	// ErrMemberRateLimited and ErrMemberTPMExceeded report the member's
-	// per-minute request and token limits, which apply across every API key
-	// that bills to that member.
-	ErrMemberRateLimited  = NewError(429, "member_rate_limited", "This member has reached the request-per-minute limit")
-	ErrMemberTPMExceeded  = NewError(429, "member_tpm_exceeded", "This member has reached the token-per-minute limit")
+	// Traffic-control rate limits report the layer that ran out of budget so a
+	// client can tell whether the API key, its user or the organization reached
+	// its per-minute limit.
+	ErrAPIKeyRateLimited  = NewError(429, "api_key_rate_limited", "This API key has reached the request-per-minute limit")
+	ErrAPIKeyTPMExceeded  = NewError(429, "api_key_tpm_exceeded", "This API key has reached the token-per-minute limit")
+	ErrUserRateLimited    = NewError(429, "user_rate_limited", "This user has reached the request-per-minute limit")
+	ErrUserTPMExceeded    = NewError(429, "user_tpm_exceeded", "This user has reached the token-per-minute limit")
+	ErrOrgRateLimited     = NewError(429, "organization_rate_limited", "This organization has reached the request-per-minute limit")
+	ErrOrgTPMExceeded     = NewError(429, "organization_tpm_exceeded", "This organization has reached the token-per-minute limit")
 	ErrUserDisabled       = NewError(403, "user_disabled", "This account has been disabled")
 	ErrInsufficientFunds  = NewError(400, "insufficient_balance", "The balance is too low for this operation")
 	ErrInvalidAmount      = NewError(400, "invalid_amount", "Amount must be greater than zero")

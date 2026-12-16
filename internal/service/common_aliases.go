@@ -52,8 +52,12 @@ var (
 	ErrOrgQuotaCapBelowAllocated = common.ErrOrgQuotaCapBelowAllocated
 	ErrMemberQuotaNotAssigned    = common.ErrMemberQuotaNotAssigned
 	ErrMemberQuotaExhausted      = common.ErrMemberQuotaExhausted
-	ErrMemberRateLimited         = common.ErrMemberRateLimited
-	ErrMemberTPMExceeded         = common.ErrMemberTPMExceeded
+	ErrAPIKeyRateLimited         = common.ErrAPIKeyRateLimited
+	ErrAPIKeyTPMExceeded         = common.ErrAPIKeyTPMExceeded
+	ErrUserRateLimited           = common.ErrUserRateLimited
+	ErrUserTPMExceeded           = common.ErrUserTPMExceeded
+	ErrOrgRateLimited            = common.ErrOrgRateLimited
+	ErrOrgTPMExceeded            = common.ErrOrgTPMExceeded
 	ErrUserDisabled              = common.ErrUserDisabled
 	ErrInsufficientFunds         = common.ErrInsufficientFunds
 	ErrInvalidAmount             = common.ErrInvalidAmount
