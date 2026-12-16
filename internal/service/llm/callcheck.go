@@ -32,13 +32,62 @@ func (s *Service) CheckCall(token *model.APIToken, item *model.Model, estimateMi
 	return plan, nil
 }
 
-// checkCallRateLimits applies the full traffic-control chain:
+// callRateCheck is one traffic-control budget with the error it reports when
+// exceeded.
+type callRateCheck struct {
+	check  common.RateCheck
+	member bool
+	tpm    bool
+}
+
+// callRateLayer builds the request and token budgets for one hierarchy level.
+// The key layout is hierarchical so token counters sit below their member or
+// personal account:
+//
+//	rpm:org:{orgID}
+//	rpm:org:{orgID}:user:{userID}
+//	rpm:org:{orgID}:user:{userID}:token:{tokenID}
+//	rpm:user:{userID}
+//	rpm:user:{userID}:token:{tokenID}
+//
+// The tpm family mirrors rpm.
+func callRateLayer(base string, rpm, tpm, tokens int, member bool) []callRateCheck {
+	return []callRateCheck{
+		{check: common.RateCheck{Key: "rpm:" + base, Limit: rpm, Weight: 1}, member: member},
+		{check: common.RateCheck{Key: "tpm:" + base, Limit: tpm, Weight: tokens}, member: member, tpm: true},
+	}
+}
+
+// allowCallRates commits every layer of one call together. If any layer is
+// full, no counter moves, so a parent total always equals the sum of the
+// requests admitted for its children.
+func (s *Service) allowCallRates(checks []callRateCheck) error {
+	requests := make([]common.RateCheck, len(checks))
+	for i, item := range checks {
+		requests[i] = item.check
+	}
+	failed := s.limiter.AllowBatch(requests, time.Minute)
+	if failed < 0 || failed >= len(checks) {
+		return nil
+	}
+	item := checks[failed]
+	if item.member {
+		if item.tpm {
+			return common.ErrMemberTPMExceeded
+		}
+		return common.ErrMemberRateLimited
+	}
+	return common.ErrRateLimited
+}
+
+// checkCallRateLimits applies the full traffic-control chain in one atomic
+// decision:
 //
 //	tenant limit -> member limit -> API key limit
 //	personal default -> personal user limit -> personal API key limit
 //
-// Each layer is checked against the same shared limiter, so every API key
-// belonging to a member or personal account shares that account's window.
+// Each layer shares the same limiter, so every API key belonging to a member
+// or personal account shares that account's window.
 func (s *Service) checkCallRateLimits(token *model.APIToken, plan *ChargePlan, tokens int) error {
 	if token == nil {
 		return common.ErrInvalidToken
@@ -59,28 +108,21 @@ func (s *Service) checkCallRateLimits(token *model.APIToken, plan *ChargePlan, t
 			return err
 		}
 		userID := strconv.FormatInt(token.UserID, 10)
-		if err := s.allowCallRate("user:rpm:"+userID, "user:tpm:"+userID, userRPM, userTPM, tokens, false); err != nil {
-			return err
-		}
+		base := "user:" + userID
+		tokenBase := base + ":token:" + tokenID
 		rpm, tpm := effectiveTokenLimits(traffic, userRPM, userTPM)
-		return s.allowCallRate("token:rpm:"+tokenID, "token:tpm:"+tokenID, rpm, tpm, tokens, false)
+		checks := callRateLayer(base, userRPM, userTPM, tokens, false)
+		checks = append(checks, callRateLayer(tokenBase, rpm, tpm, tokens, false)...)
+		return s.allowCallRates(checks)
 	case model.ResourceScopeOrg:
-		var org model.Organization
-		if err := s.db.Select("id", "rpm", "tpm").First(&org, token.OrganizationID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return common.ErrInvalidToken
-			}
-			return err
-		}
-		tenantRPM, tenantTPM := s.tenantEffectiveLimits(&org)
-		orgID := strconv.FormatInt(org.ID, 10)
-		if err := s.allowCallRate("tenant:rpm:"+orgID, "tenant:tpm:"+orgID, tenantRPM, tenantTPM, tokens, false); err != nil {
+		tenantRPM, tenantTPM, err := s.tenantEffectiveLimitsForID(token.OrganizationID)
+		if err != nil {
 			return err
 		}
 		member := plan.Member
 		if member == nil {
 			var loaded model.OrganizationMember
-			err := s.db.Where("organization_id = ? AND user_id = ? AND status = ?", org.ID, token.UserID, model.MemberStatusActive).First(&loaded).Error
+			err := s.db.Where("organization_id = ? AND user_id = ? AND status = ?", token.OrganizationID, token.UserID, model.MemberStatusActive).First(&loaded).Error
 			if err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return common.ErrInvalidBillingUser
@@ -89,34 +131,20 @@ func (s *Service) checkCallRateLimits(token *model.APIToken, plan *ChargePlan, t
 			}
 			member = &loaded
 		}
-		memberRPM, memberTPM := memberEffectiveLimits(member, tenantRPM, tenantTPM)
+		orgID := strconv.FormatInt(token.OrganizationID, 10)
 		memberUserID := strconv.FormatInt(member.UserID, 10)
-		if err := s.allowCallRate("member:rpm:"+orgID+":"+memberUserID, "member:tpm:"+orgID+":"+memberUserID, memberRPM, memberTPM, tokens, true); err != nil {
-			return err
-		}
+		tenantBase := "org:" + orgID
+		memberBase := tenantBase + ":user:" + memberUserID
+		tokenBase := memberBase + ":token:" + tokenID
+		memberRPM, memberTPM := memberEffectiveLimits(member, tenantRPM, tenantTPM)
 		rpm, tpm := effectiveTokenLimits(traffic, memberRPM, memberTPM)
-		return s.allowCallRate("token:rpm:"+tokenID, "token:tpm:"+tokenID, rpm, tpm, tokens, false)
+		checks := callRateLayer(tenantBase, tenantRPM, tenantTPM, tokens, false)
+		checks = append(checks, callRateLayer(memberBase, memberRPM, memberTPM, tokens, true)...)
+		checks = append(checks, callRateLayer(tokenBase, rpm, tpm, tokens, false)...)
+		return s.allowCallRates(checks)
 	default:
 		return common.ErrInvalidToken
 	}
-}
-
-// allowCallRate checks one rate-limit layer. A zero limit is unlimited. The
-// request budget is checked before the token budget.
-func (s *Service) allowCallRate(rpmKey, tpmKey string, rpm, tpm, tokens int, member bool) error {
-	if rpm > 0 && !s.limiter.Allow(rpmKey, rpm, time.Minute) {
-		if member {
-			return common.ErrMemberRateLimited
-		}
-		return common.ErrRateLimited
-	}
-	if tpm > 0 && !s.limiter.AllowTokens(tpmKey, tpm, tokens, time.Minute) {
-		if member {
-			return common.ErrMemberTPMExceeded
-		}
-		return common.ErrRateLimited
-	}
-	return nil
 }
 
 // AllowChannelModel enforces the effective RPM/TPM of one channel-model link
@@ -146,10 +174,11 @@ func (s *Service) AllowChannelModel(channelID int64, item *model.Model, tokens i
 		return nil
 	}
 	base := strconv.FormatInt(channelID, 10) + ":" + strconv.FormatInt(item.ID, 10)
-	if rpm > 0 && !s.limiter.Allow("channel_model:rpm:"+base, rpm, time.Minute) {
-		return common.ErrRateLimited
+	checks := []common.RateCheck{
+		{Key: "channel_model:rpm:" + base, Limit: rpm, Weight: 1},
+		{Key: "channel_model:tpm:" + base, Limit: tpm, Weight: tokens},
 	}
-	if tpm > 0 && !s.limiter.AllowTokens("channel_model:tpm:"+base, tpm, tokens, time.Minute) {
+	if s.limiter.AllowBatch(checks, time.Minute) >= 0 {
 		return common.ErrRateLimited
 	}
 	return nil

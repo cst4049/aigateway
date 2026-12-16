@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"org-portal/internal/cache"
 	"org-portal/internal/model"
 	"org-portal/internal/security"
 	"org-portal/internal/service/common"
@@ -317,6 +318,12 @@ type Service struct {
 	// and channel-model). It is an interface so Redis can replace the in-memory
 	// store later without touching the call path.
 	limiter common.RateLimiter
+	// unitCache caches derived member departments. It is shared with the
+	// organization services that invalidate entries on membership changes.
+	unitCache *cache.MemberUnitCache
+	// limitCache caches explicit tenant, account and API-key RPM/TPM overrides
+	// so the per-call traffic check avoids repeated limit queries.
+	limitCache *cache.TrafficLimitCache
 }
 
 func New(db *gorm.DB, audit *common.AuditService, orgs *orgpkg.Service, settings *settingspkg.Service, secret []byte, timeout time.Duration, usdToCNY float64) *Service {
@@ -369,6 +376,16 @@ func (s *Service) SetLimiter(limiter common.RateLimiter) {
 	if limiter != nil {
 		s.limiter = limiter
 	}
+}
+
+// SetUnitCache injects the shared member-department cache.
+func (s *Service) SetUnitCache(unitCache *cache.MemberUnitCache) {
+	s.unitCache = unitCache
+}
+
+// SetTrafficLimitCache injects the shared RPM/TPM override cache.
+func (s *Service) SetTrafficLimitCache(limitCache *cache.TrafficLimitCache) {
+	s.limitCache = limitCache
 }
 
 // decryptChannelKey opens the stored channel credential. A missing box means

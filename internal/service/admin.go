@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"org-portal/internal/cache"
 	"org-portal/internal/model"
 	"org-portal/internal/security"
 	authpkg "org-portal/internal/service/auth"
@@ -19,14 +20,20 @@ import (
 )
 
 type AdminService struct {
-	db       *gorm.DB
-	audit    *common.AuditService
-	settings *SettingsService
-	mailer   common.Mailer
+	db        *gorm.DB
+	audit     *common.AuditService
+	settings  *SettingsService
+	mailer    common.Mailer
+	unitCache *cache.MemberUnitCache
 }
 
 func NewAdminService(db *gorm.DB, audit *common.AuditService, settings *SettingsService, mailer common.Mailer) *AdminService {
 	return &AdminService{db: db, audit: audit, settings: settings, mailer: mailer}
+}
+
+// SetUnitCache injects the shared member-department cache.
+func (s *AdminService) SetUnitCache(unitCache *cache.MemberUnitCache) {
+	s.unitCache = unitCache
 }
 
 func (s *AdminService) platformName() string {
@@ -562,7 +569,7 @@ func (s *AdminService) AddMember(actor *model.User, orgID, userID int64, role st
 	if role == model.OrgRoleUnitAdmin && (unitID == nil || *unitID == 0) {
 		return common.NewFieldError(400, "unit_required", "Choose a department for the department administrator", map[string]string{"unit_id": "Choose a department"})
 	}
-	return s.db.Transaction(func(tx *gorm.DB) error {
+	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var org model.Organization
 		if err := tx.First(&org, orgID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -636,6 +643,11 @@ func (s *AdminService) AddMember(actor *model.User, orgID, userID int64, role st
 		s.audit.Record(actor, &orgID, "admin.member_add", "user", common.Itoa(userID), map[string]any{"role": role}, meta)
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	s.unitCache.InvalidateMember(orgID, userID)
+	return nil
 }
 
 func (s *AdminService) TransferOwner(actor *model.User, orgID, newOwnerUserID int64, meta common.RequestMeta) error {

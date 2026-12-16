@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"org-portal/internal/cache"
 	"org-portal/internal/model"
 	"org-portal/internal/security"
 	"org-portal/internal/service/common"
@@ -33,13 +34,20 @@ const (
 )
 
 type Service struct {
-	db       *gorm.DB
-	audit    *common.AuditService
-	settings *settingspkg.Service
+	db        *gorm.DB
+	audit     *common.AuditService
+	settings  *settingspkg.Service
+	unitCache *cache.MemberUnitCache
 }
 
 func New(db *gorm.DB, audit *common.AuditService, settings *settingspkg.Service) *Service {
 	return &Service{db: db, audit: audit, settings: settings}
+}
+
+// SetUnitCache injects the shared member-department cache. Mutations invalidate
+// affected members so the next read reloads their current department.
+func (s *Service) SetUnitCache(unitCache *cache.MemberUnitCache) {
+	s.unitCache = unitCache
 }
 
 // Access returns the organization and the caller's active membership.
@@ -318,7 +326,7 @@ func (s *Service) SetMemberUnit(actor *model.User, orgID, targetUserID int64, un
 	if model.OrgRoleRank(actorMember.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
 		return common.ErrForbidden
 	}
-	return s.db.Transaction(func(tx *gorm.DB) error {
+	err = s.db.Transaction(func(tx *gorm.DB) error {
 		target, err := ActiveMembership(tx, orgID, targetUserID, true)
 		if err != nil {
 			return err
@@ -340,6 +348,11 @@ func (s *Service) SetMemberUnit(actor *model.User, orgID, targetUserID int64, un
 		s.audit.Record(actor, &orgID, "org.member_unit", "user", common.Itoa(targetUserID), map[string]any{"unit_id": unitID}, meta)
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	s.unitCache.InvalidateMember(orgID, targetUserID)
+	return nil
 }
 
 func (s *Service) RemoveMember(actor *model.User, orgID, targetUserID int64, meta common.RequestMeta) error {
@@ -351,7 +364,7 @@ func (s *Service) RemoveMember(actor *model.User, orgID, targetUserID int64, met
 	if actorRank < model.OrgRoleRank(model.OrgRoleAdmin) {
 		return common.ErrForbidden
 	}
-	return s.db.Transaction(func(tx *gorm.DB) error {
+	err = s.db.Transaction(func(tx *gorm.DB) error {
 		var org model.Organization
 		// Lock the organization before the member so this path uses the same
 		// lock order as quota assignment and settlement.
@@ -384,6 +397,11 @@ func (s *Service) RemoveMember(actor *model.User, orgID, targetUserID int64, met
 		s.audit.Record(actor, &orgID, "org.member_remove", "user", common.Itoa(targetUserID), details, meta)
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	s.unitCache.InvalidateMember(orgID, targetUserID)
+	return nil
 }
 
 func (s *Service) Leave(actor *model.User, orgID int64, meta common.RequestMeta) error {
@@ -394,7 +412,7 @@ func (s *Service) Leave(actor *model.User, orgID int64, meta common.RequestMeta)
 	if member.Role == model.OrgRoleOwner {
 		return common.ErrLastOwner
 	}
-	return s.db.Transaction(func(tx *gorm.DB) error {
+	err = s.db.Transaction(func(tx *gorm.DB) error {
 		var org model.Organization
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").First(&org, orgID).Error; err != nil {
 			return err
@@ -422,6 +440,11 @@ func (s *Service) Leave(actor *model.User, orgID int64, meta common.RequestMeta)
 		s.audit.Record(actor, &orgID, "org.member_leave", "user", common.Itoa(actor.ID), details, meta)
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	s.unitCache.InvalidateMember(orgID, actor.ID)
+	return nil
 }
 
 func (s *Service) TransferOwner(actor *model.User, orgID, newOwnerUserID int64, meta common.RequestMeta) error {
@@ -652,6 +675,14 @@ func (s *Service) RenameUnit(actor *model.User, orgID, unitID int64, name string
 	if err != nil {
 		return nil, err
 	}
+	// The cache stores the department name, so renaming it makes every active
+	// member's cached entry stale.
+	var affectedUserIDs []int64
+	if err := s.db.Model(&model.OrganizationMember{}).
+		Where("organization_id = ? AND unit_id = ? AND status = ?", orgID, unitID, model.MemberStatusActive).
+		Pluck("user_id", &affectedUserIDs).Error; err == nil {
+		s.unitCache.InvalidateMembers(orgID, affectedUserIDs)
+	}
 	s.audit.Record(actor, &orgID, "org.unit_rename", "unit", common.Itoa(unitID), map[string]any{"path": updated.Path}, meta)
 	return &UnitView{ID: updated.ID, ParentID: updated.ParentID, Code: updated.Code, Name: updated.Name, Path: updated.Path, Depth: updated.Depth, CreatedAt: updated.CreatedAt}, nil
 }
@@ -664,7 +695,8 @@ func (s *Service) DeleteUnit(actor *model.User, orgID, unitID int64, meta common
 	if model.OrgRoleRank(member.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
 		return common.ErrForbidden
 	}
-	return s.db.Transaction(func(tx *gorm.DB) error {
+	var affectedUserIDs []int64
+	err = s.db.Transaction(func(tx *gorm.DB) error {
 		var unit model.OrganizationUnit
 		if err := tx.Where("id = ? AND organization_id = ?", unitID, orgID).First(&unit).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -690,6 +722,11 @@ func (s *Service) DeleteUnit(actor *model.User, orgID, unitID int64, meta common
 		if administrators > 0 {
 			return ErrUnitHasAdmin
 		}
+		if err := tx.Model(&model.OrganizationMember{}).
+			Where("organization_id = ? AND unit_id = ?", orgID, unitID).
+			Pluck("user_id", &affectedUserIDs).Error; err != nil {
+			return err
+		}
 		var parentID *int64
 		if unit.ParentID != 0 {
 			parent := unit.ParentID
@@ -706,6 +743,11 @@ func (s *Service) DeleteUnit(actor *model.User, orgID, unitID int64, meta common
 		s.audit.Record(actor, &orgID, "org.unit_delete", "unit", common.Itoa(unitID), map[string]any{"path": unit.Path}, meta)
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	s.unitCache.InvalidateMembers(orgID, affectedUserIDs)
+	return nil
 }
 
 func (s *Service) CreateInvite(actor *model.User, orgID int64, unitID *int64, maxUses, expiresHours int, meta common.RequestMeta) (*InviteView, string, error) {
@@ -922,6 +964,7 @@ func (s *Service) JoinByCode(user *model.User, code string, meta common.RequestM
 	if err != nil {
 		return nil, err
 	}
+	s.unitCache.InvalidateMember(result.OrganizationID, user.ID)
 	s.audit.Record(user, &result.OrganizationID, "org.join", "organization", common.Itoa(result.OrganizationID), nil, meta)
 	return &result, nil
 }

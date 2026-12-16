@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"org-portal/internal/cache"
 	"org-portal/internal/model"
 	"org-portal/internal/security"
 	"org-portal/internal/service/common"
@@ -96,25 +97,11 @@ func (s *Service) listTokensQuery(query *gorm.DB) ([]TokenView, error) {
 func (s *Service) tokenViews(tokens []model.APIToken) []TokenView {
 	userIDs := make([]int64, 0, len(tokens))
 	seenUsers := make(map[int64]struct{}, len(tokens))
-	orgIDs := make([]int64, 0, len(tokens))
-	orgUserIDs := make([]int64, 0, len(tokens))
-	seenOrgs := make(map[int64]struct{}, len(tokens))
-	seenOrgUsers := make(map[int64]struct{}, len(tokens))
 	for _, token := range tokens {
 		if token.UserID > 0 {
 			if _, ok := seenUsers[token.UserID]; !ok {
 				seenUsers[token.UserID] = struct{}{}
 				userIDs = append(userIDs, token.UserID)
-			}
-		}
-		if token.OrganizationID > 0 && token.UserID > 0 {
-			if _, ok := seenOrgs[token.OrganizationID]; !ok {
-				seenOrgs[token.OrganizationID] = struct{}{}
-				orgIDs = append(orgIDs, token.OrganizationID)
-			}
-			if _, ok := seenOrgUsers[token.UserID]; !ok {
-				seenOrgUsers[token.UserID] = struct{}{}
-				orgUserIDs = append(orgUserIDs, token.UserID)
 			}
 		}
 	}
@@ -128,7 +115,7 @@ func (s *Service) tokenViews(tokens []model.APIToken) []TokenView {
 			users[user.ID] = user
 		}
 	}
-	units := s.currentMemberUnits(orgIDs, orgUserIDs)
+	units := s.currentMemberUnits(memberPairs(tokens))
 	views := make([]TokenView, 0, len(tokens))
 	tokenIDs := make([]int64, 0, len(tokens))
 	for i := range tokens {
@@ -165,14 +152,71 @@ type memberUnit struct {
 	Name string
 }
 
+// memberPairs returns the distinct (organization_id, user_id) pairs whose
+// current department organization tokens need.
+func memberPairs(tokens []model.APIToken) [][2]int64 {
+	pairs := make([][2]int64, 0, len(tokens))
+	seen := make(map[[2]int64]struct{}, len(tokens))
+	for _, token := range tokens {
+		if token.OrganizationID <= 0 || token.UserID <= 0 {
+			continue
+		}
+		pair := [2]int64{token.OrganizationID, token.UserID}
+		if _, ok := seen[pair]; ok {
+			continue
+		}
+		seen[pair] = struct{}{}
+		pairs = append(pairs, pair)
+	}
+	return pairs
+}
+
 // currentMemberUnits resolves the current department of active organization
 // members keyed by (organization_id, user_id). Departments are never stored on
-// API keys, so a member moving departments is reflected immediately; this is
-// the single lookup point to front with a cache later.
-func (s *Service) currentMemberUnits(orgIDs, userIDs []int64) map[[2]int64]memberUnit {
-	units := make(map[[2]int64]memberUnit)
-	if len(orgIDs) == 0 || len(userIDs) == 0 {
+// API keys, so a member moving departments is reflected immediately. Redis is
+// consulted first and PostgreSQL fills any misses, then warms the cache.
+func (s *Service) currentMemberUnits(pairs [][2]int64) map[[2]int64]memberUnit {
+	units := make(map[[2]int64]memberUnit, len(pairs))
+	requested := make(map[[2]int64]struct{}, len(pairs))
+	unique := make([][2]int64, 0, len(pairs))
+	for _, pair := range pairs {
+		if pair[0] <= 0 || pair[1] <= 0 {
+			continue
+		}
+		if _, ok := requested[pair]; ok {
+			continue
+		}
+		requested[pair] = struct{}{}
+		unique = append(unique, pair)
+	}
+	if len(unique) == 0 {
 		return units
+	}
+	cached := s.unitCache.GetMany(unique)
+	missing := make([][2]int64, 0, len(unique))
+	for _, pair := range unique {
+		if unit, ok := cached[pair]; ok && unit.ID > 0 {
+			units[pair] = memberUnit{ID: unit.ID, Code: unit.Code, Name: unit.Name}
+			continue
+		}
+		missing = append(missing, pair)
+	}
+	if len(missing) == 0 {
+		return units
+	}
+	orgIDs := make([]int64, 0, len(missing))
+	userIDs := make([]int64, 0, len(missing))
+	seenOrgs := make(map[int64]struct{}, len(missing))
+	seenUsers := make(map[int64]struct{}, len(missing))
+	for _, pair := range missing {
+		if _, ok := seenOrgs[pair[0]]; !ok {
+			seenOrgs[pair[0]] = struct{}{}
+			orgIDs = append(orgIDs, pair[0])
+		}
+		if _, ok := seenUsers[pair[1]]; !ok {
+			seenUsers[pair[1]] = struct{}{}
+			userIDs = append(userIDs, pair[1])
+		}
 	}
 	var rows []struct {
 		OrganizationID int64
@@ -188,13 +232,16 @@ func (s *Service) currentMemberUnits(orgIDs, userIDs []int64) map[[2]int64]membe
 		Scan(&rows).Error; err != nil {
 		return units
 	}
+	toCache := make(map[[2]int64]cache.MemberUnit, len(rows))
 	for _, row := range rows {
-		units[[2]int64{row.OrganizationID, row.UserID}] = memberUnit{
-			ID:   row.UnitID,
-			Code: row.UnitCode,
-			Name: row.UnitName,
+		pair := [2]int64{row.OrganizationID, row.UserID}
+		if _, ok := requested[pair]; !ok {
+			continue
 		}
+		units[pair] = memberUnit{ID: row.UnitID, Code: row.UnitCode, Name: row.UnitName}
+		toCache[pair] = cache.MemberUnit{ID: row.UnitID, Code: row.UnitCode, Name: row.UnitName}
 	}
+	s.unitCache.SetMany(toCache)
 	return units
 }
 
@@ -299,10 +346,17 @@ func (s *Service) tokenTrafficMap(tokenIDs []int64) map[int64]model.TokenTraffic
 // TokenTrafficLimits returns the limits traffic control configured for one
 // key. A missing row means the key has no limit of its own.
 func (s *Service) TokenTrafficLimits(tokenID int64) model.TokenTraffic {
+	if limit, ok := s.limitCache.GetToken(tokenID); ok {
+		return model.TokenTraffic{TokenID: tokenID, RPM: limit.RPM, TPM: limit.TPM}
+	}
 	var limit model.TokenTraffic
 	if err := s.db.First(&limit, tokenID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			s.limitCache.SetToken(tokenID, cache.TrafficLimit{})
+		}
 		return model.TokenTraffic{TokenID: tokenID}
 	}
+	s.limitCache.SetToken(tokenID, cache.TrafficLimit{RPM: limit.RPM, TPM: limit.TPM})
 	return limit
 }
 
@@ -394,6 +448,7 @@ func (s *Service) createToken(actor *model.User, scope string, owner int64, inpu
 	if err != nil {
 		return nil, err
 	}
+	s.limitCache.InvalidateToken(token.ID)
 	view := s.tokenView(&token)
 	s.audit.Record(actor, s.orgPtr(scope, owner), "token.create", "token", common.Itoa(token.ID), map[string]any{
 		"name": token.Name, "rpm": input.RPM, "tpm": input.TPM,
@@ -480,6 +535,7 @@ func (s *Service) setTokenTraffic(actor *model.User, scope string, owner, tokenI
 	}).Create(&limit).Error; err != nil {
 		return nil, err
 	}
+	s.limitCache.InvalidateToken(token.ID)
 	s.audit.Record(actor, s.orgPtr(scope, owner), "token.traffic", "token", common.Itoa(token.ID), map[string]any{
 		"rpm": rpm, "tpm": tpm,
 	}, meta)
@@ -530,6 +586,7 @@ func (s *Service) deleteTokenTraffic(actor *model.User, scope string, owner int6
 	if err := s.db.Where("token_id = ?", token.ID).Delete(&model.TokenTraffic{}).Error; err != nil {
 		return nil, err
 	}
+	s.limitCache.InvalidateToken(token.ID)
 	s.audit.Record(actor, s.orgPtr(scope, owner), "token.traffic_cleared", "token", common.Itoa(token.ID), map[string]any{
 		"rpm": previous.RPM, "tpm": previous.TPM,
 	}, meta)
@@ -623,6 +680,7 @@ func (s *Service) deleteToken(actor *model.User, scope string, owner, tokenID, o
 	if err := s.db.Where("token_id = ?", token.ID).Delete(&model.TokenTraffic{}).Error; err != nil {
 		return err
 	}
+	s.limitCache.InvalidateToken(token.ID)
 	s.audit.Record(actor, s.orgPtr(scope, owner), "token.delete", "token", common.Itoa(token.ID), map[string]any{
 		"name": token.Name,
 	}, meta)

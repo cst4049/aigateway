@@ -5,12 +5,25 @@ import (
 	"time"
 )
 
+// RateCheck is one budget in a batch rate-limit decision. Limit below one
+// means unlimited and the budget is neither checked nor counted. Weight below
+// one counts as one so a single tiny request can never spin for free.
+type RateCheck struct {
+	Key    string
+	Limit  int
+	Weight int
+}
+
 // RateLimiter is the counter store shared by every traffic-control limit. The
 // gateway starts with MemoryLimiter; a Redis-backed implementation can replace
 // it later without changing call sites.
 type RateLimiter interface {
 	Allow(key string, limit int, window time.Duration) bool
 	AllowTokens(key string, limit, weight int, window time.Duration) bool
+	// AllowBatch checks every budget atomically and only counts the request
+	// when all of them pass. It returns -1 when every check passes, otherwise
+	// the index of the first check that exceeded its limit.
+	AllowBatch(checks []RateCheck, window time.Duration) int
 	Reset(key string)
 }
 
@@ -41,35 +54,58 @@ func (r *MemoryLimiter) Allow(key string, limit int, window time.Duration) bool 
 // A limit below one means unlimited. Weight below one counts as one so a single
 // tiny request can never spin for free.
 func (r *MemoryLimiter) AllowTokens(key string, limit, weight int, window time.Duration) bool {
-	if limit <= 0 {
-		return true
-	}
-	if weight < 1 {
-		weight = 1
-	}
+	return r.AllowBatch([]RateCheck{{Key: key, Limit: limit, Weight: weight}}, window) < 0
+}
+
+// AllowBatch evaluates every check against the same cutoff and commits all
+// costs together. Nothing is counted when any check fails.
+func (r *MemoryLimiter) AllowBatch(checks []RateCheck, window time.Duration) int {
 	now := time.Now()
 	cutoff := now.Add(-window)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entries := r.buckets[key]
-	kept := entries[:0]
-	used := 0
-	for _, entry := range entries {
-		if entry.at.After(cutoff) {
-			kept = append(kept, entry)
-			used += entry.weight
+
+	keptByKey := make(map[string][]rateEntry)
+	usedByKey := make(map[string]int)
+	pending := make([]RateCheck, 0, len(checks))
+	for i, check := range checks {
+		if check.Limit <= 0 {
+			continue
 		}
+		weight := check.Weight
+		if weight < 1 {
+			weight = 1
+		}
+		used, computed := usedByKey[check.Key]
+		if !computed {
+			entries := r.buckets[check.Key]
+			kept := make([]rateEntry, 0, len(entries))
+			for _, entry := range entries {
+				if entry.at.After(cutoff) {
+					kept = append(kept, entry)
+					used += entry.weight
+				}
+			}
+			keptByKey[check.Key] = kept
+			usedByKey[check.Key] = used
+		}
+		if used+weight > check.Limit {
+			return i
+		}
+		usedByKey[check.Key] = used + weight
+		pending = append(pending, RateCheck{Key: check.Key, Limit: check.Limit, Weight: weight})
 	}
-	if used+weight > limit {
-		r.buckets[key] = kept
-		return false
+	for key, entries := range keptByKey {
+		r.buckets[key] = entries
 	}
-	r.buckets[key] = append(kept, rateEntry{at: now, weight: weight})
+	for _, check := range pending {
+		r.buckets[check.Key] = append(r.buckets[check.Key], rateEntry{at: now, weight: check.Weight})
+	}
 	if now.Sub(r.lastCleanup) > 10*time.Minute {
 		r.cleanup(cutoff)
 		r.lastCleanup = now
 	}
-	return true
+	return -1
 }
 
 func (r *MemoryLimiter) cleanup(cutoff time.Time) {

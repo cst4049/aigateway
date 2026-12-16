@@ -3,6 +3,7 @@ package llm
 import (
 	"errors"
 
+	"org-portal/internal/cache"
 	"org-portal/internal/model"
 	"org-portal/internal/service/common"
 	settingspkg "org-portal/internal/service/settings"
@@ -99,19 +100,57 @@ type OrgTrafficView struct {
 	Members        []MemberTrafficView `json:"members"`
 }
 
+// resolveTenantLimits applies the tenant override over the global default.
+func (s *Service) resolveTenantLimits(rpm, tpm int) (int, int) {
+	defaultRPM, defaultTPM := s.settings.TenantDefaultRPM(), s.settings.TenantDefaultTPM()
+	if rpm > 0 {
+		defaultRPM = rpm
+	}
+	if tpm > 0 {
+		defaultTPM = tpm
+	}
+	return defaultRPM, defaultTPM
+}
+
 // tenantEffectiveLimits returns the limits that apply to a tenant. The stored
 // tenant value wins when set; otherwise the global tenant default applies.
 func (s *Service) tenantEffectiveLimits(org *model.Organization) (int, int) {
-	rpm, tpm := s.settings.TenantDefaultRPM(), s.settings.TenantDefaultTPM()
-	if org != nil {
-		if org.RPMLimit > 0 {
-			rpm = org.RPMLimit
-		}
-		if org.TPMLimit > 0 {
-			tpm = org.TPMLimit
-		}
+	if org == nil {
+		return s.resolveTenantLimits(0, 0)
 	}
-	return rpm, tpm
+	return s.resolveTenantLimits(org.RPMLimit, org.TPMLimit)
+}
+
+// tenantEffectiveLimitsForID loads one tenant's override through the shared
+// cache and resolves it against the global default. A missing tenant is an
+// invalid token owner.
+func (s *Service) tenantEffectiveLimitsForID(orgID int64) (int, int, error) {
+	if limit, ok := s.limitCache.GetOrg(orgID); ok {
+		rpm, tpm := s.resolveTenantLimits(limit.RPM, limit.TPM)
+		return rpm, tpm, nil
+	}
+	var org model.Organization
+	if err := s.db.Select("id", "rpm", "tpm").First(&org, orgID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, 0, common.ErrInvalidToken
+		}
+		return 0, 0, err
+	}
+	s.limitCache.SetOrg(org.ID, cache.TrafficLimit{RPM: org.RPMLimit, TPM: org.TPMLimit})
+	rpm, tpm := s.tenantEffectiveLimits(&org)
+	return rpm, tpm, nil
+}
+
+// resolvePersonalLimits applies the account override over the global default.
+func (s *Service) resolvePersonalLimits(rpm, tpm int) (int, int) {
+	defaultRPM, defaultTPM := s.settings.UserDefaultRPM(), s.settings.UserDefaultTPM()
+	if rpm > 0 {
+		defaultRPM = rpm
+	}
+	if tpm > 0 {
+		defaultTPM = tpm
+	}
+	return defaultRPM, defaultTPM
 }
 
 // personalEffectiveLimits returns the limits that apply to a personal account.
@@ -119,21 +158,20 @@ func (s *Service) tenantEffectiveLimits(org *model.Organization) (int, int) {
 // applies. This is the account-level personal limit shared by all of the
 // user's personal API keys and does not affect organization API keys.
 func (s *Service) personalEffectiveLimits(user *model.User) (int, int) {
-	rpm, tpm := s.settings.UserDefaultRPM(), s.settings.UserDefaultTPM()
-	if user != nil {
-		if user.RPMLimit > 0 {
-			rpm = user.RPMLimit
-		}
-		if user.TPMLimit > 0 {
-			tpm = user.TPMLimit
-		}
+	if user == nil {
+		return s.resolvePersonalLimits(0, 0)
 	}
-	return rpm, tpm
+	return s.resolvePersonalLimits(user.RPMLimit, user.TPMLimit)
 }
 
-// personalEffectiveLimitsForUser loads one user and resolves the personal
-// account limit. A missing user is an invalid token owner.
+// personalEffectiveLimitsForUser loads one user's override through the shared
+// cache and resolves the personal account limit. A missing user is an invalid
+// token owner.
 func (s *Service) personalEffectiveLimitsForUser(userID int64) (int, int, error) {
+	if limit, ok := s.limitCache.GetUser(userID); ok {
+		rpm, tpm := s.resolvePersonalLimits(limit.RPM, limit.TPM)
+		return rpm, tpm, nil
+	}
 	var user model.User
 	if err := s.db.Select("id", "rpm", "tpm").First(&user, userID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -141,6 +179,7 @@ func (s *Service) personalEffectiveLimitsForUser(userID int64) (int, int, error)
 		}
 		return 0, 0, err
 	}
+	s.limitCache.SetUser(user.ID, cache.TrafficLimit{RPM: user.RPMLimit, TPM: user.TPMLimit})
 	rpm, tpm := s.personalEffectiveLimits(&user)
 	return rpm, tpm, nil
 }
@@ -325,6 +364,7 @@ func (s *Service) SetUserTraffic(actor *model.User, userID int64, rpm, tpm int, 
 	if err != nil {
 		return nil, err
 	}
+	s.limitCache.InvalidateUser(userID)
 	user.RPMLimit, user.TPMLimit = rpm, tpm
 	effectiveRPM, effectiveTPM := s.personalEffectiveLimits(&user)
 	s.audit.Record(actor, nil, "traffic.user_set", "user", common.Itoa(userID), map[string]any{
@@ -391,6 +431,7 @@ func (s *Service) SetTenantTraffic(actor *model.User, orgID int64, rpm, tpm int,
 	if err != nil {
 		return nil, err
 	}
+	s.limitCache.InvalidateOrg(orgID)
 	org.RPMLimit, org.TPMLimit = rpm, tpm
 	s.audit.Record(actor, &orgID, "traffic.tenant_set", "organization", common.Itoa(orgID), map[string]any{
 		"rpm": rpm, "tpm": tpm, "effective_rpm": effectiveRPM, "effective_tpm": effectiveTPM,

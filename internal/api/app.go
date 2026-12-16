@@ -4,8 +4,10 @@ import (
 	"context"
 	"log"
 
+	"org-portal/internal/cache"
 	"org-portal/internal/config"
 	"org-portal/internal/service"
+	"org-portal/internal/service/common"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -26,7 +28,7 @@ type App struct {
 	systemAlerts  *service.SystemAlertService
 	announcements *service.AnnouncementService
 	alerts        *service.AlertService
-	limiter       *RateLimiter
+	limiter       common.RateLimiter
 	engine        *gin.Engine
 }
 
@@ -36,23 +38,36 @@ func New(cfg config.Config, db *gorm.DB) *App {
 	settings := service.NewSettingsService(db, audit, cfg.MaxOrgsPerUser, cfg.TrialDailyLimit, cfg.ChatRPM, cfg.StoreRequestPayloads, cfg.SessionIdleTTL, cfg.SessionAbsoluteTTL, cfg.ModelProbeInterval)
 	license := service.NewLicenseService(db, audit, cfg.EncryptionKey, cfg.LicensePublicKey, cfg.LicensePrivateKey)
 	orgs := service.NewOrgService(db, audit, settings)
+	admin := service.NewAdminService(db, audit, settings, notify)
+	llm := service.NewLLMService(db, audit, orgs, settings, cfg.EncryptionKey, cfg.ChatTimeout, cfg.USDToCNYRate)
+	// One cache instance is shared by every service that reads or invalidates
+	// derived member departments.
+	unitCache := cache.NewMemberUnitCache(cfg.RedisAddr)
+	orgs.SetUnitCache(unitCache)
+	admin.SetUnitCache(unitCache)
+	llm.SetUnitCache(unitCache)
+	llm.SetTrafficLimitCache(cache.NewTrafficLimitCache(cfg.RedisAddr))
+	var limiter common.RateLimiter = NewRateLimiter()
+	if redisLimiter := cache.NewRedisRateLimiter(cfg.RedisAddr); redisLimiter != nil {
+		limiter = redisLimiter
+	}
 	systemAlerts := service.NewSystemAlertService(db, settings)
 	app := &App{
 		cfg:           cfg,
 		auth:          service.NewAuthService(db, cfg, audit, settings, notify),
 		orgs:          orgs,
 		applications:  service.NewApplicationService(db, audit, settings),
-		admin:         service.NewAdminService(db, audit, settings, notify),
+		admin:         admin,
 		audit:         audit,
 		settings:      settings,
 		notify:        notify,
 		license:       license,
-		llm:           service.NewLLMService(db, audit, orgs, settings, cfg.EncryptionKey, cfg.ChatTimeout, cfg.USDToCNYRate),
+		llm:           llm,
 		systemMonitor: service.NewSystemMonitorService(db, settings, cfg.DiskPath, systemAlerts),
 		systemAlerts:  systemAlerts,
 		announcements: service.NewAnnouncementService(db, audit),
 		alerts:        service.NewAlertService(db),
-		limiter:       NewRateLimiter(),
+		limiter:       limiter,
 	}
 	// Share one limiter between the HTTP layer and the model-call path so all
 	// session, trial, token, member, tenant and channel-model counters use the

@@ -13,9 +13,13 @@ import (
 )
 
 type Config struct {
-	Addr               string
-	AppEnv             string
-	DatabaseURL        string
+	Addr        string
+	AppEnv      string
+	DatabaseURL string
+	// RedisAddr enables the member-department cache, the traffic-limit cache
+	// and the shared rate-limit counters. An empty value disables caching and
+	// every lookup falls back to PostgreSQL and the in-memory limiter.
+	RedisAddr          string
 	CookieSecure       bool
 	SessionIdleTTL     time.Duration
 	SessionAbsoluteTTL time.Duration
@@ -52,6 +56,7 @@ func Load() (Config, error) {
 		Addr:           env("ORG_PORTAL_ADDR", ":8080"),
 		AppEnv:         env("ORG_PORTAL_APP_ENV", "development"),
 		DatabaseURL:    env("ORG_PORTAL_DATABASE_URL", "postgres://jetty:jettypass@127.0.0.1:5432/org_portal?sslmode=disable"),
+		RedisAddr:      env("ORG_PORTAL_REDIS_ADDR", "127.0.0.1:6379"),
 		AdminUsername:  strings.ToLower(strings.TrimSpace(env("ORG_PORTAL_ADMIN_USERNAME", "admin"))),
 		AdminPassword:  env("ORG_PORTAL_ADMIN_PASSWORD", "1"),
 		WebDist:        env("ORG_PORTAL_WEB_DIST", "web/dist"),

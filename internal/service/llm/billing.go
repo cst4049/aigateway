@@ -550,7 +550,7 @@ func (s *Service) usageLogEntry(token *model.APIToken, plan *ChargePlan, item *m
 	if plan.OrgID > 0 {
 		memberUserID := usageUserID(token, plan)
 		if memberUserID > 0 {
-			if unit, ok := s.currentMemberUnits([]int64{plan.OrgID}, []int64{memberUserID})[[2]int64{plan.OrgID, memberUserID}]; ok {
+			if unit, ok := s.currentMemberUnits([][2]int64{{plan.OrgID, memberUserID}})[[2]int64{plan.OrgID, memberUserID}]; ok {
 				unitID = unit.ID
 				unitCode = unit.Code
 				unitName = unit.Name
