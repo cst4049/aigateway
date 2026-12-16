@@ -271,21 +271,19 @@ func (s *Service) tokenParentCaps(tokens []model.APIToken) map[int64][2]int {
 		}
 	}
 	if len(userIDs) > 0 {
-		var users []model.User
-		if err := s.db.Select("id", "rpm", "tpm").Where("id IN ?", userIDs).Find(&users).Error; err == nil {
-			userByID := make(map[int64]model.User, len(users))
-			for _, user := range users {
-				userByID[user.ID] = user
+		var limits []model.TrafficUser
+		if err := s.db.Where("org_id = 0 AND enabled = ? AND user_id IN ?", true, userIDs).
+			Find(&limits).Error; err == nil {
+			limitByUser := make(map[int64]model.TrafficUser, len(limits))
+			for _, limit := range limits {
+				limitByUser[limit.UserID] = limit
 			}
 			for _, token := range tokens {
 				if token.OrganizationID > 0 {
 					continue
 				}
-				user, ok := userByID[token.UserID]
-				if !ok {
-					continue
-				}
-				rpm, tpm := s.personalEffectiveLimits(&user)
+				limit := limitByUser[token.UserID]
+				rpm, tpm := s.resolvePersonalLimits(limit.RPM, limit.TPM)
 				caps[token.ID] = [2]int{rpm, tpm}
 			}
 		}
@@ -293,22 +291,24 @@ func (s *Service) tokenParentCaps(tokens []model.APIToken) map[int64][2]int {
 	if len(orgIDs) == 0 {
 		return caps
 	}
-	var orgs []model.Organization
-	if err := s.db.Select("id", "rpm", "tpm").Where("id IN ?", orgIDs).Find(&orgs).Error; err != nil {
-		orgs = nil
+	var orgLimits []model.TrafficOrg
+	if err := s.db.Where("org_id IN ? AND enabled = ?", orgIDs, true).Find(&orgLimits).Error; err != nil {
+		orgLimits = nil
 	}
-	orgByID := make(map[int64]model.Organization, len(orgs))
-	for _, org := range orgs {
-		orgByID[org.ID] = org
+	orgByID := make(map[int64]model.TrafficOrg, len(orgLimits))
+	for _, org := range orgLimits {
+		orgByID[org.OrganizationID] = org
 	}
-	var members []model.OrganizationMember
-	if err := s.db.Select("organization_id", "user_id", "rpm", "tpm").
-		Where("organization_id IN ? AND status = ?", orgIDs, model.MemberStatusActive).
-		Find(&members).Error; err != nil {
-		members = nil
+	var memberLimits []model.TrafficUser
+	if err := s.db.Table("traffic_users AS t").
+		Select("t.*").
+		Joins("JOIN organization_members AS m ON m.organization_id = t.org_id AND m.user_id = t.user_id").
+		Where("t.org_id IN ? AND t.enabled = ? AND m.status = ?", orgIDs, true, model.MemberStatusActive).
+		Find(&memberLimits).Error; err != nil {
+		memberLimits = nil
 	}
-	memberByKey := make(map[[2]int64]model.OrganizationMember, len(members))
-	for _, member := range members {
+	memberByKey := make(map[[2]int64]model.TrafficUser, len(memberLimits))
+	for _, member := range memberLimits {
 		memberByKey[[2]int64{member.OrganizationID, member.UserID}] = member
 	}
 	for _, token := range tokens {
@@ -316,10 +316,10 @@ func (s *Service) tokenParentCaps(tokens []model.APIToken) map[int64][2]int {
 			continue
 		}
 		org := orgByID[token.OrganizationID]
-		orgRPM, orgTPM := s.tenantEffectiveLimits(&org)
+		orgRPM, orgTPM := s.resolveTenantLimits(org.RPM, org.TPM)
 		rpm, tpm := orgRPM, orgTPM
 		if member, ok := memberByKey[[2]int64{token.OrganizationID, token.UserID}]; ok {
-			rpm, tpm = memberEffectiveLimits(&member, orgRPM, orgTPM)
+			rpm, tpm = memberEffectiveLimits(member.RPM, member.TPM, orgRPM, orgTPM)
 		}
 		caps[token.ID] = [2]int{rpm, tpm}
 	}
@@ -327,14 +327,14 @@ func (s *Service) tokenParentCaps(tokens []model.APIToken) map[int64][2]int {
 }
 
 // tokenTrafficMap loads the traffic-control limits for a set of keys. A key
-// without a row has no limit of its own and inherits its parent's.
-func (s *Service) tokenTrafficMap(tokenIDs []int64) map[int64]model.TokenTraffic {
-	limits := make(map[int64]model.TokenTraffic, len(tokenIDs))
+// without an enabled row has no limit of its own and inherits its parent's.
+func (s *Service) tokenTrafficMap(tokenIDs []int64) map[int64]model.TrafficToken {
+	limits := make(map[int64]model.TrafficToken, len(tokenIDs))
 	if len(tokenIDs) == 0 {
 		return limits
 	}
-	var rows []model.TokenTraffic
-	if err := s.db.Where("token_id IN ?", tokenIDs).Find(&rows).Error; err != nil {
+	var rows []model.TrafficToken
+	if err := s.db.Where("token_id IN ? AND enabled = ?", tokenIDs, true).Find(&rows).Error; err != nil {
 		return limits
 	}
 	for _, row := range rows {
@@ -344,17 +344,17 @@ func (s *Service) tokenTrafficMap(tokenIDs []int64) map[int64]model.TokenTraffic
 }
 
 // TokenTrafficLimits returns the limits traffic control configured for one
-// key. A missing row means the key has no limit of its own.
-func (s *Service) TokenTrafficLimits(tokenID int64) model.TokenTraffic {
+// key. A missing or disabled row means the key has no limit of its own.
+func (s *Service) TokenTrafficLimits(tokenID int64) model.TrafficToken {
 	if limit, ok := s.limitCache.GetToken(tokenID); ok {
-		return model.TokenTraffic{TokenID: tokenID, RPM: limit.RPM, TPM: limit.TPM}
+		return model.TrafficToken{TokenID: tokenID, RPM: limit.RPM, TPM: limit.TPM, Enabled: true}
 	}
-	var limit model.TokenTraffic
-	if err := s.db.First(&limit, tokenID).Error; err != nil {
+	var limit model.TrafficToken
+	if err := s.db.Where("token_id = ? AND enabled = ?", tokenID, true).First(&limit).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			s.limitCache.SetToken(tokenID, cache.TrafficLimit{})
 		}
-		return model.TokenTraffic{TokenID: tokenID}
+		return model.TrafficToken{TokenID: tokenID}
 	}
 	s.limitCache.SetToken(tokenID, cache.TrafficLimit{RPM: limit.RPM, TPM: limit.TPM})
 	return limit
@@ -363,7 +363,7 @@ func (s *Service) TokenTrafficLimits(tokenID int64) model.TokenTraffic {
 // effectiveTokenLimits returns the limit a token actually uses: the smaller of
 // its configured value and the parent cap. A zero configured value inherits the
 // cap; a zero cap means the token has no parent and stays unlimited.
-func effectiveTokenLimits(limit model.TokenTraffic, capRPM, capTPM int) (int, int) {
+func effectiveTokenLimits(limit model.TrafficToken, capRPM, capTPM int) (int, int) {
 	rpm, tpm := capRPM, capTPM
 	if limit.RPM > 0 && (rpm == 0 || limit.RPM < rpm) {
 		rpm = limit.RPM
@@ -437,10 +437,13 @@ func (s *Service) createToken(actor *model.User, scope string, owner int64, inpu
 		// Limits configured while creating the key live in traffic control, not
 		// on the key itself.
 		if input.RPM > 0 || input.TPM > 0 {
-			return tx.Create(&model.TokenTraffic{
-				TokenID: token.ID,
-				RPM:     input.RPM,
-				TPM:     input.TPM,
+			return tx.Create(&model.TrafficToken{
+				OrganizationID: token.OrganizationID,
+				UserID:         token.UserID,
+				TokenID:        token.ID,
+				RPM:            input.RPM,
+				TPM:            input.TPM,
+				Enabled:        true,
 			}).Error
 		}
 		return nil
@@ -528,10 +531,17 @@ func (s *Service) setTokenTraffic(actor *model.User, scope string, owner, tokenI
 	if rpm == 0 && tpm == 0 {
 		return s.deleteTokenTraffic(actor, scope, owner, token, meta)
 	}
-	limit := model.TokenTraffic{TokenID: token.ID, RPM: rpm, TPM: tpm}
+	limit := model.TrafficToken{
+		OrganizationID: token.OrganizationID,
+		UserID:         token.UserID,
+		TokenID:        token.ID,
+		RPM:            rpm,
+		TPM:            tpm,
+		Enabled:        true,
+	}
 	if err := s.db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "token_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"rpm", "tpm", "updated_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"org_id", "user_id", "rpm", "tpm", "enabled", "updated_at"}),
 	}).Create(&limit).Error; err != nil {
 		return nil, err
 	}
@@ -581,9 +591,9 @@ func (s *Service) deleteTokenTrafficByID(actor *model.User, scope string, owner,
 }
 
 func (s *Service) deleteTokenTraffic(actor *model.User, scope string, owner int64, token model.APIToken, meta common.RequestMeta) (*TokenView, error) {
-	var previous model.TokenTraffic
-	_ = s.db.First(&previous, token.ID).Error
-	if err := s.db.Where("token_id = ?", token.ID).Delete(&model.TokenTraffic{}).Error; err != nil {
+	var previous model.TrafficToken
+	_ = s.db.Where("token_id = ?", token.ID).First(&previous).Error
+	if err := s.db.Where("token_id = ?", token.ID).Delete(&model.TrafficToken{}).Error; err != nil {
 		return nil, err
 	}
 	s.limitCache.InvalidateToken(token.ID)
@@ -677,7 +687,7 @@ func (s *Service) deleteToken(actor *model.User, scope string, owner, tokenID, o
 	if err := s.db.Delete(&token).Error; err != nil {
 		return err
 	}
-	if err := s.db.Where("token_id = ?", token.ID).Delete(&model.TokenTraffic{}).Error; err != nil {
+	if err := s.db.Where("token_id = ?", token.ID).Delete(&model.TrafficToken{}).Error; err != nil {
 		return err
 	}
 	s.limitCache.InvalidateToken(token.ID)

@@ -41,8 +41,8 @@ func tokenTrafficLimitKey(tokenID int64) string {
 	return trafficLimitPrefix + "token:" + strconv.FormatInt(tokenID, 10)
 }
 
-func userTrafficLimitKey(userID int64) string {
-	return trafficLimitPrefix + "user:" + strconv.FormatInt(userID, 10)
+func userTrafficLimitKey(orgID, userID int64) string {
+	return trafficLimitPrefix + "user:" + strconv.FormatInt(orgID, 10) + ":" + strconv.FormatInt(userID, 10)
 }
 
 func orgTrafficLimitKey(orgID int64) string {
@@ -94,16 +94,16 @@ func (c *TrafficLimitCache) InvalidateToken(tokenID int64) {
 	c.invalidate(tokenTrafficLimitKey(tokenID))
 }
 
-func (c *TrafficLimitCache) GetUser(userID int64) (TrafficLimit, bool) {
-	return c.get(userTrafficLimitKey(userID))
+func (c *TrafficLimitCache) GetUser(orgID, userID int64) (TrafficLimit, bool) {
+	return c.get(userTrafficLimitKey(orgID, userID))
 }
 
-func (c *TrafficLimitCache) SetUser(userID int64, limit TrafficLimit) {
-	c.set(userTrafficLimitKey(userID), limit)
+func (c *TrafficLimitCache) SetUser(orgID, userID int64, limit TrafficLimit) {
+	c.set(userTrafficLimitKey(orgID, userID), limit)
 }
 
-func (c *TrafficLimitCache) InvalidateUser(userID int64) {
-	c.invalidate(userTrafficLimitKey(userID))
+func (c *TrafficLimitCache) InvalidateUser(orgID, userID int64) {
+	c.invalidate(userTrafficLimitKey(orgID, userID))
 }
 
 func (c *TrafficLimitCache) GetOrg(orgID int64) (TrafficLimit, bool) {

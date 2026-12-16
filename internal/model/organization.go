@@ -34,11 +34,6 @@ type Organization struct {
 	// a CNY. It always shows the total funded amount minus what members have
 	// actually consumed. Assigning a member allowance moves no money.
 	BalanceMicros int64 `json:"balance_micros" gorm:"not null;default:0"`
-	// RPMLimit and TPMLimit cap every member of the tenant across all of their
-	// API keys. Zero means the tenant default from the operations settings
-	// applies. A member can never be configured above this limit.
-	RPMLimit int `json:"rpm" gorm:"column:rpm;not null;default:0"`
-	TPMLimit int `json:"tpm" gorm:"column:tpm;not null;default:0"`
 	// QuotaCapMicros is the total allowance pool the tenant administrator can
 	// distribute to members, in millionths of a CNY. It is an allocation limit,
 	// not money: the wallet balance is a separate field and is only debited for
@@ -86,17 +81,12 @@ type OrganizationMember struct {
 	// UsedMicros is the part of the member allowance that has actually been
 	// consumed and charged to the organization wallet. It never exceeds
 	// QuotaMicros because calls are refused once the allowance is used up.
-	UsedMicros int64 `json:"used_micros" gorm:"not null;default:0"`
-	// RPMLimit and TPMLimit cap this member's calls across every API key that
-	// bills to them. Zero means the tenant limit applies; a positive value can
-	// never exceed that tenant limit.
-	RPMLimit  int       `json:"rpm" gorm:"column:rpm;not null;default:0"`
-	TPMLimit  int       `json:"tpm" gorm:"column:tpm;not null;default:0"`
-	QuotaNote string    `json:"quota_note" gorm:"size:200"`
-	InvitedBy *int64    `json:"invited_by,omitempty"`
-	JoinedAt  time.Time `json:"joined_at"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	UsedMicros int64     `json:"used_micros" gorm:"not null;default:0"`
+	QuotaNote  string    `json:"quota_note" gorm:"size:200"`
+	InvitedBy  *int64    `json:"invited_by,omitempty"`
+	JoinedAt   time.Time `json:"joined_at"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 func (OrganizationMember) TableName() string {

@@ -113,13 +113,60 @@ func (s *Service) resolveTenantLimits(rpm, tpm int) (int, int) {
 	return defaultRPM, defaultTPM
 }
 
-// tenantEffectiveLimits returns the limits that apply to a tenant. The stored
-// tenant value wins when set; otherwise the global tenant default applies.
-func (s *Service) tenantEffectiveLimits(org *model.Organization) (int, int) {
-	if org == nil {
-		return s.resolveTenantLimits(0, 0)
+// orgTrafficLimits loads the enabled tenant override from traffic_orgs. A
+// missing or disabled row resolves to zero, which means inherit.
+func orgTrafficLimits(db *gorm.DB, orgID int64) (int, int, error) {
+	var row model.TrafficOrg
+	err := db.Where("org_id = ? AND enabled = ?", orgID, true).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, 0, nil
 	}
-	return s.resolveTenantLimits(org.RPMLimit, org.TPMLimit)
+	if err != nil {
+		return 0, 0, err
+	}
+	return row.RPM, row.TPM, nil
+}
+
+// userTrafficLimits loads one user-scoped override. orgID zero is the personal
+// account limit; a positive orgID is that organization's member limit.
+func userTrafficLimits(db *gorm.DB, orgID, userID int64) (int, int, error) {
+	var row model.TrafficUser
+	err := db.Where("org_id = ? AND user_id = ? AND enabled = ?", orgID, userID, true).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, 0, nil
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	return row.RPM, row.TPM, nil
+}
+
+func setOrgTrafficLimit(tx *gorm.DB, orgID int64, rpm, tpm int) error {
+	if rpm == 0 && tpm == 0 {
+		return tx.Where("org_id = ?", orgID).Delete(&model.TrafficOrg{}).Error
+	}
+	row := model.TrafficOrg{OrganizationID: orgID, RPM: rpm, TPM: tpm, Enabled: true}
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "org_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"rpm", "tpm", "enabled", "updated_at"}),
+	}).Create(&row).Error
+}
+
+func setUserTrafficLimit(tx *gorm.DB, orgID, userID int64, rpm, tpm int) error {
+	if rpm == 0 && tpm == 0 {
+		return tx.Where("org_id = ? AND user_id = ?", orgID, userID).Delete(&model.TrafficUser{}).Error
+	}
+	row := model.TrafficUser{
+		OrganizationID: orgID,
+		UserID:         userID,
+		RPM:            rpm,
+		TPM:            tpm,
+		Enabled:        true,
+	}
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "org_id"}, {Name: "user_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"rpm", "tpm", "enabled", "updated_at"}),
+	}).Create(&row).Error
 }
 
 // tenantEffectiveLimitsForID loads one tenant's override through the shared
@@ -131,14 +178,18 @@ func (s *Service) tenantEffectiveLimitsForID(orgID int64) (int, int, error) {
 		return rpm, tpm, nil
 	}
 	var org model.Organization
-	if err := s.db.Select("id", "rpm", "tpm").First(&org, orgID).Error; err != nil {
+	if err := s.db.Select("id").First(&org, orgID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return 0, 0, common.ErrInvalidToken
 		}
 		return 0, 0, err
 	}
-	s.limitCache.SetOrg(org.ID, cache.TrafficLimit{RPM: org.RPMLimit, TPM: org.TPMLimit})
-	rpm, tpm := s.tenantEffectiveLimits(&org)
+	overrideRPM, overrideTPM, err := orgTrafficLimits(s.db, orgID)
+	if err != nil {
+		return 0, 0, err
+	}
+	s.limitCache.SetOrg(orgID, cache.TrafficLimit{RPM: overrideRPM, TPM: overrideTPM})
+	rpm, tpm := s.resolveTenantLimits(overrideRPM, overrideTPM)
 	return rpm, tpm, nil
 }
 
@@ -154,34 +205,27 @@ func (s *Service) resolvePersonalLimits(rpm, tpm int) (int, int) {
 	return defaultRPM, defaultTPM
 }
 
-// personalEffectiveLimits returns the limits that apply to a personal account.
-// The stored user value wins when set; otherwise the global personal default
-// applies. This is the account-level personal limit shared by all of the
-// user's personal API keys and does not affect organization API keys.
-func (s *Service) personalEffectiveLimits(user *model.User) (int, int) {
-	if user == nil {
-		return s.resolvePersonalLimits(0, 0)
-	}
-	return s.resolvePersonalLimits(user.RPMLimit, user.TPMLimit)
-}
-
 // personalEffectiveLimitsForUser loads one user's override through the shared
 // cache and resolves the personal account limit. A missing user is an invalid
 // token owner.
 func (s *Service) personalEffectiveLimitsForUser(userID int64) (int, int, error) {
-	if limit, ok := s.limitCache.GetUser(userID); ok {
+	if limit, ok := s.limitCache.GetUser(0, userID); ok {
 		rpm, tpm := s.resolvePersonalLimits(limit.RPM, limit.TPM)
 		return rpm, tpm, nil
 	}
 	var user model.User
-	if err := s.db.Select("id", "rpm", "tpm").First(&user, userID).Error; err != nil {
+	if err := s.db.Select("id").First(&user, userID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return 0, 0, common.ErrInvalidToken
 		}
 		return 0, 0, err
 	}
-	s.limitCache.SetUser(user.ID, cache.TrafficLimit{RPM: user.RPMLimit, TPM: user.TPMLimit})
-	rpm, tpm := s.personalEffectiveLimits(&user)
+	overrideRPM, overrideTPM, err := userTrafficLimits(s.db, 0, userID)
+	if err != nil {
+		return 0, 0, err
+	}
+	s.limitCache.SetUser(0, userID, cache.TrafficLimit{RPM: overrideRPM, TPM: overrideTPM})
+	rpm, tpm := s.resolvePersonalLimits(overrideRPM, overrideTPM)
 	return rpm, tpm, nil
 }
 
@@ -189,15 +233,13 @@ func (s *Service) personalEffectiveLimitsForUser(userID int64) (int, int, error)
 // value is optional and is capped by the tenant limit: when a platform
 // administrator lowers the tenant limit below a stored member limit, the
 // smaller tenant limit takes effect.
-func memberEffectiveLimits(member *model.OrganizationMember, orgRPM, orgTPM int) (int, int) {
+func memberEffectiveLimits(memberRPM, memberTPM, orgRPM, orgTPM int) (int, int) {
 	rpm, tpm := orgRPM, orgTPM
-	if member != nil {
-		if member.RPMLimit > 0 && member.RPMLimit < rpm {
-			rpm = member.RPMLimit
-		}
-		if member.TPMLimit > 0 && member.TPMLimit < tpm {
-			tpm = member.TPMLimit
-		}
+	if memberRPM > 0 && memberRPM < rpm {
+		rpm = memberRPM
+	}
+	if memberTPM > 0 && memberTPM < tpm {
+		tpm = memberTPM
 	}
 	return rpm, tpm
 }
@@ -251,11 +293,20 @@ func (s *Service) AdminTraffic(actor *model.User) (*AdminTrafficView, error) {
 	if actor == nil || !actor.IsStaff() {
 		return nil, common.ErrForbidden
 	}
-	var orgs []model.Organization
-	if err := s.db.Select("id", "name", "status", "rpm", "tpm").
-		Where("status <> ?", model.OrgStatusArchived).
-		Where("(rpm > 0 OR tpm > 0)").
-		Order("name ASC").Find(&orgs).Error; err != nil {
+	type tenantRow struct {
+		ID     int64
+		Name   string
+		Status string
+		RPM    int
+		TPM    int
+	}
+	var orgs []tenantRow
+	if err := s.db.Table("organizations AS o").
+		Select("o.id, o.name, o.status, t.rpm, t.tpm").
+		Joins("JOIN traffic_orgs AS t ON t.org_id = o.id").
+		Where("o.status <> ? AND t.enabled = ? AND (t.rpm > 0 OR t.tpm > 0)",
+			model.OrgStatusArchived, true).
+		Order("o.name ASC").Scan(&orgs).Error; err != nil {
 		return nil, err
 	}
 	type countRow struct {
@@ -275,33 +326,42 @@ func (s *Service) AdminTraffic(actor *model.User) (*AdminTrafficView, error) {
 	}
 	tenants := make([]TenantTrafficView, 0, len(orgs))
 	for i := range orgs {
-		rpm, tpm := s.tenantEffectiveLimits(&orgs[i])
+		rpm, tpm := s.resolveTenantLimits(orgs[i].RPM, orgs[i].TPM)
 		tenants = append(tenants, TenantTrafficView{
 			ID:           orgs[i].ID,
 			Name:         orgs[i].Name,
 			Status:       orgs[i].Status,
 			MemberCount:  memberCounts[orgs[i].ID],
-			RPM:          orgs[i].RPMLimit,
-			TPM:          orgs[i].TPMLimit,
+			RPM:          orgs[i].RPM,
+			TPM:          orgs[i].TPM,
 			EffectiveRPM: rpm,
 			EffectiveTPM: tpm,
 		})
 	}
-	var users []model.User
-	if err := s.db.Select("id", "username", "display_name", "rpm", "tpm").
-		Where("(rpm > 0 OR tpm > 0)").
-		Order("username ASC").Find(&users).Error; err != nil {
+	type userRow struct {
+		ID          int64
+		Username    string
+		DisplayName string
+		RPM         int
+		TPM         int
+	}
+	var users []userRow
+	if err := s.db.Table("users AS u").
+		Select("u.id, u.username, u.display_name, t.rpm, t.tpm").
+		Joins("JOIN traffic_users AS t ON t.user_id = u.id AND t.org_id = 0").
+		Where("t.enabled = ? AND (t.rpm > 0 OR t.tpm > 0)", true).
+		Order("u.username ASC").Scan(&users).Error; err != nil {
 		return nil, err
 	}
 	userViews := make([]UserTrafficView, 0, len(users))
 	for i := range users {
-		rpm, tpm := s.personalEffectiveLimits(&users[i])
+		rpm, tpm := s.resolvePersonalLimits(users[i].RPM, users[i].TPM)
 		userViews = append(userViews, UserTrafficView{
 			UserID:       users[i].ID,
 			Username:     users[i].Username,
 			DisplayName:  users[i].DisplayName,
-			RPM:          users[i].RPMLimit,
-			TPM:          users[i].TPMLimit,
+			RPM:          users[i].RPM,
+			TPM:          users[i].TPM,
 			EffectiveRPM: rpm,
 			EffectiveTPM: tpm,
 		})
@@ -358,14 +418,13 @@ func (s *Service) SetUserTraffic(actor *model.User, userID int64, rpm, tpm int, 
 				"Traffic limits can only be set for personal accounts.",
 				map[string]string{"user_id": "Choose a personal account"})
 		}
-		return tx.Model(&user).Updates(map[string]any{"rpm": rpm, "tpm": tpm}).Error
+		return setUserTrafficLimit(tx, 0, userID, rpm, tpm)
 	})
 	if err != nil {
 		return nil, err
 	}
-	s.limitCache.InvalidateUser(userID)
-	user.RPMLimit, user.TPMLimit = rpm, tpm
-	effectiveRPM, effectiveTPM := s.personalEffectiveLimits(&user)
+	s.limitCache.InvalidateUser(0, userID)
+	effectiveRPM, effectiveTPM := s.resolvePersonalLimits(rpm, tpm)
 	s.audit.Record(actor, nil, "traffic.user_set", "user", common.Itoa(userID), map[string]any{
 		"rpm": rpm, "tpm": tpm, "effective_rpm": effectiveRPM, "effective_tpm": effectiveTPM,
 	}, meta)
@@ -410,13 +469,7 @@ func (s *Service) SetTenantTraffic(actor *model.User, orgID int64, rpm, tpm int,
 	if err := validateTenantTrafficLimits(rpm, tpm); err != nil {
 		return nil, err
 	}
-	effectiveRPM, effectiveTPM := rpm, tpm
-	if effectiveRPM == 0 {
-		effectiveRPM = s.settings.TenantDefaultRPM()
-	}
-	if effectiveTPM == 0 {
-		effectiveTPM = s.settings.TenantDefaultTPM()
-	}
+	effectiveRPM, effectiveTPM := s.resolveTenantLimits(rpm, tpm)
 	var org model.Organization
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&org, orgID).Error; err != nil {
@@ -425,13 +478,12 @@ func (s *Service) SetTenantTraffic(actor *model.User, orgID int64, rpm, tpm int,
 			}
 			return err
 		}
-		return tx.Model(&org).Updates(map[string]any{"rpm": rpm, "tpm": tpm}).Error
+		return setOrgTrafficLimit(tx, orgID, rpm, tpm)
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.limitCache.InvalidateOrg(orgID)
-	org.RPMLimit, org.TPMLimit = rpm, tpm
 	s.audit.Record(actor, &orgID, "traffic.tenant_set", "organization", common.Itoa(orgID), map[string]any{
 		"rpm": rpm, "tpm": tpm, "effective_rpm": effectiveRPM, "effective_tpm": effectiveTPM,
 	}, meta)
@@ -462,10 +514,14 @@ func (s *Service) OrgTraffic(userID, orgID int64) (*OrgTrafficView, error) {
 		return nil, err
 	}
 	var org model.Organization
-	if err := s.db.Select("id", "name", "rpm", "tpm").First(&org, orgID).Error; err != nil {
+	if err := s.db.Select("id", "name").First(&org, orgID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, common.ErrNotFound
 		}
+		return nil, err
+	}
+	overrideRPM, overrideTPM, err := orgTrafficLimits(s.db, orgID)
+	if err != nil {
 		return nil, err
 	}
 	canManage := model.OrgRoleRank(actorMember.Role) >= model.OrgRoleRank(model.OrgRoleAdmin)
@@ -473,7 +529,7 @@ func (s *Service) OrgTraffic(userID, orgID int64) (*OrgTrafficView, error) {
 	if !canManage {
 		onlyUserID = userID
 	}
-	rpm, tpm := s.tenantEffectiveLimits(&org)
+	rpm, tpm := s.resolveTenantLimits(overrideRPM, overrideTPM)
 	members, err := s.memberTrafficViews(orgID, onlyUserID, rpm, tpm, true)
 	if err != nil {
 		return nil, err
@@ -481,8 +537,8 @@ func (s *Service) OrgTraffic(userID, orgID int64) (*OrgTrafficView, error) {
 	return &OrgTrafficView{
 		OrganizationID: org.ID,
 		Name:           org.Name,
-		RPM:            org.RPMLimit,
-		TPM:            org.TPMLimit,
+		RPM:            overrideRPM,
+		TPM:            overrideTPM,
 		EffectiveRPM:   rpm,
 		EffectiveTPM:   tpm,
 		CanManage:      canManage,
@@ -501,11 +557,12 @@ func (s *Service) memberTrafficViews(orgID, onlyUserID int64, orgRPM, orgTPM int
 	}
 	var rows []row
 	query := s.db.Table("organization_members AS m").
-		Select("m.user_id, u.username, u.display_name, m.role, m.rpm, m.tpm").
+		Select("m.user_id, u.username, u.display_name, m.role, COALESCE(t.rpm, 0) AS rpm, COALESCE(t.tpm, 0) AS tpm").
 		Joins("JOIN users AS u ON u.id = m.user_id").
+		Joins("LEFT JOIN traffic_users AS t ON t.org_id = m.organization_id AND t.user_id = m.user_id AND t.enabled = TRUE").
 		Where("m.organization_id = ? AND m.status = ?", orgID, model.MemberStatusActive)
 	if configuredOnly {
-		query = query.Where("(m.rpm > 0 OR m.tpm > 0)")
+		query = query.Where("(COALESCE(t.rpm, 0) > 0 OR COALESCE(t.tpm, 0) > 0)")
 	}
 	if onlyUserID > 0 {
 		query = query.Where("m.user_id = ?", onlyUserID)
@@ -516,13 +573,7 @@ func (s *Service) memberTrafficViews(orgID, onlyUserID int64, orgRPM, orgTPM int
 	}
 	views := make([]MemberTrafficView, 0, len(rows))
 	for _, item := range rows {
-		rpm, tpm := orgRPM, orgTPM
-		if item.RPM > 0 && item.RPM < rpm {
-			rpm = item.RPM
-		}
-		if item.TPM > 0 && item.TPM < tpm {
-			tpm = item.TPM
-		}
+		rpm, tpm := memberEffectiveLimits(item.RPM, item.TPM, orgRPM, orgTPM)
 		views = append(views, MemberTrafficView{
 			UserID:       item.UserID,
 			Username:     item.Username,
@@ -563,13 +614,11 @@ func (s *Service) SetMemberTraffic(actor *model.User, orgID, targetUserID int64,
 		}
 		// Recompute the tenant limit inside the transaction so a concurrent
 		// tenant update cannot slip past the member check.
-		limitRPM, limitTPM := s.settings.TenantDefaultRPM(), s.settings.TenantDefaultTPM()
-		if org.RPMLimit > 0 {
-			limitRPM = org.RPMLimit
+		overrideRPM, overrideTPM, err := orgTrafficLimits(tx, orgID)
+		if err != nil {
+			return err
 		}
-		if org.TPMLimit > 0 {
-			limitTPM = org.TPMLimit
-		}
+		limitRPM, limitTPM := s.resolveTenantLimits(overrideRPM, overrideTPM)
 		if rpm > limitRPM || tpm > limitTPM {
 			return memberTrafficError()
 		}
@@ -582,7 +631,7 @@ func (s *Service) SetMemberTraffic(actor *model.User, orgID, targetUserID int64,
 			}
 			return err
 		}
-		if err := tx.Model(&member).Updates(map[string]any{"rpm": rpm, "tpm": tpm}).Error; err != nil {
+		if err := setUserTrafficLimit(tx, orgID, targetUserID, rpm, tpm); err != nil {
 			return err
 		}
 		orgRPM, orgTPM = limitRPM, limitTPM
@@ -591,6 +640,7 @@ func (s *Service) SetMemberTraffic(actor *model.User, orgID, targetUserID int64,
 	if err != nil {
 		return nil, err
 	}
+	s.limitCache.InvalidateUser(orgID, targetUserID)
 	s.audit.Record(actor, &orgID, "traffic.member_set", "user", common.Itoa(targetUserID), map[string]any{
 		"rpm": rpm, "tpm": tpm,
 	}, meta)
@@ -616,10 +666,14 @@ func (s *Service) tokenTrafficCaps(scope string, owner, memberUserID int64) (int
 		return rpm, tpm, nil
 	case model.ResourceScopeOrg:
 		var org model.Organization
-		if err := s.db.Select("id", "rpm", "tpm").First(&org, owner).Error; err != nil {
+		if err := s.db.Select("id").First(&org, owner).Error; err != nil {
 			return 0, 0, err
 		}
-		orgRPM, orgTPM := s.tenantEffectiveLimits(&org)
+		overrideRPM, overrideTPM, err := orgTrafficLimits(s.db, owner)
+		if err != nil {
+			return 0, 0, err
+		}
+		orgRPM, orgTPM := s.resolveTenantLimits(overrideRPM, overrideTPM)
 		var member model.OrganizationMember
 		if err := s.db.Where("organization_id = ? AND user_id = ? AND status = ?",
 			owner, memberUserID, model.MemberStatusActive).First(&member).Error; err != nil {
@@ -628,7 +682,11 @@ func (s *Service) tokenTrafficCaps(scope string, owner, memberUserID int64) (int
 			}
 			return 0, 0, err
 		}
-		rpm, tpm := memberEffectiveLimits(&member, orgRPM, orgTPM)
+		memberRPM, memberTPM, err := userTrafficLimits(s.db, owner, memberUserID)
+		if err != nil {
+			return 0, 0, err
+		}
+		rpm, tpm := memberEffectiveLimits(memberRPM, memberTPM, orgRPM, orgTPM)
 		return rpm, tpm, nil
 	default:
 		return 0, 0, common.ErrInvalidToken

@@ -136,7 +136,11 @@ func (s *Service) checkCallRateLimits(token *model.APIToken, plan *ChargePlan, t
 		tenantBase := "org:" + orgID
 		memberBase := tenantBase + ":user:" + memberUserID
 		tokenBase := memberBase + ":token:" + tokenID
-		memberRPM, memberTPM := memberEffectiveLimits(member, tenantRPM, tenantTPM)
+		memberOverrideRPM, memberOverrideTPM, err := userTrafficLimits(s.db, token.OrganizationID, member.UserID)
+		if err != nil {
+			return err
+		}
+		memberRPM, memberTPM := memberEffectiveLimits(memberOverrideRPM, memberOverrideTPM, tenantRPM, tenantTPM)
 		rpm, tpm := effectiveTokenLimits(traffic, memberRPM, memberTPM)
 		checks := callRateLayer(tenantBase, tenantRPM, tenantTPM, tokens, false)
 		checks = append(checks, callRateLayer(memberBase, memberRPM, memberTPM, tokens, true)...)

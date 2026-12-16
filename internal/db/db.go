@@ -128,7 +128,9 @@ func Migrate(gdb *gorm.DB) error {
 		&model.SmartRouteTarget{},
 		&model.ModelRoutingPolicy{},
 		&model.APIToken{},
-		&model.TokenTraffic{},
+		&model.TrafficOrg{},
+		&model.TrafficUser{},
+		&model.TrafficToken{},
 		&model.ModelProbe{},
 		&model.SystemMetric{},
 		&model.QuotaAllocation{},
@@ -145,7 +147,7 @@ func Migrate(gdb *gorm.DB) error {
 	if err := migrateMemberQuotas(gdb); err != nil {
 		return err
 	}
-	if err := migrateTokenTraffic(gdb); err != nil {
+	if err := migrateTrafficTables(gdb); err != nil {
 		return err
 	}
 	if err := migrateRetiredTokenColumns(gdb); err != nil {
@@ -177,44 +179,172 @@ func Migrate(gdb *gorm.DB) error {
 	return nil
 }
 
-// migrateTokenTraffic moves per-key limits out of api_tokens. The limits now
-// live in token_traffic, which the traffic-control pages edit directly, so the
-// legacy columns are copied once and then removed. A fresh database has no
-// legacy columns and skips the migration.
-func migrateTokenTraffic(gdb *gorm.DB) error {
-	if err := gdb.Exec(`ALTER TABLE token_traffic DROP COLUMN IF EXISTS daily_limit`).Error; err != nil {
-		return fmt.Errorf("drop legacy token traffic daily limit: %w", err)
+// migrateTrafficTables consolidates every legacy RPM/TPM column into the three
+// dedicated traffic tables:
+//
+//	traffic_orgs   <- organizations.rpm, organizations.tpm
+//	traffic_users  <- organization_members.rpm/tpm (org_id > 0) and users.rpm/tpm (org_id = 0)
+//	traffic_tokens <- token_traffic and legacy api_tokens.rpm/tpm
+//
+// Rows are copied only when at least one limit is positive, matching the
+// "zero inherits" rule, and all legacy columns/tables are removed after the
+// copy. Every step checks the current schema first so restarting the server or
+// starting from a fresh database is a no-op.
+func migrateTrafficTables(gdb *gorm.DB) error {
+	return gdb.Transaction(func(tx *gorm.DB) error {
+		if err := migrateLegacyTokenTraffic(tx); err != nil {
+			return err
+		}
+		if err := migrateLegacyOrganizationTraffic(tx); err != nil {
+			return err
+		}
+		if err := migrateLegacyUserTraffic(tx); err != nil {
+			return err
+		}
+		return migrateLegacyMemberTraffic(tx)
+	})
+}
+
+func tableExists(tx *gorm.DB, table string) (bool, error) {
+	var count int64
+	if err := tx.Raw(`SELECT COUNT(*) FROM information_schema.tables
+		WHERE table_schema = current_schema() AND table_name = ?`, table).Scan(&count).Error; err != nil {
+		return false, err
 	}
-	if err := gdb.Exec(`DELETE FROM token_traffic WHERE rpm = 0 AND tpm = 0`).Error; err != nil {
-		return fmt.Errorf("clear empty token traffic rules: %w", err)
+	return count > 0, nil
+}
+
+func tableColumns(tx *gorm.DB, table string, columns ...string) (int64, error) {
+	var count int64
+	err := tx.Raw(`SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = ? AND column_name IN ?`,
+		table, columns).Scan(&count).Error
+	return count, err
+}
+
+func migrateLegacyTokenTraffic(tx *gorm.DB) error {
+	hasTokenTraffic, err := tableExists(tx, "token_traffic")
+	if err != nil {
+		return fmt.Errorf("inspect legacy token traffic table: %w", err)
 	}
-	var legacyColumns int64
-	if err := gdb.Raw(`SELECT COUNT(*) FROM information_schema.columns
-		WHERE table_schema = current_schema() AND table_name = 'api_tokens'
-		  AND column_name IN ('rpm', 'tpm', 'daily_limit')`).Scan(&legacyColumns).Error; err != nil {
+	if hasTokenTraffic {
+		if err := tx.Exec(`INSERT INTO traffic_tokens
+			(org_id, user_id, token_id, rpm, tpm, enabled, created_at, updated_at)
+			SELECT t.organization_id, t.user_id, tt.token_id, tt.rpm, tt.tpm, TRUE,
+			       COALESCE(tt.updated_at, NOW()), COALESCE(tt.updated_at, NOW())
+			FROM token_traffic AS tt
+			JOIN api_tokens AS t ON t.id = tt.token_id
+			WHERE tt.rpm > 0 OR tt.tpm > 0
+			ON CONFLICT (token_id) DO NOTHING`).Error; err != nil {
+			return fmt.Errorf("migrate token traffic table: %w", err)
+		}
+		if err := tx.Exec(`DROP TABLE token_traffic`).Error; err != nil {
+			return fmt.Errorf("drop legacy token traffic table: %w", err)
+		}
+	}
+
+	legacyColumns, err := tableColumns(tx, "api_tokens", "rpm", "tpm", "daily_limit")
+	if err != nil {
 		return fmt.Errorf("inspect legacy token traffic schema: %w", err)
 	}
-	if legacyColumns == 0 {
-		return nil
-	}
-	return gdb.Transaction(func(tx *gorm.DB) error {
-		statements := []string{
-			`INSERT INTO token_traffic (token_id, rpm, tpm, updated_at)
-			 SELECT id, rpm, tpm, NOW() FROM api_tokens
-			 WHERE rpm > 0 OR tpm > 0
-			 ON CONFLICT (token_id) DO NOTHING`,
-			`ALTER TABLE api_tokens
-			 DROP COLUMN IF EXISTS rpm,
-			 DROP COLUMN IF EXISTS tpm,
-			 DROP COLUMN IF EXISTS daily_limit`,
+	if legacyColumns > 0 {
+		limitColumns, err := tableColumns(tx, "api_tokens", "rpm", "tpm")
+		if err != nil {
+			return fmt.Errorf("inspect legacy token limit columns: %w", err)
 		}
-		for _, statement := range statements {
-			if err := tx.Exec(statement).Error; err != nil {
-				return fmt.Errorf("migrate token traffic: %w", err)
+		if limitColumns == 2 {
+			if err := tx.Exec(`INSERT INTO traffic_tokens
+				(org_id, user_id, token_id, rpm, tpm, enabled, created_at, updated_at)
+				SELECT organization_id, user_id, id, rpm, tpm, TRUE, NOW(), NOW()
+				FROM api_tokens
+				WHERE rpm > 0 OR tpm > 0
+				ON CONFLICT (token_id) DO NOTHING`).Error; err != nil {
+				return fmt.Errorf("migrate api token traffic columns: %w", err)
 			}
 		}
-		return nil
-	})
+		if err := tx.Exec(`ALTER TABLE api_tokens
+			DROP COLUMN IF EXISTS rpm,
+			DROP COLUMN IF EXISTS tpm,
+			DROP COLUMN IF EXISTS daily_limit`).Error; err != nil {
+			return fmt.Errorf("drop legacy api token traffic columns: %w", err)
+		}
+	}
+	return nil
+}
+
+func migrateLegacyOrganizationTraffic(tx *gorm.DB) error {
+	columns, err := tableColumns(tx, "organizations", "rpm", "tpm")
+	if err != nil {
+		return fmt.Errorf("inspect legacy organization traffic schema: %w", err)
+	}
+	if columns > 0 {
+		if columns == 2 {
+			if err := tx.Exec(`INSERT INTO traffic_orgs
+				(org_id, rpm, tpm, enabled, created_at, updated_at)
+				SELECT id, rpm, tpm, TRUE, NOW(), NOW()
+				FROM organizations
+				WHERE rpm > 0 OR tpm > 0
+				ON CONFLICT (org_id) DO NOTHING`).Error; err != nil {
+				return fmt.Errorf("migrate organization traffic columns: %w", err)
+			}
+		}
+		if err := tx.Exec(`ALTER TABLE organizations
+			DROP COLUMN IF EXISTS rpm,
+			DROP COLUMN IF EXISTS tpm`).Error; err != nil {
+			return fmt.Errorf("drop legacy organization traffic columns: %w", err)
+		}
+	}
+	return nil
+}
+
+func migrateLegacyUserTraffic(tx *gorm.DB) error {
+	columns, err := tableColumns(tx, "users", "rpm", "tpm")
+	if err != nil {
+		return fmt.Errorf("inspect legacy user traffic schema: %w", err)
+	}
+	if columns > 0 {
+		if columns == 2 {
+			if err := tx.Exec(`INSERT INTO traffic_users
+				(org_id, user_id, rpm, tpm, enabled, created_at, updated_at)
+				SELECT 0, id, rpm, tpm, TRUE, NOW(), NOW()
+				FROM users
+				WHERE rpm > 0 OR tpm > 0
+				ON CONFLICT (org_id, user_id) DO NOTHING`).Error; err != nil {
+				return fmt.Errorf("migrate user traffic columns: %w", err)
+			}
+		}
+		if err := tx.Exec(`ALTER TABLE users
+			DROP COLUMN IF EXISTS rpm,
+			DROP COLUMN IF EXISTS tpm`).Error; err != nil {
+			return fmt.Errorf("drop legacy user traffic columns: %w", err)
+		}
+	}
+	return nil
+}
+
+func migrateLegacyMemberTraffic(tx *gorm.DB) error {
+	columns, err := tableColumns(tx, "organization_members", "rpm", "tpm")
+	if err != nil {
+		return fmt.Errorf("inspect legacy member traffic schema: %w", err)
+	}
+	if columns > 0 {
+		if columns == 2 {
+			if err := tx.Exec(`INSERT INTO traffic_users
+				(org_id, user_id, rpm, tpm, enabled, created_at, updated_at)
+				SELECT organization_id, user_id, rpm, tpm, TRUE, NOW(), NOW()
+				FROM organization_members
+				WHERE organization_id > 0 AND (rpm > 0 OR tpm > 0)
+				ON CONFLICT (org_id, user_id) DO NOTHING`).Error; err != nil {
+				return fmt.Errorf("migrate member traffic columns: %w", err)
+			}
+		}
+		if err := tx.Exec(`ALTER TABLE organization_members
+			DROP COLUMN IF EXISTS rpm,
+			DROP COLUMN IF EXISTS tpm`).Error; err != nil {
+			return fmt.Errorf("drop legacy member traffic columns: %w", err)
+		}
+	}
+	return nil
 }
 
 // migrateRetiredTokenColumns drops columns retired from api_tokens: the

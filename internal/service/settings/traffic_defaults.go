@@ -15,34 +15,54 @@ func (s *Service) validateTrafficDefaults(tenantRPM, tenantTPM, userRPM, userTPM
 		field string
 		query *gorm.DB
 	}{
-		{"tenant_default_rpm", s.db.Table("organization_members AS m").
-			Joins("JOIN organizations AS o ON o.id = m.organization_id").
-			Where("m.status = ? AND o.status <> ? AND o.rpm = 0 AND m.rpm > ?",
-				model.MemberStatusActive, model.OrgStatusArchived, tenantRPM)},
-		{"tenant_default_tpm", s.db.Table("organization_members AS m").
-			Joins("JOIN organizations AS o ON o.id = m.organization_id").
-			Where("m.status = ? AND o.status <> ? AND o.tpm = 0 AND m.tpm > ?",
-				model.MemberStatusActive, model.OrgStatusArchived, tenantTPM)},
-		{"tenant_default_rpm", s.db.Table("token_traffic AS tt").
+		{"tenant_default_rpm", s.db.Table("traffic_users AS tu").
+			Joins("JOIN organization_members AS m ON m.organization_id = tu.org_id AND m.user_id = tu.user_id").
+			Joins("JOIN organizations AS o ON o.id = tu.org_id").
+			Where("tu.org_id > 0 AND tu.enabled = ? AND m.status = ? AND o.status <> ? AND tu.rpm > ?",
+				true, model.MemberStatusActive, model.OrgStatusArchived, tenantRPM).
+			Where(`NOT EXISTS (
+				SELECT 1 FROM traffic_orgs AS tro
+				WHERE tro.org_id = o.id AND tro.enabled = ? AND tro.rpm > 0)`, true)},
+		{"tenant_default_tpm", s.db.Table("traffic_users AS tu").
+			Joins("JOIN organization_members AS m ON m.organization_id = tu.org_id AND m.user_id = tu.user_id").
+			Joins("JOIN organizations AS o ON o.id = tu.org_id").
+			Where("tu.org_id > 0 AND tu.enabled = ? AND m.status = ? AND o.status <> ? AND tu.tpm > ?",
+				true, model.MemberStatusActive, model.OrgStatusArchived, tenantTPM).
+			Where(`NOT EXISTS (
+				SELECT 1 FROM traffic_orgs AS tro
+				WHERE tro.org_id = o.id AND tro.enabled = ? AND tro.tpm > 0)`, true)},
+		{"tenant_default_rpm", s.db.Table("traffic_tokens AS tt").
 			Joins("JOIN api_tokens AS t ON t.id = tt.token_id").
 			Joins("JOIN organizations AS o ON o.id = t.organization_id").
-			Where("o.status <> ? AND o.rpm = 0 AND tt.rpm > ?",
-				model.OrgStatusArchived, tenantRPM)},
-		{"tenant_default_tpm", s.db.Table("token_traffic AS tt").
+			Where("tt.enabled = ? AND o.status <> ? AND tt.rpm > ?",
+				true, model.OrgStatusArchived, tenantRPM).
+			Where(`NOT EXISTS (
+				SELECT 1 FROM traffic_orgs AS tro
+				WHERE tro.org_id = o.id AND tro.enabled = ? AND tro.rpm > 0)`, true)},
+		{"tenant_default_tpm", s.db.Table("traffic_tokens AS tt").
 			Joins("JOIN api_tokens AS t ON t.id = tt.token_id").
 			Joins("JOIN organizations AS o ON o.id = t.organization_id").
-			Where("o.status <> ? AND o.tpm = 0 AND tt.tpm > ?",
-				model.OrgStatusArchived, tenantTPM)},
+			Where("tt.enabled = ? AND o.status <> ? AND tt.tpm > ?",
+				true, model.OrgStatusArchived, tenantTPM).
+			Where(`NOT EXISTS (
+				SELECT 1 FROM traffic_orgs AS tro
+				WHERE tro.org_id = o.id AND tro.enabled = ? AND tro.tpm > 0)`, true)},
 		// A personal user with an explicit limit keeps it when the global
 		// default changes, so only keys of users without one are checked.
-		{"user_default_rpm", s.db.Table("token_traffic AS tt").
+		{"user_default_rpm", s.db.Table("traffic_tokens AS tt").
 			Joins("JOIN api_tokens AS t ON t.id = tt.token_id").
 			Joins("JOIN users AS u ON u.id = t.user_id").
-			Where("t.organization_id = 0 AND COALESCE(u.rpm, 0) = 0 AND tt.rpm > ?", userRPM)},
-		{"user_default_tpm", s.db.Table("token_traffic AS tt").
+			Where("t.organization_id = 0 AND tt.enabled = ? AND tt.rpm > ?", true, userRPM).
+			Where(`NOT EXISTS (
+				SELECT 1 FROM traffic_users AS tu
+				WHERE tu.org_id = 0 AND tu.user_id = t.user_id AND tu.enabled = ? AND tu.rpm > 0)`, true)},
+		{"user_default_tpm", s.db.Table("traffic_tokens AS tt").
 			Joins("JOIN api_tokens AS t ON t.id = tt.token_id").
 			Joins("JOIN users AS u ON u.id = t.user_id").
-			Where("t.organization_id = 0 AND COALESCE(u.tpm, 0) = 0 AND tt.tpm > ?", userTPM)},
+			Where("t.organization_id = 0 AND tt.enabled = ? AND tt.tpm > ?", true, userTPM).
+			Where(`NOT EXISTS (
+				SELECT 1 FROM traffic_users AS tu
+				WHERE tu.org_id = 0 AND tu.user_id = t.user_id AND tu.enabled = ? AND tu.tpm > 0)`, true)},
 	}
 	for _, check := range checks {
 		var conflicts int64
