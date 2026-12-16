@@ -612,14 +612,13 @@ func TestLLMPlatformChannelsAndTokens(t *testing.T) {
 	require.NoError(t, e.db.Where("action = ? AND target_id = ?", "channel.create", fmt.Sprintf("%d", platformChannel.ID)).First(&auditEntry).Error)
 	require.NotContains(t, auditEntry.Metadata, "sk-platform", "upstream API keys must never be written to the audit log")
 
-	created, err := e.llm.CreateToken(owner, orgA.ID, service.TokenInput{Name: "Tenant key", RPM: 5, DailyLimit: 10}, testMeta)
+	created, err := e.llm.CreateToken(owner, orgA.ID, service.TokenInput{Name: "Tenant key", RPM: 5}, testMeta)
 	require.NoError(t, err)
 	require.NotEmpty(t, created.Key)
 	require.NotContains(t, created.Token.KeyPrefix, created.Key)
 	require.Equal(t, orgA.ID, created.Token.OrganizationID, "organization tokens record their organization")
 	require.Equal(t, owner.ID, created.Token.UserID, "organization tokens record their creator")
 	require.Equal(t, owner.Username, created.Token.UserName)
-	require.Equal(t, owner.ID, created.Token.BillingUserID, "billing falls back to the creator")
 	require.Zero(t, created.Token.UnitID, "a creator without a department records no unit")
 
 	resolved, err := e.llm.ResolveToken(created.Key)
@@ -676,33 +675,12 @@ func TestLLMPlatformChannelsAndTokens(t *testing.T) {
 	require.NoError(t, e.db.Model(&model.APIToken{}).Where("id = ?", throwaway.Token.ID).Count(&deletedCount).Error)
 	require.Zero(t, deletedCount)
 
-	platformToken, err := e.llm.CreateToken(e.platformAdmin, 0, service.TokenInput{
-		Name: "Platform free", RPM: 2, DailyLimit: 3, Free: true,
-	}, testMeta)
-	require.NoError(t, err)
-	require.True(t, platformToken.Token.Free)
-
-	// Legacy trial keys are inert: trial access now comes from the public
-	// trial page, which enforces the sign-in rule from the operations settings.
-	require.NoError(t, e.db.Model(&model.APIToken{}).Where("id = ?", platformToken.Token.ID).Update("trial", true).Error)
-	_, err = e.llm.ResolveToken(platformToken.Key)
-	requireCode(t, err, "invalid_token")
-
-	_, err = e.llm.CreateToken(owner, orgA.ID, service.TokenInput{Name: "Org free", Free: true}, testMeta)
-	requireCode(t, err, "invalid_free_token")
-
 	result, err := e.llm.Chat(context.Background(), channel, item, []service.ChatMessage{{Role: "user", Content: "ping"}}, 64)
 	require.NoError(t, err)
 	require.Equal(t, "pong", result.Content)
 	require.Equal(t, 4, result.Usage.TotalTokens)
 	require.Equal(t, "Bearer sk-platform", gotAuth)
 	require.Equal(t, "platform-model", gotModel)
-
-	limited, err := e.llm.CreateToken(owner, orgA.ID, service.TokenInput{Name: "Limited", DailyLimit: 2}, testMeta)
-	require.NoError(t, err)
-	require.NoError(t, e.llm.ConsumeToken(limited.Token.ID))
-	require.NoError(t, e.llm.ConsumeToken(limited.Token.ID))
-	requireCode(t, e.llm.ConsumeToken(limited.Token.ID), "token_quota_exceeded")
 
 	require.NoError(t, e.llm.DeleteToken(owner, orgA.ID, created.Token.ID, testMeta))
 	_, err = e.llm.ResolveToken(created.Key)
@@ -1024,17 +1002,31 @@ func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, e.admin.AddMember(e.platformAdmin, org.ID, member.ID, model.OrgRoleMember, &childUnit.ID, testMeta))
 
-	// An organization token records the organization, the creator, and the
-	// creator's department, and bills to the creator by default.
+	// An organization token exposes the creator's current department without
+	// storing it, so moving the creator updates the token view.
 	unitAdmin := e.register(t, "billingunitadmin")
 	require.NoError(t, e.admin.AddMember(e.platformAdmin, org.ID, unitAdmin.ID, model.OrgRoleAdmin, &childUnit.ID, testMeta))
 	unitToken, err := e.llm.CreateToken(unitAdmin, org.ID, service.TokenInput{Name: "Department key"}, testMeta)
 	require.NoError(t, err)
 	require.Equal(t, org.ID, unitToken.Token.OrganizationID)
 	require.Equal(t, unitAdmin.ID, unitToken.Token.UserID)
-	require.Equal(t, childUnit.ID, unitToken.Token.UnitID, "the creator's department is recorded on the token")
+	require.Equal(t, childUnit.ID, unitToken.Token.UnitID, "the token view derives the creator's current department")
+	require.Equal(t, childUnit.Code, unitToken.Token.UnitCode)
 	require.Equal(t, childUnit.Name, unitToken.Token.UnitName)
-	require.Equal(t, unitAdmin.ID, unitToken.Token.BillingUserID)
+	require.NoError(t, e.orgs.SetMemberUnit(owner, org.ID, unitAdmin.ID, &parentUnit.ID, testMeta))
+	tokens, err := e.llm.ListOrgTokens(unitAdmin, org.ID, true)
+	require.NoError(t, err)
+	require.Len(t, tokens, 1)
+	require.Equal(t, parentUnit.ID, tokens[0].UnitID, "moving the creator updates the derived department")
+	require.Equal(t, parentUnit.Code, tokens[0].UnitCode)
+	require.Equal(t, parentUnit.Name, tokens[0].UnitName)
+	require.NoError(t, e.orgs.SetMemberUnit(owner, org.ID, unitAdmin.ID, nil, testMeta))
+	tokens, err = e.llm.ListOrgTokens(unitAdmin, org.ID, true)
+	require.NoError(t, err)
+	require.Len(t, tokens, 1)
+	require.Zero(t, tokens[0].UnitID, "removing the creator's department clears the derived unit")
+	require.Empty(t, tokens[0].UnitCode)
+	require.Empty(t, tokens[0].UnitName)
 	require.NoError(t, e.llm.DeleteToken(unitAdmin, org.ID, unitToken.Token.ID, testMeta))
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1055,20 +1047,20 @@ func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	linkModels(t, e, platformChannel, platformModel.ID)
 
 	resolvedItem, _, err := e.llm.ResolveTokenModel(&model.APIToken{
-		Scope: model.ResourceScopePlatform, UserID: e.platformAdmin.ID, Status: model.TokenStatusActive,
+		UserID: e.platformAdmin.ID, Status: model.TokenStatusActive,
 	}, "billing-model")
 	require.NoError(t, err)
 	require.Equal(t, platformModel.ID, resolvedItem.ID)
 
 	// An organization token without an assigned allowance cannot start a paid
 	// request, even before the wallet is funded.
-	orgToken, err := e.llm.CreateToken(owner, org.ID, service.TokenInput{
-		Name: "Org paid", BillingUserID: member.ID, RPM: 100, DailyLimit: 100,
+	orgToken, err := e.llm.CreateToken(member, org.ID, service.TokenInput{
+		Name: "Org paid", RPM: 100,
 	}, testMeta)
 	require.NoError(t, err)
 	orgResolved, err := e.llm.ResolveToken(orgToken.Key)
 	require.NoError(t, err)
-	require.Equal(t, member.ID, orgResolved.BillingUserID)
+	require.Equal(t, member.ID, orgResolved.UserID)
 	_, err = e.llm.PrepareCharge(orgResolved, resolvedItem, 1)
 	requireCode(t, err, "member_quota_not_assigned")
 
@@ -1098,7 +1090,7 @@ func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	require.Equal(t, service.BillingSourceOrgBalance, plan.Source)
 	require.NotNil(t, plan.Member)
 	require.True(t, plan.Capped)
-	require.Equal(t, member.ID, plan.BillingUserID)
+	require.Equal(t, member.ID, plan.Member.UserID)
 
 	// 100k prompt tokens at 10 CNY/M plus 30k completion tokens at 30 CNY/M = 1.9 CNY.
 	cost := e.llm.CostMicros(resolvedItem, service.ChatUsage{PromptTokens: 100000, CompletionTokens: 30000})
@@ -1315,17 +1307,6 @@ func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	_, err = e.llm.ResolveUserToken(member.ID, restrictedToken.Token.ID)
 	requireCode(t, err, "invalid_token")
 
-	// Free organization tokens never debit the organization.
-	_, err = e.llm.CreateToken(owner, org.ID, service.TokenInput{Name: "Free", Free: true}, testMeta)
-	requireCode(t, err, "invalid_free_token")
-	freeToken, err := e.llm.CreateToken(e.platformAdmin, 0, service.TokenInput{Name: "Platform free", Free: true}, testMeta)
-	require.NoError(t, err)
-	freeResolved, err := e.llm.ResolveToken(freeToken.Key)
-	require.NoError(t, err)
-	freePlan, err := e.llm.PrepareCharge(freeResolved, resolvedItem, service.MicrosPerCNY)
-	require.NoError(t, err)
-	require.Equal(t, service.BillingSourceFree, freePlan.Source)
-	require.NoError(t, e.llm.SettleCharge(freeResolved, freePlan, resolvedItem, service.ChatUsage{PromptTokens: 100000, CompletionTokens: 0}, service.CallTrace{}))
 	require.NoError(t, e.db.First(&storedOrg, org.ID).Error)
 	require.Equal(t, int64(9*service.MicrosPerCNY), storedOrg.BalanceMicros)
 }
@@ -1358,7 +1339,7 @@ func TestModelSchedulingSelectsChannel(t *testing.T) {
 	require.NoError(t, err)
 
 	token := &model.APIToken{
-		Scope: model.ResourceScopePlatform, UserID: e.platformAdmin.ID,
+		UserID: e.platformAdmin.ID,
 		Status: model.TokenStatusActive,
 	}
 	schedule := func(strategy string, channels []service.SchedulingChannelInput) {
@@ -1530,7 +1511,7 @@ func TestSmartRouteFallsBackAcrossTargets(t *testing.T) {
 	require.Equal(t, primary.ID, route.Targets[0].ModelID, "targets keep administrator priority order")
 
 	token := &model.APIToken{
-		Scope: model.ResourceScopePlatform, UserID: e.platformAdmin.ID,
+		UserID: e.platformAdmin.ID,
 		Status: model.TokenStatusActive, AllowedModels: `["auto-route"]`,
 	}
 	items, routeName, err := e.llm.ResolveTokenModels(token, "auto-route")
@@ -1543,7 +1524,7 @@ func TestSmartRouteFallsBackAcrossTargets(t *testing.T) {
 	// Allowing a concrete model does not permit the alias, and allowing the
 	// alias does not leak a model the token was not granted.
 	restricted := &model.APIToken{
-		Scope: model.ResourceScopePlatform, UserID: e.platformAdmin.ID,
+		UserID: e.platformAdmin.ID,
 		Status: model.TokenStatusActive, AllowedModels: `["route-primary"]`,
 	}
 	_, _, err = e.llm.ResolveTokenModels(restricted, "auto-route")
@@ -1677,7 +1658,7 @@ func TestSmartRouteStrategies(t *testing.T) {
 	weights := map[int64]int{dear.ID: 1, mid.ID: 1, cheap.ID: 1000}
 
 	token := &model.APIToken{
-		Scope: model.ResourceScopePlatform, UserID: e.platformAdmin.ID,
+		UserID: e.platformAdmin.ID,
 		Status: model.TokenStatusActive, AllowedModels: `["multi-route"]`,
 	}
 	resolve := func() []int64 {
@@ -1767,8 +1748,8 @@ func TestMemberQuotaIsAHardCap(t *testing.T) {
 	require.NoError(t, err)
 	linkModels(t, e, channel, item.ID)
 
-	orgToken, err := e.llm.CreateToken(owner, org.ID, service.TokenInput{
-		Name: "Cap key", BillingUserID: member.ID,
+	orgToken, err := e.llm.CreateToken(member, org.ID, service.TokenInput{
+		Name: "Cap key",
 	}, testMeta)
 	require.NoError(t, err)
 	token, err := e.llm.ResolveToken(orgToken.Key)
@@ -1869,10 +1850,10 @@ func TestOrganizationMemberViewIsIsolated(t *testing.T) {
 	// A member may create keys, and the key always bills to its creator even
 	// when the request names another member.
 	memberKey, err := e.llm.CreateToken(member, org.ID, service.TokenInput{
-		Name: "member-key", BillingUserID: other.ID,
+		Name: "member-key",
 	}, testMeta)
 	require.NoError(t, err)
-	require.Equal(t, member.ID, memberKey.Token.BillingUserID)
+	require.Equal(t, member.ID, memberKey.Token.UserID)
 	otherKey, err := e.llm.CreateToken(other, org.ID, service.TokenInput{Name: "other-key"}, testMeta)
 	require.NoError(t, err)
 
@@ -1897,13 +1878,12 @@ func TestOrganizationMemberViewIsIsolated(t *testing.T) {
 
 	// Traffic limits live in traffic control, not on the key. A member controls
 	// only their own keys, and renaming a key never changes its limits.
-	_, err = e.llm.SetTokenTraffic(member, org.ID, otherKey.Token.ID, 10, 0, 0, testMeta)
+	_, err = e.llm.SetTokenTraffic(member, org.ID, otherKey.Token.ID, 10, 0, testMeta)
 	require.ErrorIs(t, err, service.ErrNotFound)
-	memberTraffic, err := e.llm.SetTokenTraffic(member, org.ID, memberKey.Token.ID, 10, 20, 30, testMeta)
+	memberTraffic, err := e.llm.SetTokenTraffic(member, org.ID, memberKey.Token.ID, 10, 20, testMeta)
 	require.NoError(t, err)
 	require.Equal(t, 10, memberTraffic.RPM)
 	require.Equal(t, 20, memberTraffic.TPM)
-	require.Equal(t, 30, memberTraffic.DailyLimit)
 	_, err = e.llm.UpdateToken(member, org.ID, memberKey.Token.ID, service.TokenInput{Name: "renamed-key"}, testMeta)
 	require.NoError(t, err)
 	require.Equal(t, 10, e.llm.TokenTrafficLimits(memberKey.Token.ID).RPM, "renaming a key keeps its traffic limits")
@@ -1912,7 +1892,7 @@ func TestOrganizationMemberViewIsIsolated(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, e.llm.TokenTrafficLimits(memberKey.Token.ID).RPM, "deleting a rule clears the stored limits")
 	// Saving a rule with every limit at zero is the same as deleting it.
-	_, err = e.llm.SetTokenTraffic(member, org.ID, memberKey.Token.ID, 0, 0, 0, testMeta)
+	_, err = e.llm.SetTokenTraffic(member, org.ID, memberKey.Token.ID, 0, 0, testMeta)
 	require.NoError(t, err)
 	require.Zero(t, e.llm.TokenTrafficLimits(memberKey.Token.ID).TPM, "an empty rule stores no limits")
 
@@ -2005,12 +1985,12 @@ func TestTrafficControlLimits(t *testing.T) {
 	require.Equal(t, 50000, memberView.EffectiveTPM)
 
 	// An API key that bills to the member cannot exceed the member limit.
-	_, err = e.llm.CreateToken(owner, org.ID, service.TokenInput{
-		Name: "Too fast", BillingUserID: member.ID, RPM: 5001,
+	_, err = e.llm.CreateToken(member, org.ID, service.TokenInput{
+		Name: "Too fast", RPM: 5001,
 	}, testMeta)
 	requireCode(t, err, "token_limits_exceed_parent")
-	_, err = e.llm.CreateToken(owner, org.ID, service.TokenInput{
-		Name: "Within limits", BillingUserID: member.ID, RPM: 5000, TPM: 50000,
+	_, err = e.llm.CreateToken(member, org.ID, service.TokenInput{
+		Name: "Within limits", RPM: 5000, TPM: 50000,
 	}, testMeta)
 	require.NoError(t, err)
 
@@ -2030,7 +2010,7 @@ func TestTrafficControlLimits(t *testing.T) {
 
 	// API keys that already exceed the lowered limit keep their configured
 	// value, are listed for the red mark, and use the smaller effective limit.
-	tokens, err := e.llm.ListTokens(owner, org.ID)
+	tokens, err := e.llm.ListOrgTokens(owner, org.ID, false)
 	require.NoError(t, err)
 	var cappedToken service.TokenView
 	for _, item := range tokens {
@@ -2109,6 +2089,61 @@ func TestTrafficControlLimits(t *testing.T) {
 	// Only owners and admins may change another member's limit.
 	_, err = e.llm.SetMemberTraffic(member, org.ID, owner.ID, 100, 100, testMeta)
 	requireCode(t, err, "forbidden")
+
+	// Personal users outside organizations can receive an account-level
+	// traffic limit. Organization members and staff are not offered by the
+	// personal-user selector.
+	personalUser := e.register(t, "personaluser")
+	userOptions, err := e.llm.UserTrafficOptions(e.platformAdmin)
+	require.NoError(t, err)
+	require.Len(t, userOptions, 1)
+	require.Equal(t, personalUser.ID, userOptions[0].ID)
+
+	_, err = e.llm.SetUserTraffic(owner, personalUser.ID, 1, 1, testMeta)
+	requireCode(t, err, "forbidden")
+
+	personalView, err := e.llm.SetUserTraffic(e.platformAdmin, personalUser.ID, 3000, 30000, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, 3000, personalView.EffectiveRPM)
+	require.Equal(t, 30000, personalView.EffectiveTPM)
+
+	admin, err = e.llm.AdminTraffic(e.platformAdmin)
+	require.NoError(t, err)
+	require.Len(t, admin.Users, 1)
+	require.Equal(t, personalUser.ID, admin.Users[0].UserID)
+
+	// A personal API key cannot exceed the account limit and inherits it when
+	// the key has no limit of its own.
+	_, err = e.llm.CreateUserToken(personalUser, service.TokenInput{Name: "Personal user too fast", RPM: 3001}, testMeta)
+	requireCode(t, err, "token_limits_exceed_parent")
+	personalTokenCreated, err := e.llm.CreateUserToken(personalUser, service.TokenInput{
+		Name: "Personal user within", RPM: 3000, TPM: 30000,
+	}, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, 3000, personalTokenCreated.Token.EffectiveRPM)
+	require.Equal(t, 30000, personalTokenCreated.Token.EffectiveTPM)
+
+	// Lowering the user limit keeps the configured key limits but the smaller
+	// account limit takes effect.
+	_, err = e.llm.SetUserTraffic(e.platformAdmin, personalUser.ID, 2000, 20000, testMeta)
+	require.NoError(t, err)
+	userTokens, err := e.llm.ListUserTokens(personalUser)
+	require.NoError(t, err)
+	require.Len(t, userTokens, 1)
+	require.Equal(t, 3000, userTokens[0].RPM)
+	require.Equal(t, 2000, userTokens[0].EffectiveRPM)
+	require.Equal(t, 30000, userTokens[0].TPM)
+	require.Equal(t, 20000, userTokens[0].EffectiveTPM)
+
+	// Clearing the user limit removes the record and falls back to the global
+	// personal default.
+	cleared, err := e.llm.SetUserTraffic(e.platformAdmin, personalUser.ID, 0, 0, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, e.settings.UserDefaultRPM(), cleared.EffectiveRPM)
+	require.Equal(t, e.settings.UserDefaultTPM(), cleared.EffectiveTPM)
+	admin, err = e.llm.AdminTraffic(e.platformAdmin)
+	require.NoError(t, err)
+	require.Empty(t, admin.Users)
 }
 
 // Billing follows the model family: text is priced per token, image per
@@ -2203,9 +2238,12 @@ func TestBillingModesChargeUsageUnits(t *testing.T) {
 	}, nil, 0))
 
 	// Settlement records the billed unit on the usage log.
-	free, err := e.llm.CreateToken(e.platformAdmin, 0, service.TokenInput{Name: "Image free", Free: true}, testMeta)
+	payer := e.register(t, "billingpayer")
+	_, err = e.llm.AdjustUserBalance(e.platformAdmin, payer.ID, 10*service.MicrosPerCNY, "test top-up", testMeta)
 	require.NoError(t, err)
-	resolved, err := e.llm.ResolveToken(free.Key)
+	paid, err := e.llm.CreateUserToken(payer, service.TokenInput{Name: "Image key"}, testMeta)
+	require.NoError(t, err)
+	resolved, err := e.llm.ResolveToken(paid.Key)
 	require.NoError(t, err)
 
 	var storedImage model.Model
@@ -2334,6 +2372,8 @@ func TestAdministratorsManagePlatformOnly(t *testing.T) {
 
 	_, err := e.llm.Wallet(e.platformAdmin.ID)
 	requireCode(t, err, "admin_personal_forbidden")
+	_, err = e.llm.CreateToken(e.platformAdmin, 0, service.TokenInput{Name: "Platform key"}, testMeta)
+	requireCode(t, err, "forbidden")
 	_, err = e.llm.CreateUserToken(e.platformAdmin, service.TokenInput{Name: "Admin key"}, testMeta)
 	requireCode(t, err, "admin_personal_forbidden")
 	_, err = e.llm.ListUserTokens(e.platformAdmin)
@@ -2735,7 +2775,7 @@ func TestAnthropicChannelChatAndCallLog(t *testing.T) {
 	require.Equal(t, "claude-test", result.Model)
 	require.Equal(t, service.ChatUsage{PromptTokens: 12, CompletionTokens: 7, TotalTokens: 19}, result.Usage)
 
-	token := &model.APIToken{ID: 9999, Scope: model.ResourceScopePlatform, UserID: e.platformAdmin.ID}
+	token := &model.APIToken{ID: 9999, UserID: e.platformAdmin.ID}
 	plan, err := e.llm.PrepareCharge(token, &storedModel, 0)
 	require.NoError(t, err)
 	require.NoError(t, e.llm.SettleCharge(token, plan, &storedModel, result.Usage, service.CallTrace{
@@ -2810,7 +2850,7 @@ func TestUsagePayloadStorageAndAccess(t *testing.T) {
 	require.NoError(t, err)
 	var item model.Model
 	require.NoError(t, e.db.First(&item, created.ID).Error)
-	token := &model.APIToken{ID: 9998, Name: "payload key", KeyPrefix: "sk-pay", Scope: model.ResourceScopePlatform, UserID: e.platformAdmin.ID}
+	token := &model.APIToken{ID: 9998, Name: "payload key", KeyPrefix: "sk-pay", UserID: e.platformAdmin.ID}
 
 	plan, err := e.llm.PrepareCharge(token, &item, 0)
 	require.NoError(t, err)
@@ -4108,7 +4148,7 @@ func TestAlertRulesAndCallStatuses(t *testing.T) {
 	require.NoError(t, err)
 	linkModels(t, e, channel, statusModel.ID)
 
-	token := &model.APIToken{ID: 4200, Scope: model.ResourceScopePlatform, UserID: e.platformAdmin.ID, Status: model.TokenStatusActive}
+	token := &model.APIToken{ID: 4200, UserID: e.platformAdmin.ID, Status: model.TokenStatusActive}
 	item, selectedChannel, err := e.llm.ResolveTokenModel(token, "alert-status-model")
 	require.NoError(t, err)
 	_, chatErr := e.llm.Chat(context.Background(), selectedChannel, item, []service.ChatMessage{{Role: "user", Content: "hi"}}, 16)
@@ -4394,8 +4434,8 @@ func TestSystemAlertThresholdsAndEvaluation(t *testing.T) {
 }
 
 // CheckCall is the shared gate for every modality: account and organization
-// status, wallet and allowance coverage, the full traffic-control chain and
-// the API key daily limit all apply before an upstream call.
+// status, wallet and allowance coverage, and the full traffic-control chain
+// all apply before an upstream call.
 func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	e := setupEnv(t)
 	owner := e.register(t, "checkowner")
@@ -4426,8 +4466,8 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	var imageItem model.Model
 	require.NoError(t, e.db.First(&imageItem, imageModel.ID).Error)
 
-	// Personal keys: balance, daily request limit, token RPM/TPM and the
-	// global personal default all apply.
+	// Personal keys: balance, token RPM/TPM and the global personal default all
+	// apply.
 	personal := e.register(t, "checkpersonal")
 	created, err := e.llm.CreateUserToken(personal, service.TokenInput{Name: "personal key"}, testMeta)
 	require.NoError(t, err)
@@ -4440,15 +4480,6 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	plan, err := e.llm.CheckCall(personalToken, &item, service.MicrosPerCNY, 10)
 	require.NoError(t, err)
 	require.Equal(t, service.BillingSourceUserBalance, plan.Source)
-
-	dailyCreated, err := e.llm.CreateUserToken(personal, service.TokenInput{Name: "daily key", DailyLimit: 1}, testMeta)
-	require.NoError(t, err)
-	dailyToken, err := e.llm.ResolveToken(dailyCreated.Key)
-	require.NoError(t, err)
-	_, err = e.llm.CheckCall(dailyToken, &item, service.MicrosPerCNY, 10)
-	require.NoError(t, err)
-	_, err = e.llm.CheckCall(dailyToken, &item, service.MicrosPerCNY, 10)
-	requireCode(t, err, "token_quota_exceeded")
 
 	rpmCreated, err := e.llm.CreateUserToken(personal, service.TokenInput{Name: "rpm key", RPM: 1}, testMeta)
 	require.NoError(t, err)
@@ -4476,6 +4507,26 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	_, err = e.llm.CheckCall(defaultToken, &item, service.MicrosPerCNY, 10001)
 	requireCode(t, err, "rate_limited")
 
+	// An explicit personal user limit applies to every personal key of the
+	// account, replacing the global personal default as the shared user layer.
+	overrideUser := e.register(t, "checkuserlimit")
+	_, err = e.llm.SetUserTraffic(e.platformAdmin, overrideUser.ID, 1, 100, testMeta)
+	require.NoError(t, err)
+	_, err = e.llm.CreateUserToken(overrideUser, service.TokenInput{Name: "user cap too fast", RPM: 2}, testMeta)
+	requireCode(t, err, "token_limits_exceed_parent")
+	overrideCreated, err := e.llm.CreateUserToken(overrideUser, service.TokenInput{Name: "account limited key"}, testMeta)
+	require.NoError(t, err)
+	require.Equal(t, 1, overrideCreated.Token.EffectiveRPM)
+	require.Equal(t, 100, overrideCreated.Token.EffectiveTPM)
+	overrideToken, err := e.llm.ResolveToken(overrideCreated.Key)
+	require.NoError(t, err)
+	_, err = e.llm.AdjustUserBalance(e.platformAdmin, overrideUser.ID, 10*service.MicrosPerCNY, "top up", testMeta)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(overrideToken, &item, service.MicrosPerCNY, 50)
+	require.NoError(t, err)
+	_, err = e.llm.CheckCall(overrideToken, &item, service.MicrosPerCNY, 50)
+	requireCode(t, err, "rate_limited")
+
 	disabledUser := e.register(t, "checkdisabled")
 	disabledCreated, err := e.llm.CreateUserToken(disabledUser, service.TokenInput{Name: "disabled key"}, testMeta)
 	require.NoError(t, err)
@@ -4489,10 +4540,10 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	_, err = e.llm.CheckCall(disabledToken, &imageItem, service.MicrosPerCNY, 0)
 	requireCode(t, err, "user_disabled")
 
-	// Organization keys: member allowance, organization wallet, enabled
-	// organization, enabled billing member and enabled token owner.
-	orgCreated, err := e.llm.CreateToken(owner, org.ID, service.TokenInput{
-		Name: "org key", BillingUserID: member.ID,
+	// Organization keys: creator allowance, organization wallet, enabled
+	// organization and enabled creator.
+	orgCreated, err := e.llm.CreateToken(member, org.ID, service.TokenInput{
+		Name: "org key",
 	}, testMeta)
 	require.NoError(t, err)
 	orgToken, err := e.llm.ResolveToken(orgCreated.Key)
@@ -4518,8 +4569,12 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	requireCode(t, err, "user_disabled")
 	require.NoError(t, e.admin.SetUserStatus(e.platformAdmin, member.ID, model.UserStatusActive, testMeta))
 
+	ownerCreated, err := e.llm.CreateToken(owner, org.ID, service.TokenInput{Name: "owner key"}, testMeta)
+	require.NoError(t, err)
+	ownerToken, err := e.llm.ResolveToken(ownerCreated.Key)
+	require.NoError(t, err)
 	require.NoError(t, e.admin.SetUserStatus(e.platformAdmin, owner.ID, model.UserStatusDisabled, testMeta))
-	_, err = e.llm.CheckCall(orgToken, &item, service.MicrosPerCNY, 10)
+	_, err = e.llm.CheckCall(ownerToken, &item, service.MicrosPerCNY, 10)
 	requireCode(t, err, "user_disabled")
 	require.NoError(t, e.admin.SetUserStatus(e.platformAdmin, owner.ID, model.UserStatusActive, testMeta))
 
@@ -4535,8 +4590,8 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	require.NoError(t, err)
 	_, err = e.llm.SetTenantTraffic(e.platformAdmin, tenantOrg.ID, 2, 100000, testMeta)
 	require.NoError(t, err)
-	tenantCreated, err := e.llm.CreateToken(tenantOwner, tenantOrg.ID, service.TokenInput{
-		Name: "tenant key", BillingUserID: tenantMember.ID,
+	tenantCreated, err := e.llm.CreateToken(tenantMember, tenantOrg.ID, service.TokenInput{
+		Name: "tenant key",
 	}, testMeta)
 	require.NoError(t, err)
 	tenantToken, err := e.llm.ResolveToken(tenantCreated.Key)
@@ -4564,8 +4619,8 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	memberRPMUser := newMember("memberrpmuser")
 	_, err = e.llm.SetMemberTraffic(memberOwner, memberOrg.ID, memberRPMUser.ID, 1, 100000, testMeta)
 	require.NoError(t, err)
-	memberRPMCreated, err := e.llm.CreateToken(memberOwner, memberOrg.ID, service.TokenInput{
-		Name: "member rpm key", BillingUserID: memberRPMUser.ID,
+	memberRPMCreated, err := e.llm.CreateToken(memberRPMUser, memberOrg.ID, service.TokenInput{
+		Name: "member rpm key",
 	}, testMeta)
 	require.NoError(t, err)
 	memberRPMToken, err := e.llm.ResolveToken(memberRPMCreated.Key)
@@ -4578,8 +4633,8 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	memberTPMUser := newMember("membertpmuser")
 	_, err = e.llm.SetMemberTraffic(memberOwner, memberOrg.ID, memberTPMUser.ID, 0, 100, testMeta)
 	require.NoError(t, err)
-	memberTPMCreated, err := e.llm.CreateToken(memberOwner, memberOrg.ID, service.TokenInput{
-		Name: "member tpm key", BillingUserID: memberTPMUser.ID,
+	memberTPMCreated, err := e.llm.CreateToken(memberTPMUser, memberOrg.ID, service.TokenInput{
+		Name: "member tpm key",
 	}, testMeta)
 	require.NoError(t, err)
 	memberTPMToken, err := e.llm.ResolveToken(memberTPMCreated.Key)
@@ -4588,8 +4643,8 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	requireCode(t, err, "member_tpm_exceeded")
 
 	tokenLimitUser := newMember("tokenlimituser")
-	tokenRPMLimitCreated, err := e.llm.CreateToken(memberOwner, memberOrg.ID, service.TokenInput{
-		Name: "token rpm key", BillingUserID: tokenLimitUser.ID, RPM: 1,
+	tokenRPMLimitCreated, err := e.llm.CreateToken(tokenLimitUser, memberOrg.ID, service.TokenInput{
+		Name: "token rpm key", RPM: 1,
 	}, testMeta)
 	require.NoError(t, err)
 	tokenRPMLimit, err := e.llm.ResolveToken(tokenRPMLimitCreated.Key)
@@ -4599,8 +4654,8 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	_, err = e.llm.CheckCall(tokenRPMLimit, &item, service.MicrosPerCNY, 1)
 	requireCode(t, err, "rate_limited")
 
-	tokenTPMLimitCreated, err := e.llm.CreateToken(memberOwner, memberOrg.ID, service.TokenInput{
-		Name: "token tpm key", BillingUserID: tokenLimitUser.ID, TPM: 100,
+	tokenTPMLimitCreated, err := e.llm.CreateToken(tokenLimitUser, memberOrg.ID, service.TokenInput{
+		Name: "token tpm key", TPM: 100,
 	}, testMeta)
 	require.NoError(t, err)
 	tokenTPMLimit, err := e.llm.ResolveToken(tokenTPMLimitCreated.Key)

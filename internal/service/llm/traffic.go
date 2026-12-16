@@ -14,7 +14,7 @@ import (
 // Traffic control resolves limits down a fixed chain:
 //
 //	global tenant default -> tenant limit -> member limit -> API key limit
-//	global personal default -> personal API key limit
+//	global personal default -> personal user limit -> personal API key limit
 //
 // A zero value means "inherit the next limit up the chain", never "unlimited".
 // The global defaults are always positive, so every call has a limit. CheckCall
@@ -33,6 +33,18 @@ type TenantTrafficView struct {
 	EffectiveTPM int    `json:"effective_tpm"`
 }
 
+// UserTrafficView is one personal-user row on the platform traffic-control
+// page. It caps the user's personal API keys across all of them.
+type UserTrafficView struct {
+	UserID       int64  `json:"user_id"`
+	Username     string `json:"username"`
+	DisplayName  string `json:"display_name"`
+	RPM          int    `json:"rpm"`
+	TPM          int    `json:"tpm"`
+	EffectiveRPM int    `json:"effective_rpm"`
+	EffectiveTPM int    `json:"effective_tpm"`
+}
+
 // TrafficDefaultsView is the global fallback shown to administrators.
 type TrafficDefaultsView struct {
 	TenantRPM int `json:"tenant_rpm"`
@@ -44,6 +56,7 @@ type TrafficDefaultsView struct {
 type AdminTrafficView struct {
 	Defaults TrafficDefaultsView `json:"defaults"`
 	Tenants  []TenantTrafficView `json:"tenants"`
+	Users    []UserTrafficView   `json:"users"`
 }
 
 // TenantTrafficOption is the minimal tenant identity used by the "add tenant
@@ -52,6 +65,15 @@ type AdminTrafficView struct {
 type TenantTrafficOption struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
+}
+
+// UserTrafficOption is the minimal identity used by the "add personal limit"
+// selector. Only active personal accounts that are not active organization
+// members are offered.
+type UserTrafficOption struct {
+	ID          int64  `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
 }
 
 // MemberTrafficView is one member row on a tenant's traffic-control page.
@@ -90,6 +112,37 @@ func (s *Service) tenantEffectiveLimits(org *model.Organization) (int, int) {
 		}
 	}
 	return rpm, tpm
+}
+
+// personalEffectiveLimits returns the limits that apply to a personal account.
+// The stored user value wins when set; otherwise the global personal default
+// applies. This is the account-level personal limit shared by all of the
+// user's personal API keys and does not affect organization API keys.
+func (s *Service) personalEffectiveLimits(user *model.User) (int, int) {
+	rpm, tpm := s.settings.UserDefaultRPM(), s.settings.UserDefaultTPM()
+	if user != nil {
+		if user.RPMLimit > 0 {
+			rpm = user.RPMLimit
+		}
+		if user.TPMLimit > 0 {
+			tpm = user.TPMLimit
+		}
+	}
+	return rpm, tpm
+}
+
+// personalEffectiveLimitsForUser loads one user and resolves the personal
+// account limit. A missing user is an invalid token owner.
+func (s *Service) personalEffectiveLimitsForUser(userID int64) (int, int, error) {
+	var user model.User
+	if err := s.db.Select("id", "rpm", "tpm").First(&user, userID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, 0, common.ErrInvalidToken
+		}
+		return 0, 0, err
+	}
+	rpm, tpm := s.personalEffectiveLimits(&user)
+	return rpm, tpm, nil
 }
 
 // memberEffectiveLimits returns the limits that apply to a member. The member
@@ -194,7 +247,98 @@ func (s *Service) AdminTraffic(actor *model.User) (*AdminTrafficView, error) {
 			EffectiveTPM: tpm,
 		})
 	}
-	return &AdminTrafficView{Defaults: trafficDefaultsView(s.settings), Tenants: tenants}, nil
+	var users []model.User
+	if err := s.db.Select("id", "username", "display_name", "rpm", "tpm").
+		Where("(rpm > 0 OR tpm > 0)").
+		Order("username ASC").Find(&users).Error; err != nil {
+		return nil, err
+	}
+	userViews := make([]UserTrafficView, 0, len(users))
+	for i := range users {
+		rpm, tpm := s.personalEffectiveLimits(&users[i])
+		userViews = append(userViews, UserTrafficView{
+			UserID:       users[i].ID,
+			Username:     users[i].Username,
+			DisplayName:  users[i].DisplayName,
+			RPM:          users[i].RPMLimit,
+			TPM:          users[i].TPMLimit,
+			EffectiveRPM: rpm,
+			EffectiveTPM: tpm,
+		})
+	}
+	return &AdminTrafficView{Defaults: trafficDefaultsView(s.settings), Tenants: tenants, Users: userViews}, nil
+}
+
+// UserTrafficOptions lists the personal accounts an administrator can
+// configure: active regular users without an active organization membership.
+// Staff accounts and organization members use their own traffic-control
+// chains. It is separate from AdminTraffic so the list response can stay
+// records-only.
+func (s *Service) UserTrafficOptions(actor *model.User) ([]UserTrafficOption, error) {
+	if actor == nil || !actor.IsStaff() {
+		return nil, common.ErrForbidden
+	}
+	var users []model.User
+	if err := s.db.Select("id", "username", "display_name").
+		Where("role = ? AND status = ?", model.RoleNormal, model.UserStatusActive).
+		Where("NOT EXISTS (SELECT 1 FROM organization_members AS m WHERE m.user_id = users.id AND m.status = ?)", model.MemberStatusActive).
+		Order("username ASC").Find(&users).Error; err != nil {
+		return nil, err
+	}
+	options := make([]UserTrafficOption, 0, len(users))
+	for _, user := range users {
+		options = append(options, UserTrafficOption{
+			ID:          user.ID,
+			Username:    user.Username,
+			DisplayName: user.DisplayName,
+		})
+	}
+	return options, nil
+}
+
+// SetUserTraffic stores a personal account limit. Zero clears the override so
+// the global personal default applies. Lowering the limit is allowed at any
+// time: existing API-key limits that exceed it stay stored, but the smaller
+// account limit takes effect.
+func (s *Service) SetUserTraffic(actor *model.User, userID int64, rpm, tpm int, meta common.RequestMeta) (*UserTrafficView, error) {
+	if actor == nil || !actor.IsStaff() {
+		return nil, common.ErrForbidden
+	}
+	if err := validateTrafficLimits(rpm, tpm); err != nil {
+		return nil, err
+	}
+	var user model.User
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, userID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return common.ErrNotFound
+			}
+			return err
+		}
+		if user.Role != model.RoleNormal {
+			return common.NewFieldError(400, "invalid_traffic_user",
+				"Traffic limits can only be set for personal accounts.",
+				map[string]string{"user_id": "Choose a personal account"})
+		}
+		return tx.Model(&user).Updates(map[string]any{"rpm": rpm, "tpm": tpm}).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	user.RPMLimit, user.TPMLimit = rpm, tpm
+	effectiveRPM, effectiveTPM := s.personalEffectiveLimits(&user)
+	s.audit.Record(actor, nil, "traffic.user_set", "user", common.Itoa(userID), map[string]any{
+		"rpm": rpm, "tpm": tpm, "effective_rpm": effectiveRPM, "effective_tpm": effectiveTPM,
+	}, meta)
+	return &UserTrafficView{
+		UserID:       user.ID,
+		Username:     user.Username,
+		DisplayName:  user.DisplayName,
+		RPM:          rpm,
+		TPM:          tpm,
+		EffectiveRPM: effectiveRPM,
+		EffectiveTPM: effectiveTPM,
+	}, nil
 }
 
 // TenantTrafficOptions lists every tenant an administrator can configure. It is
@@ -422,10 +566,14 @@ func (s *Service) SetMemberTraffic(actor *model.User, orgID, targetUserID int64,
 
 // tokenTrafficCaps returns the highest RPM and TPM an API key may configure for
 // its scope. It enforces child <= parent for every layer above the key.
-func (s *Service) tokenTrafficCaps(scope string, owner, billingUserID int64) (int, int, error) {
+func (s *Service) tokenTrafficCaps(scope string, owner, memberUserID int64) (int, int, error) {
 	switch scope {
 	case model.ResourceScopeUser:
-		return s.settings.UserDefaultRPM(), s.settings.UserDefaultTPM(), nil
+		rpm, tpm, err := s.personalEffectiveLimitsForUser(owner)
+		if err != nil {
+			return 0, 0, err
+		}
+		return rpm, tpm, nil
 	case model.ResourceScopeOrg:
 		var org model.Organization
 		if err := s.db.Select("id", "rpm", "tpm").First(&org, owner).Error; err != nil {
@@ -434,7 +582,7 @@ func (s *Service) tokenTrafficCaps(scope string, owner, billingUserID int64) (in
 		orgRPM, orgTPM := s.tenantEffectiveLimits(&org)
 		var member model.OrganizationMember
 		if err := s.db.Where("organization_id = ? AND user_id = ? AND status = ?",
-			owner, billingUserID, model.MemberStatusActive).First(&member).Error; err != nil {
+			owner, memberUserID, model.MemberStatusActive).First(&member).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return 0, 0, common.ErrInvalidBillingUser
 			}
@@ -443,15 +591,14 @@ func (s *Service) tokenTrafficCaps(scope string, owner, billingUserID int64) (in
 		rpm, tpm := memberEffectiveLimits(&member, orgRPM, orgTPM)
 		return rpm, tpm, nil
 	default:
-		// Platform tokens are created by administrators and carry no parent.
-		return 0, 0, nil
+		return 0, 0, common.ErrInvalidToken
 	}
 }
 
 // validateTokenTraffic checks an API key's explicit limits against the scope
 // that pays for it. Zero always inherits and passes.
-func (s *Service) validateTokenTraffic(scope string, owner, billingUserID int64, rpm, tpm int) error {
-	capRPM, capTPM, err := s.tokenTrafficCaps(scope, owner, billingUserID)
+func (s *Service) validateTokenTraffic(scope string, owner, memberUserID int64, rpm, tpm int) error {
+	capRPM, capTPM, err := s.tokenTrafficCaps(scope, owner, memberUserID)
 	if err != nil {
 		return err
 	}

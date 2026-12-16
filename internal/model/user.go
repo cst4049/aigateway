@@ -22,7 +22,12 @@ type User struct {
 	Role         string  `json:"role" gorm:"size:16;not null;default:'normal'"`
 	Status       int     `json:"status" gorm:"not null;default:1"`
 	// BalanceMicros is the personal wallet balance in millionths of a CNY.
-	BalanceMicros      int64      `json:"balance_micros" gorm:"not null;default:0"`
+	BalanceMicros int64 `json:"balance_micros" gorm:"not null;default:0"`
+	// RPMLimit and TPMLimit cap this account's personal API keys. Zero means the
+	// global personal default applies. Platform administrators configure them
+	// from traffic control; they do not apply to organization API keys.
+	RPMLimit           int        `json:"-" gorm:"column:rpm;not null;default:0"`
+	TPMLimit           int        `json:"-" gorm:"column:tpm;not null;default:0"`
 	MustChangePassword bool       `json:"must_change_password" gorm:"not null;default:false"`
 	AuthVersion        int64      `json:"-" gorm:"not null;default:1"`
 	CreatedAt          time.Time  `json:"created_at"`

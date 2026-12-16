@@ -148,6 +148,9 @@ func Migrate(gdb *gorm.DB) error {
 	if err := migrateTokenTraffic(gdb); err != nil {
 		return err
 	}
+	if err := migrateRetiredTokenColumns(gdb); err != nil {
+		return err
+	}
 	if err := migrateUnitCodes(gdb); err != nil {
 		return err
 	}
@@ -179,6 +182,12 @@ func Migrate(gdb *gorm.DB) error {
 // legacy columns are copied once and then removed. A fresh database has no
 // legacy columns and skips the migration.
 func migrateTokenTraffic(gdb *gorm.DB) error {
+	if err := gdb.Exec(`ALTER TABLE token_traffic DROP COLUMN IF EXISTS daily_limit`).Error; err != nil {
+		return fmt.Errorf("drop legacy token traffic daily limit: %w", err)
+	}
+	if err := gdb.Exec(`DELETE FROM token_traffic WHERE rpm = 0 AND tpm = 0`).Error; err != nil {
+		return fmt.Errorf("clear empty token traffic rules: %w", err)
+	}
 	var legacyColumns int64
 	if err := gdb.Raw(`SELECT COUNT(*) FROM information_schema.columns
 		WHERE table_schema = current_schema() AND table_name = 'api_tokens'
@@ -190,9 +199,9 @@ func migrateTokenTraffic(gdb *gorm.DB) error {
 	}
 	return gdb.Transaction(func(tx *gorm.DB) error {
 		statements := []string{
-			`INSERT INTO token_traffic (token_id, rpm, tpm, daily_limit, updated_at)
-			 SELECT id, rpm, tpm, daily_limit, NOW() FROM api_tokens
-			 WHERE rpm > 0 OR tpm > 0 OR daily_limit > 0
+			`INSERT INTO token_traffic (token_id, rpm, tpm, updated_at)
+			 SELECT id, rpm, tpm, NOW() FROM api_tokens
+			 WHERE rpm > 0 OR tpm > 0
 			 ON CONFLICT (token_id) DO NOTHING`,
 			`ALTER TABLE api_tokens
 			 DROP COLUMN IF EXISTS rpm,
@@ -208,10 +217,31 @@ func migrateTokenTraffic(gdb *gorm.DB) error {
 	})
 }
 
+// migrateRetiredTokenColumns drops columns retired from api_tokens: the
+// per-key usage counters, the explicit scope (ownership now follows
+// organization_id), the unused free and billing-user fields, and the
+// department snapshot (the department is derived from the creator's current
+// membership). Existing databases keep the columns until this runs; fresh
+// databases skip it.
+func migrateRetiredTokenColumns(gdb *gorm.DB) error {
+	if err := gdb.Exec(`ALTER TABLE api_tokens
+		DROP COLUMN IF EXISTS scope,
+		DROP COLUMN IF EXISTS free,
+		DROP COLUMN IF EXISTS billing_user_id,
+		DROP COLUMN IF EXISTS last_used_at,
+		DROP COLUMN IF EXISTS daily_used_date,
+		DROP COLUMN IF EXISTS daily_used_count,
+		DROP COLUMN IF EXISTS unit_id,
+		DROP COLUMN IF EXISTS unit_code`).Error; err != nil {
+		return fmt.Errorf("drop retired token columns: %w", err)
+	}
+	return nil
+}
+
 // migrateUnitCodes assigns hierarchical codes to departments that predate the
 // code column. Codes are allocated top-down from the organization and parent
-// counters, are immutable, and are never reused. Tokens and usage rows that
-// only carry a unit id are backfilled from the newly assigned code.
+// counters, are immutable, and are never reused. Usage rows that only carry a
+// unit id are backfilled from the newly assigned code.
 func migrateUnitCodes(gdb *gorm.DB) error {
 	return gdb.Transaction(func(tx *gorm.DB) error {
 		var orgIDs []int64
@@ -223,18 +253,10 @@ func migrateUnitCodes(gdb *gorm.DB) error {
 				return err
 			}
 		}
-		statements := []string{
-			`UPDATE api_tokens AS t SET unit_code = u.code
-			 FROM organization_units AS u
-			 WHERE t.unit_id = u.id AND t.unit_code = '' AND u.code <> ''`,
-			`UPDATE usage_logs AS l SET unit_code = u.code
-			 FROM organization_units AS u
-			 WHERE l.unit_id = u.id AND l.unit_code = '' AND u.code <> ''`,
-		}
-		for _, statement := range statements {
-			if err := tx.Exec(statement).Error; err != nil {
-				return fmt.Errorf("migrate unit codes: backfill snapshots: %w", err)
-			}
+		if err := tx.Exec(`UPDATE usage_logs AS l SET unit_code = u.code
+			FROM organization_units AS u
+			WHERE l.unit_id = u.id AND l.unit_code = '' AND u.code <> ''`).Error; err != nil {
+			return fmt.Errorf("migrate unit codes: backfill snapshots: %w", err)
 		}
 		return nil
 	})

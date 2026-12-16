@@ -5,8 +5,8 @@ import { Gauge, Pencil, Plus, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { errorText } from '@/i18n'
 import { notifyError, notifySuccess } from '@/lib/notify'
-import type { AdminTraffic, TenantTraffic, TenantTrafficOption } from '@/lib/types'
-import { Badge, Button, Card, CardBody, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, statusTone } from '@/components/ui'
+import type { AdminTraffic, TenantTraffic, TenantTrafficOption, UserTraffic, UserTrafficOption } from '@/lib/types'
+import { Badge, Button, Card, CardBody, CardHeader, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, statusTone } from '@/components/ui'
 
 interface TrafficDraft {
   tenant: TenantTraffic | null
@@ -15,9 +15,17 @@ interface TrafficDraft {
   tpm: string
 }
 
+interface UserTrafficDraft {
+  user: UserTraffic | null
+  userId: string
+  rpm: string
+  tpm: string
+}
+
 // AdminTrafficPage is the platform traffic-control page. It manages the upper
-// bound every member of a tenant must stay within; a blank value means the
-// global tenant default applies.
+// bound every member of a tenant must stay within and the account-level limit
+// of personal users outside organizations; a blank value means the matching
+// global default applies.
 export function AdminTrafficPage() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -25,17 +33,26 @@ export function AdminTrafficPage() {
   const [clearing, setClearing] = useState<TenantTraffic | null>(null)
   const [search, setSearch] = useState('')
   const [formError, setFormError] = useState('')
+  const [userDraft, setUserDraft] = useState<UserTrafficDraft | null>(null)
+  const [clearingUser, setClearingUser] = useState<UserTraffic | null>(null)
+  const [userSearch, setUserSearch] = useState('')
+  const [userFormError, setUserFormError] = useState('')
 
   const traffic = useQuery({
     queryKey: ['admin', 'traffic'],
     queryFn: () => api<AdminTraffic>('/admin/traffic'),
   })
 
-  // /admin/traffic only returns tenants that already have a record. The Add
-  // dialog needs the full tenant list, so load it separately.
+  // /admin/traffic only returns tenants and personal users that already have a
+  // record. The Add dialogs need the full lists, so load them separately.
   const tenantList = useQuery({
     queryKey: ['admin', 'traffic-tenants'],
     queryFn: () => api<TenantTrafficOption[]>('/admin/traffic/tenants'),
+  })
+
+  const userList = useQuery({
+    queryKey: ['admin', 'traffic-users'],
+    queryFn: () => api<UserTrafficOption[]>('/admin/traffic/users'),
   })
 
   const invalidate = () => {
@@ -81,6 +98,43 @@ export function AdminTrafficPage() {
     },
   })
 
+  const saveUser = useMutation({
+    mutationFn: (values: UserTrafficDraft) => {
+      const userId = values.user?.user_id ?? Number(values.userId)
+      return api<UserTraffic>(`/admin/traffic/users/${userId}`, {
+        method: 'PATCH',
+        body: {
+          rpm: Number(values.rpm || 0),
+          tpm: Number(values.tpm || 0),
+        },
+      })
+    },
+    onSuccess: (_result, values) => {
+      notifySuccess(values.user ? t('Traffic limits updated') : t('Traffic limits created'))
+      setUserDraft(null)
+      setUserFormError('')
+      invalidate()
+    },
+    onError: (error) => notifyError(error),
+  })
+
+  const clearUser = useMutation({
+    mutationFn: (user: UserTraffic) =>
+      api<UserTraffic>(`/admin/traffic/users/${user.user_id}`, {
+        method: 'PATCH',
+        body: { rpm: 0, tpm: 0 },
+      }),
+    onSuccess: () => {
+      notifySuccess(t('Traffic limits removed'))
+      setClearingUser(null)
+      invalidate()
+    },
+    onError: (error) => {
+      notifyError(error)
+      setClearingUser(null)
+    },
+  })
+
   function openCreate() {
     setFormError('')
     setDraft({
@@ -117,6 +171,42 @@ export function AdminTrafficPage() {
     save.mutate(draft)
   }
 
+  function openUserCreate() {
+    setUserFormError('')
+    setUserDraft({
+      user: null,
+      userId: '',
+      rpm: '',
+      tpm: '',
+    })
+  }
+
+  function openUserEditor(user: UserTraffic) {
+    setUserFormError('')
+    setUserDraft({
+      user,
+      userId: String(user.user_id),
+      rpm: user.rpm > 0 ? String(user.rpm) : '',
+      tpm: user.tpm > 0 ? String(user.tpm) : '',
+    })
+  }
+
+  function submitUser() {
+    if (!userDraft) {
+      return
+    }
+    if (!userDraft.user && !userDraft.userId) {
+      setUserFormError(t('Select a personal user'))
+      return
+    }
+    if (!userDraft.user && Number(userDraft.rpm || 0) === 0 && Number(userDraft.tpm || 0) === 0) {
+      setUserFormError(t('Enter an RPM or TPM limit.'))
+      return
+    }
+    setUserFormError('')
+    saveUser.mutate(userDraft)
+  }
+
   if (traffic.isPending) {
     return <div className="flex justify-center py-20"><Spinner /></div>
   }
@@ -149,18 +239,37 @@ export function AdminTrafficPage() {
   const visibleTenants = term
     ? traffic.data.tenants.filter((tenant) => tenant.name.toLowerCase().includes(term))
     : traffic.data.tenants
+  const userTerm = userSearch.trim().toLowerCase()
+  const allUsers = userList.data ?? []
+  const userRecordIDs = new Set(traffic.data.users.map((user) => user.user_id))
+  const availableUsers = allUsers.filter((user) => !userRecordIDs.has(user.id))
+  const visibleUsers = userTerm
+    ? traffic.data.users.filter((user) =>
+        (user.display_name || user.username).toLowerCase().includes(userTerm) ||
+        user.username.toLowerCase().includes(userTerm))
+    : traffic.data.users
 
   return (
     <div>
       <PageHeader
         title={t('Traffic control')}
-        description={t('Set the request and token limits each tenant must stay within. Tenant administrators can then set member limits below their tenant limit, and members can cap their own API keys.')}
+        description={t('Set request and token limits for tenants and personal users outside organizations. Tenant administrators can then set member limits below their tenant limit, and users can cap their own API keys.')}
         actions={
-          availableTenants.length > 0 ? (
-            <Button onClick={openCreate}>
-              <Plus className="size-4" aria-hidden="true" />
-              {t('Add tenant limit')}
-            </Button>
+          availableTenants.length > 0 || availableUsers.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {availableTenants.length > 0 ? (
+                <Button onClick={openCreate}>
+                  <Plus className="size-4" aria-hidden="true" />
+                  {t('Add tenant limit')}
+                </Button>
+              ) : null}
+              {availableUsers.length > 0 ? (
+                <Button onClick={openUserCreate}>
+                  <Plus className="size-4" aria-hidden="true" />
+                  {t('Add personal limit')}
+                </Button>
+              ) : null}
+            </div>
           ) : undefined
         }
       />
@@ -179,7 +288,7 @@ export function AdminTrafficPage() {
             <p className="text-xs uppercase tracking-wide text-muted-foreground">{t('Default personal limits')}</p>
             <p className="mt-2 text-2xl font-semibold tabular-nums">{defaults.user_rpm.toLocaleString()} RPM</p>
             <p className="mt-1 text-sm text-muted-foreground">{defaults.user_tpm.toLocaleString()} TPM</p>
-            <p className="mt-2 text-xs text-muted-foreground">{t('Applied to personal API keys that have no limit of their own.')}</p>
+            <p className="mt-2 text-xs text-muted-foreground">{t('Applied to personal users and API keys that have no limit of their own.')}</p>
           </CardBody>
         </Card>
       </div>
@@ -268,6 +377,92 @@ export function AdminTrafficPage() {
         )}
       </Card>
 
+      <div className="mt-6 mb-3 w-full max-w-xs">
+        <Input
+          type="search"
+          value={userSearch}
+          placeholder={t('Search personal users')}
+          aria-label={t('Search personal users')}
+          onChange={(event) => setUserSearch(event.target.value)}
+        />
+      </div>
+
+      <Card>
+        <CardHeader
+          title={t('Personal user limits')}
+          description={t('Set account-level request and token limits for personal users who are not organization members. Every personal API key of the user shares this limit; a user can cap individual keys below it.')}
+        />
+        {userList.isPending ? (
+          <div className="flex justify-center py-10"><Spinner /></div>
+        ) : traffic.data.users.length === 0 ? (
+          allUsers.length === 0 ? (
+            <EmptyState icon={<Gauge className="size-6" />} title={t('No personal users yet')} description={t('Personal limits can be configured after a personal account that is not an organization member is created.')} />
+          ) : (
+            <EmptyState icon={<Gauge className="size-6" />} title={t('No personal limits yet')} description={t('Add a personal limit to create a traffic-control record. Users without a record follow the platform personal default.')} />
+          )
+        ) : visibleUsers.length === 0 ? (
+          <EmptyState icon={<Gauge className="size-6" />} title={t('No matching personal users')} description={t('Try a different search term.')} />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
+                <tr>
+                  <th className="px-5 py-3 font-medium">{t('Personal user')}</th>
+                  <th className="px-5 py-3 font-medium">{t('Configured RPM')}</th>
+                  <th className="px-5 py-3 font-medium">{t('Configured TPM')}</th>
+                  <th className="px-5 py-3 font-medium">{t('Effective limits')}</th>
+                  <th className="px-5 py-3 text-right font-medium">{t('Actions')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {visibleUsers.map((user) => (
+                  <tr key={user.user_id}>
+                    <td className="px-5 py-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{user.display_name || user.username}</span>
+                        <span className="text-xs text-muted-foreground">@{user.username}</span>
+                      </div>
+                    </td>
+                    <td className="px-5 py-3 tabular-nums">
+                      {user.rpm > 0 ? (
+                        <span {...limitMark(user.rpm, defaults.user_rpm)}>{user.rpm.toLocaleString()}</span>
+                      ) : (
+                        <Badge tone="neutral">{t('Default')}</Badge>
+                      )}
+                    </td>
+                    <td className="px-5 py-3 tabular-nums">
+                      {user.tpm > 0 ? (
+                        <span {...limitMark(user.tpm, defaults.user_tpm)}>{user.tpm.toLocaleString()}</span>
+                      ) : (
+                        <Badge tone="neutral">{t('Default')}</Badge>
+                      )}
+                    </td>
+                    <td className="px-5 py-3 text-xs text-muted-foreground">
+                      {user.effective_rpm.toLocaleString()} RPM · {user.effective_tpm.toLocaleString()} TPM
+                    </td>
+                    <td className="px-5 py-3">
+                      <div className="flex justify-end gap-1">
+                        <Button variant="ghost" size="sm" onClick={() => openUserEditor(user)} aria-label={t('Edit')}>
+                          <Pencil className="size-4" aria-hidden="true" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setClearingUser(user)}
+                          aria-label={t('Clear limit')}
+                        >
+                          <Trash2 className="size-4 text-danger" aria-hidden="true" />
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
       <Modal
         open={draft !== null}
         title={draft?.tenant ? t('Set tenant traffic limits') : t('Add tenant limit')}
@@ -323,6 +518,68 @@ export function AdminTrafficPage() {
         pending={clear.isPending}
         onClose={() => setClearing(null)}
         onConfirm={() => { if (clearing) clear.mutate(clearing) }}
+      />
+
+      <Modal
+        open={userDraft !== null}
+        title={userDraft?.user ? t('Set personal traffic limits') : t('Add personal limit')}
+        description={userDraft?.user
+          ? t('Limits for {{name}}. Leave a field empty to use the personal default.', { name: userDraft.user.display_name || userDraft.user.username })
+          : t('Choose a personal user and set their request and token limits. Leave a field empty to use the personal default.')}
+        onClose={() => setUserDraft(null)}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setUserDraft(null)}>{t('Cancel')}</Button>
+            <Button loading={saveUser.isPending} onClick={submitUser}>{userDraft?.user ? t('Save') : t('Create')}</Button>
+          </>
+        }
+      >
+        {userDraft ? (
+          <div className="space-y-4">
+            {userDraft.user ? null : (
+              <Field label={t('Personal user')} htmlFor="user-traffic-select">
+                <Select
+                  id="user-traffic-select"
+                  value={userDraft.userId}
+                  onChange={(event) => setUserDraft({ ...userDraft, userId: event.target.value })}
+                >
+                  <option value="">{t('Select a personal user')}</option>
+                  {availableUsers.map((user) => (
+                    <option key={user.id} value={user.id}>
+                      {user.display_name || user.username} (@{user.username})
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            )}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label={t('Requests per minute (RPM)')} htmlFor="user-traffic-rpm" hint={t('Leave empty to use the personal default.')}>
+                <Input id="user-traffic-rpm" type="number" min={0} step="1" value={userDraft.rpm} onChange={(event) => setUserDraft({ ...userDraft, rpm: event.target.value })} />
+              </Field>
+              <Field label={t('Tokens per minute (TPM)')} htmlFor="user-traffic-tpm" hint={t('Leave empty to use the personal default.')}>
+                <Input id="user-traffic-tpm" type="number" min={0} step="1" value={userDraft.tpm} onChange={(event) => setUserDraft({ ...userDraft, tpm: event.target.value })} />
+              </Field>
+            </div>
+            <p className="rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground">
+              {t('The personal default is {{rpm}} RPM and {{tpm}} TPM. A user limit applies to every personal API key of the user; a lower account limit also caps keys configured above it.', {
+                rpm: defaults.user_rpm.toLocaleString(),
+                tpm: defaults.user_tpm.toLocaleString(),
+              })}
+            </p>
+            {userFormError ? <p className="text-sm text-danger">{userFormError}</p> : null}
+          </div>
+        ) : null}
+      </Modal>
+
+      <ConfirmDialog
+        open={clearingUser !== null}
+        title={t('Remove personal traffic limits')}
+        description={clearingUser ? t('Remove the traffic limits for {{name}}? The user falls back to the personal default.', { name: clearingUser.display_name || clearingUser.username }) : undefined}
+        confirmLabel={t('Remove')}
+        destructive
+        pending={clearUser.isPending}
+        onClose={() => setClearingUser(null)}
+        onConfirm={() => { if (clearingUser) clearUser.mutate(clearingUser) }}
       />
     </div>
   )

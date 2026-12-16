@@ -62,7 +62,7 @@ func IsRetryableUpstreamError(err error) bool {
 	switch serviceErr.Code {
 	case "invalid_request", "unsupported_request", "model_required",
 		"insufficient_quota", "member_quota_not_assigned", "member_quota_exhausted",
-		"invalid_token", "token_quota_exceeded":
+		"invalid_token":
 		return false
 	case "upstream_empty", "upstream_timeout":
 		// These arrive with a 2xx upstream status or none at all; another

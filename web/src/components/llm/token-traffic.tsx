@@ -30,7 +30,7 @@ interface TokenTrafficControlProps {
 // inherit the limit from the level above and are not listed here, so the list
 // starts empty until a rule is created.
 function hasRule(token: APIToken): boolean {
-  return token.rpm > 0 || token.tpm > 0 || token.daily_limit > 0
+  return token.rpm > 0 || token.tpm > 0
 }
 
 // TokenTrafficControl manages the traffic rules for API keys. A rule is the

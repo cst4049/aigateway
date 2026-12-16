@@ -288,7 +288,6 @@ const routeMenus: { prefix: string; menu: MenuKey }[] = [
   { prefix: '/admin/announcement-settings', menu: MenuKeys.adminAnnouncementSettings },
   { prefix: '/admin/monitor', menu: MenuKeys.adminMonitor },
   { prefix: '/admin/system-alerts', menu: MenuKeys.adminSystemAlerts },
-  { prefix: '/admin/tokens', menu: MenuKeys.adminSettings },
   { prefix: '/dashboard', menu: MenuKeys.personalOverview },
   { prefix: '/personal/tokens', menu: MenuKeys.personalTokens },
   { prefix: '/personal/usage', menu: MenuKeys.personalUsage },

@@ -785,14 +785,6 @@ func completionID() string {
 	return "chatcmpl-" + hex.EncodeToString(raw)
 }
 
-func channelScopeID(c *gin.Context) (int64, bool) {
-	raw := c.Param("orgId")
-	if raw == "" {
-		return 0, true
-	}
-	return pathID(c, "orgId")
-}
-
 func (a *App) handleListChannels(c *gin.Context) {
 	views, err := a.llm.ListChannels(currentUser(c))
 	if err != nil {
@@ -1205,23 +1197,14 @@ func (a *App) handleDeleteModelSeries(c *gin.Context) {
 }
 
 func (a *App) handleListTokens(c *gin.Context) {
-	orgID, ok := channelScopeID(c)
+	orgID, ok := pathID(c, "orgId")
 	if !ok {
 		return
 	}
-	var (
-		views []service.TokenView
-		err   error
-	)
-	if orgID == 0 {
-		// Administrators list platform tokens.
-		views, err = a.llm.ListTokens(currentUser(c), 0)
-	} else {
-		// The member view asks for its own keys even when the caller manages the
-		// organization.
-		mineOnly := c.Query("mine") == "1" || c.Query("mine") == "true"
-		views, err = a.llm.ListOrgTokens(currentUser(c), orgID, mineOnly)
-	}
+	// The member view asks for its own keys even when the caller manages the
+	// organization.
+	mineOnly := c.Query("mine") == "1" || c.Query("mine") == "true"
+	views, err := a.llm.ListOrgTokens(currentUser(c), orgID, mineOnly)
 	if err != nil {
 		fail(c, err)
 		return
@@ -1233,13 +1216,8 @@ type tokenRequest struct {
 	Name          string   `json:"name"`
 	RPM           int      `json:"rpm"`
 	TPM           int      `json:"tpm"`
-	DailyLimit    int      `json:"daily_limit"`
-	Free          bool     `json:"free"`
 	AllowedModels []string `json:"allowed_models"`
 	ExpiresDays   int      `json:"expires_days"`
-	// BillingUserID is optional and kept for API compatibility. The console
-	// omits it so the token bills to the member who creates it.
-	BillingUserID int64 `json:"billing_user_id"`
 }
 
 func (req tokenRequest) input() service.TokenInput {
@@ -1247,16 +1225,13 @@ func (req tokenRequest) input() service.TokenInput {
 		Name:          req.Name,
 		RPM:           req.RPM,
 		TPM:           req.TPM,
-		DailyLimit:    req.DailyLimit,
-		Free:          req.Free,
 		AllowedModels: req.AllowedModels,
 		ExpiresDays:   req.ExpiresDays,
-		BillingUserID: req.BillingUserID,
 	}
 }
 
 func (a *App) handleCreateToken(c *gin.Context) {
-	orgID, ok := channelScopeID(c)
+	orgID, ok := pathID(c, "orgId")
 	if !ok {
 		return
 	}
@@ -1273,7 +1248,7 @@ func (a *App) handleCreateToken(c *gin.Context) {
 }
 
 func (a *App) handleUpdateToken(c *gin.Context) {
-	orgID, ok := channelScopeID(c)
+	orgID, ok := pathID(c, "orgId")
 	if !ok {
 		return
 	}
@@ -1294,7 +1269,7 @@ func (a *App) handleUpdateToken(c *gin.Context) {
 }
 
 func (a *App) handleDeleteToken(c *gin.Context) {
-	orgID, ok := channelScopeID(c)
+	orgID, ok := pathID(c, "orgId")
 	if !ok {
 		return
 	}
@@ -1314,7 +1289,7 @@ type tokenStatusRequest struct {
 }
 
 func (a *App) handleSetTokenStatus(c *gin.Context) {
-	orgID, ok := channelScopeID(c)
+	orgID, ok := pathID(c, "orgId")
 	if !ok {
 		return
 	}
@@ -1395,9 +1370,8 @@ func (a *App) handleUpdateMyToken(c *gin.Context) {
 }
 
 type tokenTrafficRequest struct {
-	RPM        int `json:"rpm"`
-	TPM        int `json:"tpm"`
-	DailyLimit int `json:"daily_limit"`
+	RPM int `json:"rpm"`
+	TPM int `json:"tpm"`
 }
 
 func (a *App) handleSetMyTokenTraffic(c *gin.Context) {
@@ -1409,7 +1383,7 @@ func (a *App) handleSetMyTokenTraffic(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	view, err := a.llm.SetUserTokenTraffic(currentUser(c), tokenID, req.RPM, req.TPM, req.DailyLimit, requestMeta(c))
+	view, err := a.llm.SetUserTokenTraffic(currentUser(c), tokenID, req.RPM, req.TPM, requestMeta(c))
 	if err != nil {
 		fail(c, err)
 		return
@@ -1418,7 +1392,7 @@ func (a *App) handleSetMyTokenTraffic(c *gin.Context) {
 }
 
 func (a *App) handleSetTokenTraffic(c *gin.Context) {
-	orgID, ok := channelScopeID(c)
+	orgID, ok := pathID(c, "orgId")
 	if !ok {
 		return
 	}
@@ -1430,7 +1404,7 @@ func (a *App) handleSetTokenTraffic(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	view, err := a.llm.SetTokenTraffic(currentUser(c), orgID, tokenID, req.RPM, req.TPM, req.DailyLimit, requestMeta(c))
+	view, err := a.llm.SetTokenTraffic(currentUser(c), orgID, tokenID, req.RPM, req.TPM, requestMeta(c))
 	if err != nil {
 		fail(c, err)
 		return
@@ -1452,7 +1426,7 @@ func (a *App) handleDeleteMyTokenTraffic(c *gin.Context) {
 }
 
 func (a *App) handleDeleteTokenTraffic(c *gin.Context) {
-	orgID, ok := channelScopeID(c)
+	orgID, ok := pathID(c, "orgId")
 	if !ok {
 		return
 	}

@@ -15,9 +15,8 @@ import (
 // (text, image and video). It verifies that the paying account and
 // organization are enabled, that the balance, member allowance and
 // organization wallet cover estimateMicros, that every rate-limit layer in the
-// traffic-control chain has room for the request and estimatedTokens, and that
-// the API key's daily request limit still has room. On success it returns the
-// charge plan to settle after the upstream call and records the call count.
+// traffic-control chain has room for the request and estimatedTokens. On
+// success it returns the charge plan to settle after the upstream call.
 //
 // The caller resolves the candidate models and estimates both the cost and the
 // token count before calling this, so a route with several fallback models
@@ -30,20 +29,16 @@ func (s *Service) CheckCall(token *model.APIToken, item *model.Model, estimateMi
 	if err := s.checkCallRateLimits(token, plan, estimatedTokens); err != nil {
 		return nil, err
 	}
-	if err := s.ConsumeToken(token.ID); err != nil {
-		return nil, err
-	}
 	return plan, nil
 }
 
 // checkCallRateLimits applies the full traffic-control chain:
 //
 //	tenant limit -> member limit -> API key limit
-//	personal default -> personal API key limit
+//	personal default -> personal user limit -> personal API key limit
 //
-// A platform key has no parent and only uses its own limits. Each layer is
-// checked against the same shared limiter, so every API key belonging to a
-// member or personal account shares that account's window.
+// Each layer is checked against the same shared limiter, so every API key
+// belonging to a member or personal account shares that account's window.
 func (s *Service) checkCallRateLimits(token *model.APIToken, plan *ChargePlan, tokens int) error {
 	if token == nil {
 		return common.ErrInvalidToken
@@ -53,9 +48,16 @@ func (s *Service) checkCallRateLimits(token *model.APIToken, plan *ChargePlan, t
 	}
 	traffic := s.TokenTrafficLimits(token.ID)
 	tokenID := strconv.FormatInt(token.ID, 10)
-	switch token.Scope {
+	scope, err := s.tokenScope(token)
+	if err != nil {
+		return err
+	}
+	switch scope {
 	case model.ResourceScopeUser:
-		userRPM, userTPM := s.settings.UserDefaultRPM(), s.settings.UserDefaultTPM()
+		userRPM, userTPM, err := s.personalEffectiveLimitsForUser(token.UserID)
+		if err != nil {
+			return err
+		}
 		userID := strconv.FormatInt(token.UserID, 10)
 		if err := s.allowCallRate("user:rpm:"+userID, "user:tpm:"+userID, userRPM, userTPM, tokens, false); err != nil {
 			return err
@@ -77,12 +79,8 @@ func (s *Service) checkCallRateLimits(token *model.APIToken, plan *ChargePlan, t
 		}
 		member := plan.Member
 		if member == nil {
-			billingUserID := token.BillingUserID
-			if billingUserID == 0 {
-				billingUserID = token.UserID
-			}
 			var loaded model.OrganizationMember
-			err := s.db.Where("organization_id = ? AND user_id = ? AND status = ?", org.ID, billingUserID, model.MemberStatusActive).First(&loaded).Error
+			err := s.db.Where("organization_id = ? AND user_id = ? AND status = ?", org.ID, token.UserID, model.MemberStatusActive).First(&loaded).Error
 			if err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return common.ErrInvalidBillingUser
@@ -99,8 +97,7 @@ func (s *Service) checkCallRateLimits(token *model.APIToken, plan *ChargePlan, t
 		rpm, tpm := effectiveTokenLimits(traffic, memberRPM, memberTPM)
 		return s.allowCallRate("token:rpm:"+tokenID, "token:tpm:"+tokenID, rpm, tpm, tokens, false)
 	default:
-		rpm, tpm := effectiveTokenLimits(traffic, 0, 0)
-		return s.allowCallRate("token:rpm:"+tokenID, "token:tpm:"+tokenID, rpm, tpm, tokens, false)
+		return common.ErrInvalidToken
 	}
 }
 

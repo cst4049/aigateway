@@ -41,7 +41,6 @@ var (
 	ErrInvalidNotificationTarget = common.ErrInvalidNotificationTarget
 	ErrAdminPersonal             = common.ErrAdminPersonal
 	ErrInvalidToken              = common.ErrInvalidToken
-	ErrTokenQuota                = common.ErrTokenQuota
 	ErrTrialQuota                = common.ErrTrialQuota
 	ErrTrialLoginRequired        = common.ErrTrialLoginRequired
 	ErrUpstream                  = common.ErrUpstream
@@ -59,7 +58,6 @@ var (
 	ErrInsufficientFunds         = common.ErrInsufficientFunds
 	ErrInvalidAmount             = common.ErrInvalidAmount
 	ErrInvalidBillingUser        = common.ErrInvalidBillingUser
-	ErrInvalidFreeToken          = common.ErrInvalidFreeToken
 )
 
 var IsRetryableUpstreamError = common.IsRetryableUpstreamError

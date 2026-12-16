@@ -201,13 +201,12 @@ type MemberQuotaInput struct {
 // ChargePlan is resolved before an upstream call so a request without funds
 // never reaches the model provider.
 type ChargePlan struct {
-	Source        string
-	UserID        int64
-	OrgID         int64
-	OrgName       string
-	BillingUserID int64
-	Member        *model.OrganizationMember
-	// Capped is set when the billing member has a positive allowance. The
+	Source  string
+	UserID  int64
+	OrgID   int64
+	OrgName string
+	Member  *model.OrganizationMember
+	// Capped is set when the token creator's member allowance is positive. The
 	// allowance is the only way to spend the organization wallet: once it is
 	// used up the call is refused. Zero allowance means the member cannot call.
 	Capped bool
@@ -321,9 +320,7 @@ func (s *Service) PrepareCharge(token *model.APIToken, item *model.Model, estima
 	if token == nil || item == nil {
 		return nil, common.ErrInvalidToken
 	}
-	// Every matching account must be enabled before money or allowances move.
-	// The token owner is checked once here; the organization billing member is
-	// checked below when it differs from the owner.
+	// The token creator must be enabled before money or allowances move.
 	var owner model.User
 	if token.UserID > 0 {
 		if err := s.db.Select("id", "status", "balance_micros").First(&owner, token.UserID).Error; err != nil {
@@ -346,10 +343,11 @@ func (s *Service) PrepareCharge(token *model.APIToken, item *model.Model, estima
 		_ = s.db.Select("id", "name").First(&org, item.OrganizationID).Error
 		return &ChargePlan{Source: BillingSourceOrgChannel, OrgID: item.OrganizationID, OrgName: org.Name}, nil
 	}
-	if token.Scope == model.ResourceScopePlatform {
-		return &ChargePlan{Source: BillingSourceFree, UserID: token.UserID, OrgID: token.OrganizationID}, nil
+	scope, err := s.tokenScope(token)
+	if err != nil {
+		return nil, err
 	}
-	switch token.Scope {
+	switch scope {
 	case model.ResourceScopeUser:
 		if token.UserID == 0 {
 			return nil, common.ErrInvalidToken
@@ -374,32 +372,15 @@ func (s *Service) PrepareCharge(token *model.APIToken, item *model.Model, estima
 			}
 		}
 		plan := &ChargePlan{Source: BillingSourceOrgBalance, OrgID: org.ID, OrgName: org.Name}
-		billingUserID := token.BillingUserID
-		if billingUserID == 0 {
-			billingUserID = token.UserID
-		}
 		var member model.OrganizationMember
-		err := s.db.Where("organization_id = ? AND user_id = ? AND status = ?", org.ID, billingUserID, model.MemberStatusActive).First(&member).Error
+		err := s.db.Where("organization_id = ? AND user_id = ? AND status = ?", org.ID, token.UserID, model.MemberStatusActive).First(&member).Error
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, common.ErrInvalidBillingUser
 			}
 			return nil, err
 		}
-		if member.UserID != token.UserID {
-			var memberUser model.User
-			if err := s.db.Select("id", "status").First(&memberUser, member.UserID).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return nil, common.ErrInvalidBillingUser
-				}
-				return nil, err
-			}
-			if memberUser.Status != model.UserStatusActive {
-				return nil, common.ErrUserDisabled
-			}
-		}
 		plan.Member = &member
-		plan.BillingUserID = member.UserID
 		plan.Capped = member.QuotaMicros > 0
 		if estimateMicros > 0 {
 			if !plan.Capped {
@@ -416,7 +397,7 @@ func (s *Service) PrepareCharge(token *model.APIToken, item *model.Model, estima
 		}
 		return plan, nil
 	default:
-		return &ChargePlan{Source: BillingSourceFree, UserID: token.UserID}, nil
+		return nil, common.ErrInvalidToken
 	}
 }
 
@@ -511,7 +492,7 @@ func (s *Service) evaluateChargeAlerts(plan *ChargePlan) {
 	case BillingSourceOrgBalance:
 		s.alerts.EvaluateOrg(plan.OrgID)
 		if plan.Member != nil {
-			s.alerts.EvaluateUser(plan.BillingUserID)
+			s.alerts.EvaluateUser(plan.Member.UserID)
 		}
 	}
 }
@@ -524,7 +505,7 @@ func (s *Service) RecordFailedCall(token *model.APIToken, plan *ChargePlan, item
 		return nil
 	}
 	if plan == nil {
-		plan = refusedPlan(token, item)
+		plan = s.refusedPlan(token, item)
 	}
 	entry := s.usageLogEntry(token, plan, item, ChatUsage{}, trace, CallStatusError, code, plan.Source)
 	return s.db.Create(&entry).Error
@@ -551,7 +532,7 @@ func (s *Service) RecordRejectedTrace(token *model.APIToken, modelName, code str
 // deleted; only the non-secret API key prefix is stored.
 func (s *Service) usageLogEntry(token *model.APIToken, plan *ChargePlan, item *model.Model, usage ChatUsage, trace CallTrace, status, code, source string) model.UsageLog {
 	if plan == nil {
-		plan = refusedPlan(token, item)
+		plan = s.refusedPlan(token, item)
 	}
 	orgName := plan.OrgName
 	if orgName == "" && plan.OrgID > 0 {
@@ -560,34 +541,20 @@ func (s *Service) usageLogEntry(token *model.APIToken, plan *ChargePlan, item *m
 			orgName = org.Name
 		}
 	}
-	// Department snapshots belong to organization calls only; personal and
-	// platform calls leave them empty. The token carries the creator's
-	// department, and a token that predates the assignment falls back to the
-	// billing member's current department so the call still has a department.
+	// Department snapshots belong to organization calls only; personal calls
+	// leave them empty. The department is derived from the acting member's
+	// current membership, so moving a member never leaves stale token metadata.
 	unitID := int64(0)
 	unitCode := ""
+	unitName := ""
 	if plan.OrgID > 0 {
-		unitID = token.UnitID
-		if unitID == 0 && plan.Member != nil && plan.Member.UnitID != nil {
-			unitID = *plan.Member.UnitID
-		}
-		// A rejected call has no charge plan and its token may predate the
-		// department assignment; fall back to the billing member's unit so the
-		// log still records the department.
-		if unitID == 0 {
-			billingUserID := token.BillingUserID
-			if billingUserID == 0 {
-				billingUserID = usageUserID(token, plan)
+		memberUserID := usageUserID(token, plan)
+		if memberUserID > 0 {
+			if unit, ok := s.currentMemberUnits([]int64{plan.OrgID}, []int64{memberUserID})[[2]int64{plan.OrgID, memberUserID}]; ok {
+				unitID = unit.ID
+				unitCode = unit.Code
+				unitName = unit.Name
 			}
-			var member model.OrganizationMember
-			if err := s.db.Select("unit_id").
-				Where("organization_id = ? AND user_id = ? AND status = ?", plan.OrgID, billingUserID, model.MemberStatusActive).
-				First(&member).Error; err == nil && member.UnitID != nil {
-				unitID = *member.UnitID
-			}
-		}
-		if unitID == token.UnitID {
-			unitCode = token.UnitCode
 		}
 	}
 	entry := model.UsageLog{
@@ -632,11 +599,7 @@ func (s *Service) usageLogEntry(token *model.APIToken, plan *ChargePlan, item *m
 		}
 	}
 	if unitID > 0 {
-		var unit model.OrganizationUnit
-		if err := s.db.Select("name", "code").First(&unit, unitID).Error; err == nil {
-			entry.UnitName = common.TruncateRunes(unit.Name, 64)
-			entry.UnitCode = unit.Code
-		}
+		entry.UnitName = common.TruncateRunes(unitName, 64)
 	}
 	if entry.ChannelName == "" && entry.ChannelID > 0 {
 		var channel model.Channel
@@ -654,20 +617,20 @@ func (s *Service) usageLogEntry(token *model.APIToken, plan *ChargePlan, item *m
 
 // refusedPlan attributes a log row to the caller when no charge plan exists,
 // mirroring the source PrepareCharge would have chosen for the same resources.
-func refusedPlan(token *model.APIToken, item *model.Model) *ChargePlan {
+func (s *Service) refusedPlan(token *model.APIToken, item *model.Model) *ChargePlan {
 	switch item.Scope {
 	case model.ResourceScopeUser:
 		return &ChargePlan{Source: BillingSourceOwnChannel, UserID: token.UserID}
 	case model.ResourceScopeOrg:
 		return &ChargePlan{Source: BillingSourceOrgChannel, OrgID: item.OrganizationID}
 	}
-	switch token.Scope {
-	case model.ResourceScopeUser:
-		return &ChargePlan{Source: BillingSourceUserBalance, UserID: token.UserID}
+	scope, _ := s.tokenScope(token)
+	switch scope {
 	case model.ResourceScopeOrg:
 		return &ChargePlan{Source: BillingSourceOrgBalance, OrgID: token.OrganizationID}
+	default:
+		return &ChargePlan{Source: BillingSourceUserBalance, UserID: token.UserID}
 	}
-	return &ChargePlan{Source: BillingSourceFree, UserID: token.UserID, OrgID: token.OrganizationID}
 }
 
 // truncateStoredText bounds one stored call body at a UTF-8 boundary. It also
@@ -751,9 +714,6 @@ func (s *Service) UsagePayload(actor *model.User, usageID int64) (*UsagePayloadV
 }
 
 func usageUserID(token *model.APIToken, plan *ChargePlan) int64 {
-	if plan.BillingUserID > 0 {
-		return plan.BillingUserID
-	}
 	if plan.UserID > 0 {
 		return plan.UserID
 	}

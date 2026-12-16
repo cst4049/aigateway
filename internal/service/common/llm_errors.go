@@ -2,7 +2,6 @@ package common
 
 var (
 	ErrInvalidToken       = NewError(401, "invalid_token", "The API token is invalid or has been revoked")
-	ErrTokenQuota         = NewError(429, "token_quota_exceeded", "This token has reached its daily request limit")
 	ErrTrialQuota         = NewError(429, "trial_quota_exceeded", "Today's free trial quota has been reached. Try again tomorrow.")
 	ErrTrialLoginRequired = NewError(401, "trial_login_required", "Sign in to use the free trial")
 	ErrUpstream           = NewError(502, "upstream_error", "The model provider did not return a usable response")
@@ -41,5 +40,4 @@ var (
 	ErrInsufficientFunds  = NewError(400, "insufficient_balance", "The balance is too low for this operation")
 	ErrInvalidAmount      = NewError(400, "invalid_amount", "Amount must be greater than zero")
 	ErrInvalidBillingUser = NewError(400, "invalid_billing_user", "The selected member is not active in this organization")
-	ErrInvalidFreeToken   = NewError(400, "invalid_free_token", "Only platform tokens can be marked free")
 )

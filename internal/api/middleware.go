@@ -221,7 +221,6 @@ var adminMenuPaths = []struct {
 	{"/admin/announcement-settings", service.MenuAdminAnnouncementSettings},
 	{"/admin/monitor", service.MenuAdminMonitor},
 	{"/admin/system-alerts", service.MenuAdminSystemAlerts},
-	{"/admin/tokens", service.MenuAdminSettings},
 }
 
 func adminMenuKey(requestPath string) string {

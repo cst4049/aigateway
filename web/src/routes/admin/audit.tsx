@@ -88,6 +88,7 @@ const actionLabels: Record<string, string> = {
   'token.update': 'Update API key',
   'traffic.member_set': 'Update member traffic limits',
   'traffic.tenant_set': 'Update organization traffic limits',
+  'traffic.user_set': 'Update personal user traffic limits',
   'user.update_profile': 'Update profile',
 }
 

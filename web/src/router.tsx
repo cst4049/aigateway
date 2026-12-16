@@ -57,7 +57,6 @@ import { AdminBrandingPage } from '@/routes/admin/branding'
 import { AdminPermissionsPage } from '@/routes/admin/permissions'
 import { AdminSettingsPage } from '@/routes/admin/settings'
 import { AdminOpsSettingsPage } from '@/routes/admin/ops-settings'
-import { AdminTokensPage } from '@/routes/admin/tokens'
 import { AdminUsagePage } from '@/routes/admin/usage'
 import { AdminAnnouncementSettingsPage } from '@/routes/admin/announcement-settings'
 import { AdminMonitorPage } from '@/routes/admin/monitor'
@@ -560,12 +559,6 @@ const adminOpsSettingsRoute = createRoute({
   component: AdminOpsSettingsPage,
 })
 
-const adminTokensRoute = createRoute({
-  getParentRoute: () => adminLayoutRoute,
-  path: 'tokens',
-  component: AdminTokensPage,
-})
-
 const adminUsageRoute = createRoute({
   getParentRoute: () => adminLayoutRoute,
   path: 'usage',
@@ -627,7 +620,6 @@ const routeTree = rootRoute.addChildren([
         adminSettingsRoute,
         adminBrandingRoute,
         adminPermissionsRoute,
-        adminTokensRoute,
         adminUsageRoute,
       ]),
     ]),

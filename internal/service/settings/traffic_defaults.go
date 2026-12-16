@@ -26,19 +26,23 @@ func (s *Service) validateTrafficDefaults(tenantRPM, tenantTPM, userRPM, userTPM
 		{"tenant_default_rpm", s.db.Table("token_traffic AS tt").
 			Joins("JOIN api_tokens AS t ON t.id = tt.token_id").
 			Joins("JOIN organizations AS o ON o.id = t.organization_id").
-			Where("t.scope = ? AND o.status <> ? AND o.rpm = 0 AND tt.rpm > ?",
-				model.TokenScopeOrg, model.OrgStatusArchived, tenantRPM)},
+			Where("o.status <> ? AND o.rpm = 0 AND tt.rpm > ?",
+				model.OrgStatusArchived, tenantRPM)},
 		{"tenant_default_tpm", s.db.Table("token_traffic AS tt").
 			Joins("JOIN api_tokens AS t ON t.id = tt.token_id").
 			Joins("JOIN organizations AS o ON o.id = t.organization_id").
-			Where("t.scope = ? AND o.status <> ? AND o.tpm = 0 AND tt.tpm > ?",
-				model.TokenScopeOrg, model.OrgStatusArchived, tenantTPM)},
+			Where("o.status <> ? AND o.tpm = 0 AND tt.tpm > ?",
+				model.OrgStatusArchived, tenantTPM)},
+		// A personal user with an explicit limit keeps it when the global
+		// default changes, so only keys of users without one are checked.
 		{"user_default_rpm", s.db.Table("token_traffic AS tt").
 			Joins("JOIN api_tokens AS t ON t.id = tt.token_id").
-			Where("t.scope = ? AND tt.rpm > ?", model.ResourceScopeUser, userRPM)},
+			Joins("JOIN users AS u ON u.id = t.user_id").
+			Where("t.organization_id = 0 AND COALESCE(u.rpm, 0) = 0 AND tt.rpm > ?", userRPM)},
 		{"user_default_tpm", s.db.Table("token_traffic AS tt").
 			Joins("JOIN api_tokens AS t ON t.id = tt.token_id").
-			Where("t.scope = ? AND tt.tpm > ?", model.ResourceScopeUser, userTPM)},
+			Joins("JOIN users AS u ON u.id = t.user_id").
+			Where("t.organization_id = 0 AND COALESCE(u.tpm, 0) = 0 AND tt.tpm > ?", userTPM)},
 	}
 	for _, check := range checks {
 		var conflicts int64

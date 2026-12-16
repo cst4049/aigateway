@@ -10,10 +10,6 @@ const (
 	ResourceStatusActive   = "active"
 	ResourceStatusDisabled = "disabled"
 
-	TokenScopePlatform = "platform"
-	TokenScopeOrg      = "org"
-	TokenScopeUser     = "user"
-
 	TokenStatusActive   = "active"
 	TokenStatusDisabled = "disabled"
 	TokenStatusRevoked  = "revoked"
@@ -335,36 +331,23 @@ func (ModelRoutingPolicy) TableName() string {
 // APIToken is a hashed credential for the OpenAI-compatible endpoint. Only
 // the hash and a short prefix are stored.
 type APIToken struct {
-	ID             int64  `json:"id" gorm:"primaryKey;autoIncrement"`
-	Scope          string `json:"scope" gorm:"size:16;not null"`
+	ID int64 `json:"id" gorm:"primaryKey;autoIncrement"`
+	// OrganizationID is zero for personal keys and stores the owning
+	// organization for organization keys.
 	OrganizationID int64  `json:"organization_id" gorm:"not null;default:0;index"`
-	// UnitID records the creator's department in the organization. It is zero
-	// for personal and platform tokens and is kept even if the membership later
-	// moves, so usage can always be traced back to the department that created
-	// the token.
-	UnitID int64 `json:"unit_id" gorm:"not null;default:0;index"`
-	// UnitCode snapshots the creator's hierarchical department code so usage
-	// can be grouped by any department prefix without joining the unit table.
-	UnitCode  string `json:"unit_code" gorm:"size:16;not null;default:'';index"`
-	UserID    int64  `json:"user_id" gorm:"not null;index"`
-	Name      string `json:"name" gorm:"size:64;not null"`
-	KeyHash   string `json:"-" gorm:"size:64;not null;uniqueIndex"`
-	KeyPrefix string `json:"key_prefix" gorm:"size:16;not null"`
-	Free      bool   `json:"free" gorm:"not null"`
-	// BillingUserID selects the organization member whose quota pays for
-	// calls made with an organization token. Zero falls back to the creator.
-	BillingUserID int64 `json:"billing_user_id" gorm:"not null;default:0"`
-	// Trial is retained only so existing databases keep their column. Trial
-	// limits now come from the operations settings, so no token carries it.
-	Trial          bool       `json:"-" gorm:"not null;default:false"`
-	AllowedModels  string     `json:"allowed_models" gorm:"size:2000"`
-	Status         string     `json:"status" gorm:"size:16;not null"`
-	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
-	LastUsedAt     *time.Time `json:"last_used_at,omitempty"`
-	DailyUsedDate  string     `json:"daily_used_date" gorm:"size:10"`
-	DailyUsedCount int        `json:"daily_used_count" gorm:"not null;default:0"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	UserID         int64  `json:"user_id" gorm:"not null;index"`
+	Name           string `json:"name" gorm:"size:64;not null"`
+	KeyHash        string `json:"-" gorm:"size:64;not null;uniqueIndex"`
+	KeyPrefix      string `json:"key_prefix" gorm:"size:16;not null"`
+	// Trial is retained only so existing databases keep their column and legacy
+	// trial keys stay rejected. Trial limits now come from the operations
+	// settings, so no token carries it.
+	Trial         bool       `json:"-" gorm:"not null;default:false"`
+	AllowedModels string     `json:"allowed_models" gorm:"size:2000"`
+	Status        string     `json:"status" gorm:"size:16;not null"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
 func (APIToken) TableName() string {
@@ -377,11 +360,10 @@ func (APIToken) TableName() string {
 // missing row means the key inherits the limit of its member or personal
 // account.
 type TokenTraffic struct {
-	TokenID    int64     `json:"token_id" gorm:"primaryKey;autoIncrement:false"`
-	RPM        int       `json:"rpm" gorm:"not null;default:0"`
-	TPM        int       `json:"tpm" gorm:"not null;default:0"`
-	DailyLimit int       `json:"daily_limit" gorm:"not null;default:0"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	TokenID   int64     `json:"token_id" gorm:"primaryKey;autoIncrement:false"`
+	RPM       int       `json:"rpm" gorm:"not null;default:0"`
+	TPM       int       `json:"tpm" gorm:"not null;default:0"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func (TokenTraffic) TableName() string {

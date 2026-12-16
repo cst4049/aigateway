@@ -169,7 +169,6 @@ type CatalogModelView struct {
 
 type TokenView struct {
 	ID              int64      `json:"id"`
-	Scope           string     `json:"scope"`
 	OrganizationID  int64      `json:"organization_id"`
 	UnitID          int64      `json:"unit_id"`
 	UnitCode        string     `json:"unit_code,omitempty"`
@@ -177,20 +176,15 @@ type TokenView struct {
 	UserID          int64      `json:"user_id"`
 	UserName        string     `json:"user_name,omitempty"`
 	UserDisplayName string     `json:"user_display_name,omitempty"`
-	BillingUserID   int64      `json:"billing_user_id"`
 	Name            string     `json:"name"`
 	KeyPrefix       string     `json:"key_prefix"`
 	RPM             int        `json:"rpm"`
 	TPM             int        `json:"tpm"`
 	EffectiveRPM    int        `json:"effective_rpm"`
 	EffectiveTPM    int        `json:"effective_tpm"`
-	DailyLimit      int        `json:"daily_limit"`
-	Free            bool       `json:"free"`
 	AllowedModels   []string   `json:"allowed_models"`
 	Status          string     `json:"status"`
 	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
-	LastUsedAt      *time.Time `json:"last_used_at,omitempty"`
-	DailyUsedCount  int        `json:"daily_used_count"`
 	CreatedAt       time.Time  `json:"created_at"`
 }
 
@@ -275,13 +269,8 @@ type TokenInput struct {
 	// tenant member or personal account that pays for the key.
 	RPM           int
 	TPM           int
-	DailyLimit    int
-	Free          bool
 	AllowedModels []string
 	ExpiresDays   int
-	// BillingUserID is optional. Organization tokens bill to this active member
-	// when set; zero means the creator pays. The console leaves it at zero.
-	BillingUserID int64
 }
 
 type ChatMessage struct {
@@ -412,28 +401,6 @@ func adminScope(actor *model.User) (string, int64, error) {
 		return "", 0, common.ErrForbidden
 	}
 	return model.ResourceScopePlatform, 0, nil
-}
-
-// managementScope resolves the resource owner for management operations.
-// orgID 0 means the platform scope and requires a platform administrator.
-func (s *Service) managementScope(actor *model.User, orgID int64) (string, int64, error) {
-	if orgID == 0 {
-		if actor == nil || !actor.IsStaff() {
-			return "", 0, common.ErrForbidden
-		}
-		return model.ResourceScopePlatform, 0, nil
-	}
-	if actor == nil {
-		return "", 0, common.ErrForbidden
-	}
-	_, member, err := s.orgs.Access(actor.ID, orgID)
-	if err != nil {
-		return "", 0, err
-	}
-	if model.OrgRoleRank(member.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
-		return "", 0, common.ErrForbidden
-	}
-	return model.ResourceScopeOrg, orgID, nil
 }
 
 func (s *Service) orgPtr(scope string, orgID int64) *int64 {

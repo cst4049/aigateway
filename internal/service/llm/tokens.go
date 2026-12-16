@@ -20,21 +20,12 @@ const (
 	maxTokenNameLen       = 64
 	maxTokenRPM           = settingspkg.MaxTrafficRPM
 	maxTokenTPM           = settingspkg.MaxTrafficTPM
-	maxTokenDailyLimit    = 1000000
 	maxAllowedModels      = 50
 	maxTokenExpiryDays    = 365
 	tokenKeyPrefix        = "sk-"
 	tokenKeyBytes         = 32
 	tokenDisplayKeyPrefix = 11
 )
-
-func (s *Service) ListTokens(actor *model.User, orgID int64) ([]TokenView, error) {
-	scope, owner, err := s.managementScope(actor, orgID)
-	if err != nil {
-		return nil, err
-	}
-	return s.listTokens(scope, owner)
-}
 
 // ListOrgTokens lists organization API keys. Managers see every key unless
 // mineOnly is set; members always see only the keys they created, because the
@@ -73,13 +64,18 @@ func (s *Service) ListUserTokens(actor *model.User) ([]TokenView, error) {
 	return s.listTokens(scope, owner)
 }
 
-// applyTokenScope limits a token query to one API token space. Personal tokens
-// belong to a user; platform and organization tokens belong to an organization.
+// applyTokenScope limits a token query to one API token space. Organization
+// keys carry their organization id; keys without one belong to a user's
+// personal account.
 func applyTokenScope(query *gorm.DB, scope string, owner int64) *gorm.DB {
-	if scope == model.ResourceScopeUser {
-		return query.Where("scope = ? AND user_id = ?", scope, owner)
+	switch scope {
+	case model.ResourceScopeUser:
+		return query.Where("organization_id = 0 AND user_id = ?", owner)
+	case model.ResourceScopeOrg:
+		return query.Where("organization_id = ?", owner)
+	default:
+		return query.Where("1 = 0")
 	}
-	return query.Where("scope = ? AND organization_id = ?", scope, owner)
 }
 
 func (s *Service) listTokens(scope string, owner int64) ([]TokenView, error) {
@@ -95,13 +91,15 @@ func (s *Service) listTokensQuery(query *gorm.DB) ([]TokenView, error) {
 }
 
 // tokenViews expands stored tokens into their API shape and attaches the
-// creator and department names. Names are looked up in batches so listing a
-// whole page of tokens stays at a constant number of queries.
+// creator and current department names. Names are looked up in batches so
+// listing a whole page of tokens stays at a constant number of queries.
 func (s *Service) tokenViews(tokens []model.APIToken) []TokenView {
 	userIDs := make([]int64, 0, len(tokens))
-	unitIDs := make([]int64, 0, len(tokens))
 	seenUsers := make(map[int64]struct{}, len(tokens))
-	seenUnits := make(map[int64]struct{}, len(tokens))
+	orgIDs := make([]int64, 0, len(tokens))
+	orgUserIDs := make([]int64, 0, len(tokens))
+	seenOrgs := make(map[int64]struct{}, len(tokens))
+	seenOrgUsers := make(map[int64]struct{}, len(tokens))
 	for _, token := range tokens {
 		if token.UserID > 0 {
 			if _, ok := seenUsers[token.UserID]; !ok {
@@ -109,10 +107,14 @@ func (s *Service) tokenViews(tokens []model.APIToken) []TokenView {
 				userIDs = append(userIDs, token.UserID)
 			}
 		}
-		if token.UnitID > 0 {
-			if _, ok := seenUnits[token.UnitID]; !ok {
-				seenUnits[token.UnitID] = struct{}{}
-				unitIDs = append(unitIDs, token.UnitID)
+		if token.OrganizationID > 0 && token.UserID > 0 {
+			if _, ok := seenOrgs[token.OrganizationID]; !ok {
+				seenOrgs[token.OrganizationID] = struct{}{}
+				orgIDs = append(orgIDs, token.OrganizationID)
+			}
+			if _, ok := seenOrgUsers[token.UserID]; !ok {
+				seenOrgUsers[token.UserID] = struct{}{}
+				orgUserIDs = append(orgUserIDs, token.UserID)
 			}
 		}
 	}
@@ -126,16 +128,7 @@ func (s *Service) tokenViews(tokens []model.APIToken) []TokenView {
 			users[user.ID] = user
 		}
 	}
-	units := make(map[int64]model.OrganizationUnit, len(unitIDs))
-	if len(unitIDs) > 0 {
-		var rows []model.OrganizationUnit
-		if err := s.db.Select("id", "name", "code").Where("id IN ?", unitIDs).Find(&rows).Error; err != nil {
-			rows = nil
-		}
-		for _, unit := range rows {
-			units[unit.ID] = unit
-		}
-	}
+	units := s.currentMemberUnits(orgIDs, orgUserIDs)
 	views := make([]TokenView, 0, len(tokens))
 	tokenIDs := make([]int64, 0, len(tokens))
 	for i := range tokens {
@@ -148,16 +141,16 @@ func (s *Service) tokenViews(tokens []model.APIToken) []TokenView {
 		limit := limits[tokens[i].ID]
 		view.RPM = limit.RPM
 		view.TPM = limit.TPM
-		view.DailyLimit = limit.DailyLimit
 		view.EffectiveRPM, view.EffectiveTPM = effectiveTokenLimits(limit, caps[tokens[i].ID][0], caps[tokens[i].ID][1])
 		if user, ok := users[view.UserID]; ok {
 			view.UserName = user.Username
 			view.UserDisplayName = user.DisplayName
 		}
-		if unit, ok := units[view.UnitID]; ok {
-			view.UnitName = unit.Name
-			if view.UnitCode == "" {
+		if tokens[i].OrganizationID > 0 {
+			if unit, ok := units[[2]int64{tokens[i].OrganizationID, tokens[i].UserID}]; ok {
+				view.UnitID = unit.ID
 				view.UnitCode = unit.Code
+				view.UnitName = unit.Name
 			}
 		}
 		views = append(views, view)
@@ -165,23 +158,88 @@ func (s *Service) tokenViews(tokens []model.APIToken) []TokenView {
 	return views
 }
 
+// memberUnit is the current department of an active organization member.
+type memberUnit struct {
+	ID   int64
+	Code string
+	Name string
+}
+
+// currentMemberUnits resolves the current department of active organization
+// members keyed by (organization_id, user_id). Departments are never stored on
+// API keys, so a member moving departments is reflected immediately; this is
+// the single lookup point to front with a cache later.
+func (s *Service) currentMemberUnits(orgIDs, userIDs []int64) map[[2]int64]memberUnit {
+	units := make(map[[2]int64]memberUnit)
+	if len(orgIDs) == 0 || len(userIDs) == 0 {
+		return units
+	}
+	var rows []struct {
+		OrganizationID int64
+		UserID         int64
+		UnitID         int64
+		UnitCode       string
+		UnitName       string
+	}
+	if err := s.db.Table("organization_members AS m").
+		Select("m.organization_id, m.user_id, m.unit_id, ou.code AS unit_code, ou.name AS unit_name").
+		Joins("JOIN organization_units AS ou ON ou.id = m.unit_id AND ou.organization_id = m.organization_id").
+		Where("m.status = ? AND m.organization_id IN ? AND m.user_id IN ?", model.MemberStatusActive, orgIDs, userIDs).
+		Scan(&rows).Error; err != nil {
+		return units
+	}
+	for _, row := range rows {
+		units[[2]int64{row.OrganizationID, row.UserID}] = memberUnit{
+			ID:   row.UnitID,
+			Code: row.UnitCode,
+			Name: row.UnitName,
+		}
+	}
+	return units
+}
+
 // tokenParentCaps resolves the highest limit each listed token may use. A
-// personal key follows the personal default; an organization key is capped by
-// both the tenant limit and the member that bills for it, so the smaller value
-// wins; platform keys have no parent, which an empty entry means.
+// personal key follows its owner's personal account limit (an explicit user
+// limit or the global personal default); an organization key is capped by both
+// the tenant limit and its creator's member limit, so the smaller value wins.
 func (s *Service) tokenParentCaps(tokens []model.APIToken) map[int64][2]int {
 	caps := make(map[int64][2]int, len(tokens))
-	userRPM, userTPM := s.settings.UserDefaultRPM(), s.settings.UserDefaultTPM()
+	seenUsers := make(map[int64]struct{})
+	userIDs := make([]int64, 0)
 	seenOrgs := make(map[int64]struct{})
 	orgIDs := make([]int64, 0)
 	for _, token := range tokens {
-		switch token.Scope {
-		case model.ResourceScopeUser:
-			caps[token.ID] = [2]int{userRPM, userTPM}
-		case model.ResourceScopeOrg:
+		if token.OrganizationID > 0 {
 			if _, ok := seenOrgs[token.OrganizationID]; !ok {
 				seenOrgs[token.OrganizationID] = struct{}{}
 				orgIDs = append(orgIDs, token.OrganizationID)
+			}
+			continue
+		}
+		if token.UserID > 0 {
+			if _, ok := seenUsers[token.UserID]; !ok {
+				seenUsers[token.UserID] = struct{}{}
+				userIDs = append(userIDs, token.UserID)
+			}
+		}
+	}
+	if len(userIDs) > 0 {
+		var users []model.User
+		if err := s.db.Select("id", "rpm", "tpm").Where("id IN ?", userIDs).Find(&users).Error; err == nil {
+			userByID := make(map[int64]model.User, len(users))
+			for _, user := range users {
+				userByID[user.ID] = user
+			}
+			for _, token := range tokens {
+				if token.OrganizationID > 0 {
+					continue
+				}
+				user, ok := userByID[token.UserID]
+				if !ok {
+					continue
+				}
+				rpm, tpm := s.personalEffectiveLimits(&user)
+				caps[token.ID] = [2]int{rpm, tpm}
 			}
 		}
 	}
@@ -207,13 +265,13 @@ func (s *Service) tokenParentCaps(tokens []model.APIToken) map[int64][2]int {
 		memberByKey[[2]int64{member.OrganizationID, member.UserID}] = member
 	}
 	for _, token := range tokens {
-		if token.Scope != model.ResourceScopeOrg {
+		if token.OrganizationID == 0 {
 			continue
 		}
 		org := orgByID[token.OrganizationID]
 		orgRPM, orgTPM := s.tenantEffectiveLimits(&org)
 		rpm, tpm := orgRPM, orgTPM
-		if member, ok := memberByKey[[2]int64{token.OrganizationID, token.BillingUserID}]; ok {
+		if member, ok := memberByKey[[2]int64{token.OrganizationID, token.UserID}]; ok {
 			rpm, tpm = memberEffectiveLimits(&member, orgRPM, orgTPM)
 		}
 		caps[token.ID] = [2]int{rpm, tpm}
@@ -267,22 +325,8 @@ func (s *Service) tokenView(token *model.APIToken) TokenView {
 }
 
 func (s *Service) CreateToken(actor *model.User, orgID int64, input TokenInput, meta common.RequestMeta) (*TokenCreatedView, error) {
-	// Organization zero is the platform scope used by administrators.
-	if orgID == 0 {
-		scope, owner, err := s.managementScope(actor, 0)
-		if err != nil {
-			return nil, err
-		}
-		return s.createToken(actor, scope, owner, input, meta)
-	}
-	manager, err := s.orgTokenAccess(actor, orgID)
-	if err != nil {
+	if _, err := s.orgTokenAccess(actor, orgID); err != nil {
 		return nil, err
-	}
-	if !manager {
-		// A member's organization key always bills to that member, so it can
-		// never consume another member's assigned allowance.
-		input.BillingUserID = actor.ID
 	}
 	return s.createToken(actor, model.ResourceScopeOrg, orgID, input, meta)
 }
@@ -300,23 +344,15 @@ func (s *Service) createToken(actor *model.User, scope string, owner int64, inpu
 	if err != nil {
 		return nil, err
 	}
-	if input.Free && scope != model.ResourceScopePlatform {
-		return nil, common.NewFieldError(400, "invalid_free_token", "Only platform tokens can be marked free", map[string]string{"free": "Free tokens are configured by the platform administrator"})
-	}
-	billingUserID, err := s.resolveBillingUser(scope, owner, actor, input.BillingUserID, 0)
-	if err != nil {
+	if err := s.validateTokenTraffic(scope, owner, actor.ID, input.RPM, input.TPM); err != nil {
 		return nil, err
 	}
-	if err := s.validateTokenTraffic(scope, owner, billingUserID, input.RPM, input.TPM); err != nil {
-		return nil, err
-	}
-	unitID := int64(0)
-	unitCode := ""
 	organizationID := int64(0)
 	if scope == model.ResourceScopeOrg {
 		organizationID = owner
-		// Record the creator's department on the key, so the organization can
-		// later attribute spend without depending on the membership row.
+		// Ensure the creator is an active member. The department is derived on
+		// read from the current membership so department moves take effect
+		// without rewriting tokens.
 		var member model.OrganizationMember
 		if err := s.db.Where("organization_id = ? AND user_id = ? AND status = ?", owner, actor.ID, model.MemberStatusActive).
 			First(&member).Error; err != nil {
@@ -325,26 +361,14 @@ func (s *Service) createToken(actor *model.User, scope string, owner int64, inpu
 			}
 			return nil, err
 		}
-		if member.UnitID != nil && *member.UnitID > 0 {
-			unitID = *member.UnitID
-			var unit model.OrganizationUnit
-			if err := s.db.Select("code").First(&unit, unitID).Error; err == nil {
-				unitCode = unit.Code
-			}
-		}
 	}
 	raw := tokenKeyPrefix + mustRandomToken(tokenKeyBytes)
 	token := model.APIToken{
-		Scope:          scope,
 		OrganizationID: organizationID,
-		UnitID:         unitID,
-		UnitCode:       unitCode,
 		UserID:         actor.ID,
-		BillingUserID:  billingUserID,
 		Name:           input.Name,
 		KeyHash:        security.SHA256Hex(raw),
 		KeyPrefix:      raw[:tokenDisplayKeyPrefix],
-		Free:           input.Free,
 		AllowedModels:  encodeAllowedModels(input.AllowedModels),
 		Status:         model.TokenStatusActive,
 	}
@@ -358,12 +382,11 @@ func (s *Service) createToken(actor *model.User, scope string, owner int64, inpu
 		}
 		// Limits configured while creating the key live in traffic control, not
 		// on the key itself.
-		if input.RPM > 0 || input.TPM > 0 || input.DailyLimit > 0 {
+		if input.RPM > 0 || input.TPM > 0 {
 			return tx.Create(&model.TokenTraffic{
-				TokenID:    token.ID,
-				RPM:        input.RPM,
-				TPM:        input.TPM,
-				DailyLimit: input.DailyLimit,
+				TokenID: token.ID,
+				RPM:     input.RPM,
+				TPM:     input.TPM,
 			}).Error
 		}
 		return nil
@@ -371,33 +394,22 @@ func (s *Service) createToken(actor *model.User, scope string, owner int64, inpu
 	if err != nil {
 		return nil, err
 	}
+	view := s.tokenView(&token)
 	s.audit.Record(actor, s.orgPtr(scope, owner), "token.create", "token", common.Itoa(token.ID), map[string]any{
-		"name": token.Name, "rpm": input.RPM, "tpm": input.TPM, "daily_limit": input.DailyLimit,
-		"free": token.Free, "billing_user_id": token.BillingUserID,
-		"unit_id": token.UnitID,
+		"name": token.Name, "rpm": input.RPM, "tpm": input.TPM,
+		"unit_id": view.UnitID,
 	}, meta)
-	return &TokenCreatedView{Token: s.tokenView(&token), Key: raw}, nil
+	return &TokenCreatedView{Token: view, Key: raw}, nil
 }
 
 func (s *Service) UpdateToken(actor *model.User, orgID, tokenID int64, input TokenInput, meta common.RequestMeta) (*TokenView, error) {
-	// Organization zero is the platform scope used by administrators.
-	if orgID == 0 {
-		scope, owner, err := s.managementScope(actor, 0)
-		if err != nil {
-			return nil, err
-		}
-		return s.updateToken(actor, scope, owner, tokenID, 0, input, meta)
-	}
 	manager, err := s.orgTokenAccess(actor, orgID)
 	if err != nil {
 		return nil, err
 	}
 	ownerUserID := int64(0)
 	if !manager {
-		// Members may only edit their own keys, and those keys always bill to
-		// the member who created them.
 		ownerUserID = actor.ID
-		input.BillingUserID = actor.ID
 	}
 	return s.updateToken(actor, model.ResourceScopeOrg, orgID, tokenID, ownerUserID, input, meta)
 }
@@ -410,16 +422,9 @@ func (s *Service) UpdateUserToken(actor *model.User, tokenID int64, input TokenI
 	return s.updateToken(actor, scope, owner, tokenID, 0, input, meta)
 }
 
-// SetTokenTraffic replaces the traffic-control limits of an organization or
-// platform key. Members may change only their own organization keys.
-func (s *Service) SetTokenTraffic(actor *model.User, orgID, tokenID int64, rpm, tpm, dailyLimit int, meta common.RequestMeta) (*TokenView, error) {
-	if orgID == 0 {
-		scope, owner, err := s.managementScope(actor, 0)
-		if err != nil {
-			return nil, err
-		}
-		return s.setTokenTraffic(actor, scope, owner, tokenID, 0, rpm, tpm, dailyLimit, meta)
-	}
+// SetTokenTraffic replaces the traffic-control limits of an organization key.
+// Members may change only their own organization keys.
+func (s *Service) SetTokenTraffic(actor *model.User, orgID, tokenID int64, rpm, tpm int, meta common.RequestMeta) (*TokenView, error) {
 	manager, err := s.orgTokenAccess(actor, orgID)
 	if err != nil {
 		return nil, err
@@ -428,28 +433,25 @@ func (s *Service) SetTokenTraffic(actor *model.User, orgID, tokenID int64, rpm, 
 	if !manager {
 		ownerUserID = actor.ID
 	}
-	return s.setTokenTraffic(actor, model.ResourceScopeOrg, orgID, tokenID, ownerUserID, rpm, tpm, dailyLimit, meta)
+	return s.setTokenTraffic(actor, model.ResourceScopeOrg, orgID, tokenID, ownerUserID, rpm, tpm, meta)
 }
 
 // SetUserTokenTraffic replaces the traffic-control limits of one of the
 // caller's personal keys.
-func (s *Service) SetUserTokenTraffic(actor *model.User, tokenID int64, rpm, tpm, dailyLimit int, meta common.RequestMeta) (*TokenView, error) {
+func (s *Service) SetUserTokenTraffic(actor *model.User, tokenID int64, rpm, tpm int, meta common.RequestMeta) (*TokenView, error) {
 	scope, owner, err := personalScope(actor)
 	if err != nil {
 		return nil, err
 	}
-	return s.setTokenTraffic(actor, scope, owner, tokenID, 0, rpm, tpm, dailyLimit, meta)
+	return s.setTokenTraffic(actor, scope, owner, tokenID, 0, rpm, tpm, meta)
 }
 
-func (s *Service) setTokenTraffic(actor *model.User, scope string, owner, tokenID, ownerUserID int64, rpm, tpm, dailyLimit int, meta common.RequestMeta) (*TokenView, error) {
+func (s *Service) setTokenTraffic(actor *model.User, scope string, owner, tokenID, ownerUserID int64, rpm, tpm int, meta common.RequestMeta) (*TokenView, error) {
 	if rpm < 0 || rpm > maxTokenRPM {
 		return nil, common.NewFieldError(400, "invalid_rpm", "Rate limit must be between 0 and 1000000", map[string]string{"rpm": "Use 0-1000000 requests per minute; 0 inherits the parent limit"})
 	}
 	if tpm < 0 || tpm > maxTokenTPM {
 		return nil, common.NewFieldError(400, "invalid_tpm", "Token rate limit must be between 0 and 1000000000", map[string]string{"tpm": "Use 0-1000000000 tokens per minute; 0 inherits the parent limit"})
-	}
-	if dailyLimit < 0 || dailyLimit > maxTokenDailyLimit {
-		return nil, common.NewFieldError(400, "invalid_daily_limit", "Daily limit must be between 0 and 1000000", map[string]string{"daily_limit": "Use 0-1000000 requests per day"})
 	}
 	var token model.APIToken
 	query := applyTokenScope(s.db.Model(&model.APIToken{}), scope, owner).Where("id = ?", tokenID)
@@ -462,24 +464,24 @@ func (s *Service) setTokenTraffic(actor *model.User, scope string, owner, tokenI
 		}
 		return nil, err
 	}
-	if err := s.validateTokenTraffic(token.Scope, owner, token.BillingUserID, rpm, tpm); err != nil {
+	if err := s.validateTokenTraffic(scope, owner, token.UserID, rpm, tpm); err != nil {
 		return nil, err
 	}
 	// A rule with every limit at zero is the same as no rule: the key inherits
 	// the limit above. Removing the row keeps the traffic-control list equal to
 	// the rules a user explicitly created.
-	if rpm == 0 && tpm == 0 && dailyLimit == 0 {
+	if rpm == 0 && tpm == 0 {
 		return s.deleteTokenTraffic(actor, scope, owner, token, meta)
 	}
-	limit := model.TokenTraffic{TokenID: token.ID, RPM: rpm, TPM: tpm, DailyLimit: dailyLimit}
+	limit := model.TokenTraffic{TokenID: token.ID, RPM: rpm, TPM: tpm}
 	if err := s.db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "token_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"rpm", "tpm", "daily_limit", "updated_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"rpm", "tpm", "updated_at"}),
 	}).Create(&limit).Error; err != nil {
 		return nil, err
 	}
 	s.audit.Record(actor, s.orgPtr(scope, owner), "token.traffic", "token", common.Itoa(token.ID), map[string]any{
-		"rpm": rpm, "tpm": tpm, "daily_limit": dailyLimit,
+		"rpm": rpm, "tpm": tpm,
 	}, meta)
 	view := s.tokenView(&token)
 	return &view, nil
@@ -487,17 +489,6 @@ func (s *Service) setTokenTraffic(actor *model.User, scope string, owner, tokenI
 
 // DeleteTokenTraffic removes the explicit limits of one organization key.
 func (s *Service) DeleteTokenTraffic(actor *model.User, orgID, tokenID int64, meta common.RequestMeta) (*TokenView, error) {
-	if orgID == 0 {
-		scope, owner, err := s.managementScope(actor, 0)
-		if err != nil {
-			return nil, err
-		}
-		ownerUserID := int64(0)
-		if scope == model.ResourceScopeUser {
-			ownerUserID = actor.ID
-		}
-		return s.deleteTokenTrafficByID(actor, scope, owner, tokenID, ownerUserID, meta)
-	}
 	manager, err := s.orgTokenAccess(actor, orgID)
 	if err != nil {
 		return nil, err
@@ -540,7 +531,7 @@ func (s *Service) deleteTokenTraffic(actor *model.User, scope string, owner int6
 		return nil, err
 	}
 	s.audit.Record(actor, s.orgPtr(scope, owner), "token.traffic_cleared", "token", common.Itoa(token.ID), map[string]any{
-		"rpm": previous.RPM, "tpm": previous.TPM, "daily_limit": previous.DailyLimit,
+		"rpm": previous.RPM, "tpm": previous.TPM,
 	}, meta)
 	view := s.tokenView(&token)
 	return &view, nil
@@ -550,9 +541,6 @@ func (s *Service) updateToken(actor *model.User, scope string, owner, tokenID, o
 	input, err := normalizeTokenInput(input)
 	if err != nil {
 		return nil, err
-	}
-	if input.Free && scope != model.ResourceScopePlatform {
-		return nil, common.NewFieldError(400, "invalid_free_token", "Only platform tokens can be marked free", map[string]string{"free": "Free tokens are configured by the platform administrator"})
 	}
 	var token model.APIToken
 	query := applyTokenScope(s.db.Model(&model.APIToken{}), scope, owner).Where("id = ?", tokenID)
@@ -565,43 +553,38 @@ func (s *Service) updateToken(actor *model.User, scope string, owner, tokenID, o
 		}
 		return nil, err
 	}
-	billingUserID, err := s.resolveBillingUser(scope, owner, actor, input.BillingUserID, token.BillingUserID)
-	if err != nil {
-		return nil, err
+	if scope == model.ResourceScopeOrg {
+		var count int64
+		if err := s.db.Model(&model.OrganizationMember{}).
+			Where("organization_id = ? AND user_id = ? AND status = ?", owner, token.UserID, model.MemberStatusActive).
+			Count(&count).Error; err != nil {
+			return nil, err
+		}
+		if count == 0 {
+			return nil, common.ErrInvalidBillingUser
+		}
 	}
 	// Rate limits are owned by traffic control, so a key update never changes
 	// them.
 	err = s.db.Model(&token).Updates(map[string]any{
-		"name":            input.Name,
-		"free":            input.Free,
-		"billing_user_id": billingUserID,
-		"allowed_models":  encodeAllowedModels(input.AllowedModels),
+		"name":           input.Name,
+		"allowed_models": encodeAllowedModels(input.AllowedModels),
 	}).Error
 	if err != nil {
 		return nil, err
 	}
 	token.Name = input.Name
-	token.Free = input.Free
-	token.BillingUserID = billingUserID
 	token.AllowedModels = encodeAllowedModels(input.AllowedModels)
 	s.audit.Record(actor, s.orgPtr(scope, owner), "token.update", "token", common.Itoa(token.ID), map[string]any{
-		"name": token.Name, "billing_user_id": token.BillingUserID,
+		"name": token.Name,
 	}, meta)
 	view := s.tokenView(&token)
 	return &view, nil
 }
 
-// DeleteToken permanently removes an organization or platform token. Members
-// may delete only their own organization keys.
+// DeleteToken permanently removes an organization token. Members may delete
+// only their own organization keys.
 func (s *Service) DeleteToken(actor *model.User, orgID, tokenID int64, meta common.RequestMeta) error {
-	// Organization zero is the platform scope used by administrators.
-	if orgID == 0 {
-		scope, owner, err := s.managementScope(actor, 0)
-		if err != nil {
-			return err
-		}
-		return s.deleteToken(actor, scope, owner, tokenID, 0, meta)
-	}
 	manager, err := s.orgTokenAccess(actor, orgID)
 	if err != nil {
 		return err
@@ -649,14 +632,6 @@ func (s *Service) deleteToken(actor *model.User, scope string, owner, tokenID, o
 // SetTokenStatus disables or re-enables an organization token. Members may
 // change only their own organization keys.
 func (s *Service) SetTokenStatus(actor *model.User, orgID, tokenID int64, disabled bool, meta common.RequestMeta) (*TokenView, error) {
-	// Organization zero is the platform scope used by administrators.
-	if orgID == 0 {
-		scope, owner, err := s.managementScope(actor, 0)
-		if err != nil {
-			return nil, err
-		}
-		return s.setTokenStatus(actor, scope, owner, tokenID, 0, disabled, meta)
-	}
 	manager, err := s.orgTokenAccess(actor, orgID)
 	if err != nil {
 		return nil, err
@@ -711,33 +686,6 @@ func (s *Service) setTokenStatus(actor *model.User, scope string, owner, tokenID
 	return &view, nil
 }
 
-// resolveBillingUser validates the member whose allocations pay for an
-// organization token. Personal and platform tokens never have one. An empty
-// request keeps the existing member on update and otherwise falls back to the
-// creator.
-func (s *Service) resolveBillingUser(scope string, owner int64, actor *model.User, requested, existing int64) (int64, error) {
-	if scope != model.ResourceScopeOrg {
-		return 0, nil
-	}
-	candidate := requested
-	if candidate == 0 {
-		candidate = existing
-	}
-	if candidate == 0 {
-		candidate = actor.ID
-	}
-	var count int64
-	if err := s.db.Model(&model.OrganizationMember{}).
-		Where("organization_id = ? AND user_id = ? AND status = ?", owner, candidate, model.MemberStatusActive).
-		Count(&count).Error; err != nil {
-		return 0, err
-	}
-	if count == 0 {
-		return 0, common.ErrInvalidBillingUser
-	}
-	return candidate, nil
-}
-
 func normalizeTokenInput(input TokenInput) (TokenInput, error) {
 	input.Name = normalizeName(input.Name, maxTokenNameLen)
 	if length := len([]rune(input.Name)); length < 1 || length > maxTokenNameLen {
@@ -749,14 +697,8 @@ func normalizeTokenInput(input TokenInput) (TokenInput, error) {
 	if input.TPM < 0 || input.TPM > maxTokenTPM {
 		return input, common.NewFieldError(400, "invalid_tpm", "Token rate limit must be between 0 and 1000000000", map[string]string{"tpm": "Use 0-1000000000 tokens per minute; 0 inherits the parent limit"})
 	}
-	if input.DailyLimit < 0 || input.DailyLimit > maxTokenDailyLimit {
-		return input, common.NewFieldError(400, "invalid_daily_limit", "Daily limit must be between 0 and 1000000", map[string]string{"daily_limit": "Use 0-1000000 requests per day"})
-	}
 	if input.ExpiresDays < 0 || input.ExpiresDays > maxTokenExpiryDays {
 		return input, common.NewFieldError(400, "invalid_expiry", "Expiry must be between 0 and 365 days", map[string]string{"expires_days": "Use 0-365 days"})
-	}
-	if input.BillingUserID < 0 {
-		return input, common.ErrInvalidBillingUser
 	}
 	if len(input.AllowedModels) > maxAllowedModels {
 		return input, common.NewFieldError(400, "too_many_models", "At most 50 models can be allowed", map[string]string{"allowed_models": "Select at most 50 models"})
@@ -782,26 +724,15 @@ func normalizeTokenInput(input TokenInput) (TokenInput, error) {
 }
 
 func tokenView(token *model.APIToken) TokenView {
-	used := token.DailyUsedCount
-	if token.DailyUsedDate != time.Now().UTC().Format("2006-01-02") {
-		used = 0
-	}
 	return TokenView{
 		ID:             token.ID,
-		Scope:          token.Scope,
 		OrganizationID: token.OrganizationID,
-		UnitID:         token.UnitID,
-		UnitCode:       token.UnitCode,
 		UserID:         token.UserID,
-		BillingUserID:  token.BillingUserID,
 		Name:           token.Name,
 		KeyPrefix:      token.KeyPrefix,
-		Free:           token.Free,
 		AllowedModels:  decodeAllowedModels(token.AllowedModels),
 		Status:         token.Status,
 		ExpiresAt:      token.ExpiresAt,
-		LastUsedAt:     token.LastUsedAt,
-		DailyUsedCount: used,
 		CreatedAt:      token.CreatedAt,
 	}
 }
@@ -864,35 +795,17 @@ func (s *Service) ResolveToken(raw string) (*model.APIToken, error) {
 	return &token, nil
 }
 
-// ConsumeToken enforces and records the token's daily request limit.
-func (s *Service) ConsumeToken(tokenID int64) error {
-	return s.db.Transaction(func(tx *gorm.DB) error {
-		var token model.APIToken
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&token, tokenID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return common.ErrInvalidToken
-			}
-			return err
-		}
-		today := time.Now().UTC().Format("2006-01-02")
-		used := 0
-		if token.DailyUsedDate == today {
-			used = token.DailyUsedCount
-		}
-		var traffic model.TokenTraffic
-		if err := tx.First(&traffic, tokenID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		if traffic.DailyLimit > 0 && used >= traffic.DailyLimit {
-			return common.ErrTokenQuota
-		}
-		now := time.Now()
-		return tx.Model(&token).Updates(map[string]any{
-			"daily_used_date":  today,
-			"daily_used_count": used + 1,
-			"last_used_at":     now,
-		}).Error
-	})
+// tokenScope resolves the token's resource space from its organization.
+// Organization keys belong to their organization; keys without one belong to
+// the creator's personal account.
+func (s *Service) tokenScope(token *model.APIToken) (string, error) {
+	if token == nil {
+		return "", common.ErrInvalidToken
+	}
+	if token.OrganizationID > 0 {
+		return model.ResourceScopeOrg, nil
+	}
+	return model.ResourceScopeUser, nil
 }
 
 // ResolveUserToken returns an active personal token owned by the caller. The
@@ -903,7 +816,7 @@ func (s *Service) ResolveUserToken(userID, tokenID int64) (*model.APIToken, erro
 		return nil, common.ErrInvalidToken
 	}
 	var token model.APIToken
-	err := applyTokenScope(s.db.Model(&model.APIToken{}), model.TokenScopeUser, userID).
+	err := applyTokenScope(s.db.Model(&model.APIToken{}), model.ResourceScopeUser, userID).
 		Where("id = ? AND status = ?", tokenID, model.TokenStatusActive).
 		First(&token).Error
 	if err != nil {
@@ -930,8 +843,8 @@ func (s *Service) ResolveMemberToken(userID, orgID, tokenID int64) (*model.APITo
 		return nil, err
 	}
 	var token model.APIToken
-	err := s.db.Where("id = ? AND scope = ? AND organization_id = ? AND user_id = ? AND status = ?",
-		tokenID, model.ResourceScopeOrg, orgID, userID, model.TokenStatusActive).First(&token).Error
+	err := s.db.Where("id = ? AND organization_id = ? AND user_id = ? AND status = ?",
+		tokenID, orgID, userID, model.TokenStatusActive).First(&token).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, common.ErrInvalidToken

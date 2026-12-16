@@ -8,7 +8,8 @@ import (
 
 // --- Platform traffic control --------------------------------------------
 
-// handleAdminTraffic lists tenants with their stored and effective limits.
+// handleAdminTraffic lists tenants and personal users with their stored and
+// effective limits.
 func (a *App) handleAdminTraffic(c *gin.Context) {
 	view, err := a.llm.AdminTraffic(currentUser(c))
 	if err != nil {
@@ -22,6 +23,17 @@ func (a *App) handleAdminTraffic(c *gin.Context) {
 // itself only returns tenants that already have a record.
 func (a *App) handleAdminTrafficOptions(c *gin.Context) {
 	options, err := a.llm.TenantTrafficOptions(currentUser(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, options)
+}
+
+// handleAdminUserTrafficOptions lists personal accounts, without an active
+// organization membership, that can receive a personal traffic limit.
+func (a *App) handleAdminUserTrafficOptions(c *gin.Context) {
+	options, err := a.llm.UserTrafficOptions(currentUser(c))
 	if err != nil {
 		fail(c, err)
 		return
@@ -46,6 +58,25 @@ func (a *App) handleSetTenantTraffic(c *gin.Context) {
 		return
 	}
 	view, err := a.llm.SetTenantTraffic(currentUser(c), orgID, req.RPM, req.TPM, requestMeta(c))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
+// handleSetUserTraffic updates one personal account limit. Zero clears the
+// override so the global personal default applies.
+func (a *App) handleSetUserTraffic(c *gin.Context) {
+	userID, ok := pathID(c, "userId")
+	if !ok {
+		return
+	}
+	var req trafficLimitRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	view, err := a.llm.SetUserTraffic(currentUser(c), userID, req.RPM, req.TPM, requestMeta(c))
 	if err != nil {
 		fail(c, err)
 		return

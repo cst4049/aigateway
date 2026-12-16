@@ -462,7 +462,6 @@ export interface SystemResources {
 
 export interface APIToken {
   id: number
-  scope: ResourceScope
   organization_id: number
   unit_id: number
   unit_code?: string
@@ -470,20 +469,15 @@ export interface APIToken {
   user_id: number
   user_name?: string
   user_display_name?: string
-  billing_user_id: number
   name: string
   key_prefix: string
   rpm: number
   tpm: number
   effective_rpm: number
   effective_tpm: number
-  daily_limit: number
-  free: boolean
   allowed_models: string[]
   status: 'active' | 'disabled' | 'revoked'
   expires_at?: string
-  last_used_at?: string
-  daily_used_count: number
   created_at: string
 }
 
@@ -764,14 +758,31 @@ export interface TenantTraffic {
   effective_tpm: number
 }
 
+export interface UserTraffic {
+  user_id: number
+  username: string
+  display_name: string
+  rpm: number
+  tpm: number
+  effective_rpm: number
+  effective_tpm: number
+}
+
 export interface AdminTraffic {
   defaults: TrafficDefaults
   tenants: TenantTraffic[]
+  users: UserTraffic[]
 }
 
 export interface TenantTrafficOption {
   id: number
   name: string
+}
+
+export interface UserTrafficOption {
+  id: number
+  username: string
+  display_name: string
 }
 
 export interface MemberTraffic {

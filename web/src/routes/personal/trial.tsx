@@ -275,7 +275,7 @@ function TrialWorkspace(props: {
                 emptyHint={
                   selected.kind === 'route'
                     ? t('The gateway tries the target models of this route in order until one answers.')
-                    : t('The request is authorized by the selected API key and follows its rate and daily limits.')
+                    : t('The request is authorized by the selected API key and follows its rate limits and billing.')
                 }
                 send={(messages) =>
                   api<ChatReply>(props.chatPath, {

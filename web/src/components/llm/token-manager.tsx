@@ -15,7 +15,6 @@ import { cn } from '@/lib/utils'
 
 const tokenSchema = z.object({
   name: z.string().trim().min(1, 'Use 1-64 characters').max(64, 'Use 1-64 characters'),
-  free: z.boolean(),
   expires_days: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-365 days').max(365, 'Use 0-365 days'),
   allowed_models: z.array(z.string()),
 })
@@ -30,7 +29,6 @@ function tokenStatusLabel(status: APIToken['status']): string {
 
 const emptyToken: TokenValues = {
   name: '',
-  free: false,
   expires_days: 0,
   allowed_models: [],
 }
@@ -41,7 +39,7 @@ function isTokenCreated(value: APIToken | TokenCreated): value is TokenCreated {
   return 'key' in value && 'token' in value
 }
 
-export function TokenManager(props: { apiBase: string; orgId?: number; platform?: boolean; personal?: boolean; mineOnly?: boolean }) {
+export function TokenManager(props: { apiBase: string; orgId?: number; personal?: boolean; mineOnly?: boolean }) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const [formOpen, setFormOpen] = useState(false)
@@ -76,7 +74,6 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
     mutationFn: (values: TokenValues) => {
       const body = {
         name: values.name,
-        free: values.free,
         allowed_models: values.allowed_models,
         expires_days: values.expires_days,
       }
@@ -143,7 +140,6 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
     setEditing(token)
     form.reset({
       name: token.name,
-      free: token.free,
       expires_days: 0,
       allowed_models: token.allowed_models,
     })
@@ -164,7 +160,6 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
   const options = [
     ...(catalog.data ?? [])
       .filter((option) => {
-        if (props.platform) return option.organization_id === 0
         if (props.orgId) return option.scope === 'platform' || option.organization_id === props.orgId
         return option.scope === 'platform' || option.scope === 'user'
       })
@@ -182,13 +177,11 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
     <div>
       <PageHeader
         title={t('API tokens')}
-        description={props.platform
-          ? t('Create sk- tokens for the platform. Call /api/v1/chat/completions with a Bearer token; limits are enforced per token.')
-          : props.personal
-            ? t('Create personal sk- tokens. Requests to your own models are free; platform models are charged to your wallet.')
-            : props.mineOnly
-              ? t('Keys you created in this organization. Requests are billed to your assigned allowance and recorded in this organization.')
-              : t('Create sk- tokens for this organization. Call /api/v1/chat/completions with a Bearer token; limits are enforced per token.')}
+        description={props.personal
+          ? t('Create personal sk- tokens. Requests to your own models are free; platform models are charged to your wallet.')
+          : props.mineOnly
+            ? t('Keys you created in this organization. Requests are billed to your assigned allowance and recorded in this organization.')
+            : t('Create sk- tokens for this organization. Call /api/v1/chat/completions with a Bearer token; limits are enforced per token.')}
         actions={
           <Button onClick={openCreate}>
             <Plus className="size-4" aria-hidden="true" />
@@ -226,9 +219,6 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
                     <td className="px-5 py-3">
                       <p className="font-medium">{token.name}</p>
                       <p className="font-mono text-xs text-muted-foreground">{token.key_prefix}…</p>
-                      <span className="mt-1 flex flex-wrap gap-1">
-                        {token.free ? <Badge tone="success">{t('Free')}</Badge> : null}
-                      </span>
                       {props.orgId ? (
                         <p className="mt-1 text-xs text-muted-foreground">
                           {t('Created by {{name}}', { name: token.user_display_name || token.user_name || `#${token.user_id}` })}
@@ -303,15 +293,6 @@ export function TokenManager(props: { apiBase: string; orgId?: number; platform?
             <Field label={t('Expires in (days)')} htmlFor="token-expiry" hint={t('0 means never expires')} error={form.formState.errors.expires_days?.message ? t(form.formState.errors.expires_days.message) : undefined}>
               <Input id="token-expiry" type="number" min={0} max={365} {...form.register('expires_days', { setValueAs: number })} />
             </Field>
-          ) : null}
-          {props.platform ? (
-            <div className="rounded-xl border p-4">
-              <label className="flex items-center gap-2 text-sm font-medium">
-                <input type="checkbox" className="size-4 rounded border" {...form.register('free')} />
-                {t('Free token')}
-              </label>
-              <p className="mt-1 text-xs text-muted-foreground">{t('Marks requests made with this token as free of charge.')}</p>
-            </div>
           ) : null}
           <div>
             <p className="mb-1.5 text-sm font-medium">{t('Allowed models')}</p>
