@@ -1910,17 +1910,17 @@ func TestOrganizationMemberViewIsIsolated(t *testing.T) {
 	// personal call.
 	now := time.Now().UTC()
 	require.NoError(t, e.db.Create(&model.UsageLog{
-		UserID: member.ID, CallerUserID: member.ID, OrganizationID: org.ID,
+		UserID: member.ID, OrganizationID: org.ID,
 		TokenID: memberKey.Token.ID, ModelName: "view-model", ChargedMicros: 100,
 		BillingSource: service.BillingSourceOrgBalance, CreatedAt: now,
 	}).Error)
 	require.NoError(t, e.db.Create(&model.UsageLog{
-		UserID: other.ID, CallerUserID: other.ID, OrganizationID: org.ID,
+		UserID: other.ID, OrganizationID: org.ID,
 		TokenID: otherKey.Token.ID, ModelName: "view-model", ChargedMicros: 900,
 		BillingSource: service.BillingSourceOrgBalance, CreatedAt: now,
 	}).Error)
 	require.NoError(t, e.db.Create(&model.UsageLog{
-		UserID: member.ID, CallerUserID: member.ID, OrganizationID: 0,
+		UserID: member.ID, OrganizationID: 0,
 		TokenID: 9, ModelName: "view-model", ChargedMicros: 5000,
 		BillingSource: service.BillingSourceUserBalance, CreatedAt: now.Add(-time.Hour),
 	}).Error)
@@ -2800,7 +2800,6 @@ func TestAnthropicChannelChatAndCallLog(t *testing.T) {
 	var logged model.UsageLog
 	require.NoError(t, e.db.Where("status = ?", service.CallStatusSuccess).Last(&logged).Error)
 	require.Equal(t, e.platformAdmin.ID, logged.UserID)
-	require.Equal(t, e.platformAdmin.ID, logged.CallerUserID)
 	require.Equal(t, "req_test_success", logged.RequestID)
 	require.Equal(t, "upstream-request-1", logged.UpstreamRequestID)
 	require.Equal(t, storedModel.Name, logged.ModelName)
@@ -3892,6 +3891,7 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	now := time.Now().UTC()
 	for index := 0; index < 3; index++ {
 		require.NoError(t, e.db.Create(&model.UsageLog{
+			// Personal calls are ranked by user_id; caller_user_id is not used.
 			UserID: alice.ID, OrganizationID: 0, TokenID: 1, ModelID: statsModel.ID,
 			ModelName: statsModel.Name, PromptTokens: 10, CompletionTokens: 5,
 			CostMicros: 1000, ChargedMicros: int64(index) * 1000,
@@ -3900,9 +3900,11 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 		}).Error)
 	}
 	require.NoError(t, e.db.Create(&model.UsageLog{
-		UserID: alice.ID, OrganizationID: org.ID, TokenID: 2, ModelID: statsModel.ID,
+		// Organization calls count toward organization rankings by organization_id.
+		UserID: alice.ID, CallerUsername: alice.Username, OrganizationID: org.ID, OrganizationName: org.Name, TokenID: 2, ModelID: statsModel.ID,
 		ModelName: statsModel.Name, PromptTokens: 20, CompletionTokens: 10,
-		CostMicros: 2000, ChargedMicros: 2000,
+		ChannelID: 1, ChannelName: "stats-channel", ChannelProvider: "openai",
+		CostMicros: 2000, ChargedMicros: 2000, Status: "success",
 		BillingSource: service.BillingSourceOrgBalance, CreatedAt: now,
 	}).Error)
 
@@ -3969,11 +3971,21 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	require.Equal(t, int64(0), orgOverview.UnitCount)
 	require.Len(t, orgOverview.Series, 30)
 	require.Equal(t, org.BalanceMicros, orgOverview.BalanceMicros)
+	require.Len(t, orgOverview.TopMembers, 1)
+	require.Len(t, orgOverview.TopMembersByAmount, 1)
+	require.Len(t, orgOverview.TopMembersByTokens, 1)
+	require.Len(t, orgOverview.TopMembersByCalls, 1)
+	require.Equal(t, alice.ID, orgOverview.TopMembersByCalls[0].UserID)
+	require.Equal(t, alice.Username, orgOverview.TopMembersByCalls[0].Username)
+	require.Equal(t, int64(1), orgOverview.TopMembers[0].Calls)
+	require.Equal(t, int64(30), orgOverview.TopMembers[0].Tokens)
+	require.Equal(t, int64(2000), orgOverview.TopMembers[0].ChargedMicros)
 
 	memberOverview, err := e.llm.OrgOverview(bob.ID, org.ID, "7d")
 	require.NoError(t, err)
 	require.Zero(t, memberOverview.Calls)
 	require.Zero(t, memberOverview.BalanceMicros)
+	require.Empty(t, memberOverview.TopMembers)
 
 	// The usage overview ranks active members by charged amount. A manager
 	// sees every member and a member only their own row.
@@ -4030,6 +4042,125 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	require.Equal(t, int64(1), adminOverview.ChannelCount)
 	require.Equal(t, int64(1), adminOverview.ModelCount)
 	require.Len(t, adminOverview.TopModels, 1)
+	require.Len(t, adminOverview.TopChannels, 1)
+	require.Equal(t, int64(1), adminOverview.TopChannels[0].Calls)
+	require.Equal(t, int64(1), adminOverview.TopChannels[0].SuccessCalls)
+	require.Len(t, adminOverview.TopOrganizations, 1)
+	require.Equal(t, org.Name, adminOverview.TopOrganizations[0].OrganizationName)
+	require.Len(t, adminOverview.TopUsers, 1)
+	// User rankings count personal calls only, never organization calls.
+	require.Equal(t, int64(3), adminOverview.TopUsers[0].Calls)
+	require.Equal(t, alice.ID, adminOverview.TopUsers[0].UserID)
+	require.Equal(t, alice.Username, adminOverview.TopUsers[0].Username)
+
+	today := now.Format("2006-01-02")
+	rangeStart := now.AddDate(0, 0, -6).Format("2006-01-02")
+	rangeOverview, err := e.llm.AdminOverviewRange(e.platformAdmin, rangeStart, today, "")
+	require.NoError(t, err)
+	require.Equal(t, "day", rangeOverview.Granularity)
+	require.Len(t, rangeOverview.Series, 7)
+	require.Equal(t, int64(1), rangeOverview.OrgCount)
+	require.Equal(t, int64(5), rangeOverview.UserCount)
+	require.Equal(t, int64(1), rangeOverview.ChannelCount)
+	require.Equal(t, int64(1), rangeOverview.ModelCount)
+	require.Equal(t, rangeStart, rangeOverview.RangeStart)
+	require.Equal(t, today, rangeOverview.RangeEnd)
+	require.Equal(t, int64(4), rangeOverview.Calls)
+	require.Equal(t, int64(1), rangeOverview.ActiveOrgCount)
+	require.Equal(t, int64(1), rangeOverview.ActiveUserCount)
+	require.Equal(t, int64(1), rangeOverview.ActiveChannelCount)
+	require.Equal(t, int64(1), rangeOverview.ActiveModelCount)
+	require.NotNil(t, rangeOverview.Previous)
+	require.Zero(t, rangeOverview.Previous.Calls)
+	require.NotNil(t, rangeOverview.ChannelHealth)
+	require.Len(t, rangeOverview.TopModels, 1)
+	require.Len(t, rangeOverview.TopOrganizationsByAmount, 1)
+	require.Len(t, rangeOverview.TopOrganizationsByTokens, 1)
+	require.Len(t, rangeOverview.TopOrganizationsByCalls, 1)
+	require.Len(t, rangeOverview.TopUsersByAmount, 1)
+	require.Len(t, rangeOverview.TopUsersByTokens, 1)
+	require.Len(t, rangeOverview.TopUsersByCalls, 1)
+	require.Equal(t, alice.ID, rangeOverview.TopUsersByCalls[0].UserID)
+	require.Equal(t, int64(3), rangeOverview.TopUsersByCalls[0].Calls)
+	_, err = e.llm.AdminOverviewRange(e.platformAdmin, today, "2000-01-01", "")
+	requireCode(t, err, "invalid_range")
+	_, err = e.llm.AdminOverviewRange(e.platformAdmin, "bad", today, "")
+	requireCode(t, err, "invalid_range")
+
+	// Default granularity follows the range length, and an explicit one wins.
+	dayOverview, err := e.llm.AdminOverviewRange(e.platformAdmin, today, today, "auto")
+	require.NoError(t, err)
+	require.Equal(t, "hour", dayOverview.Granularity)
+	require.Len(t, dayOverview.Series, 24)
+	monthOverview, err := e.llm.AdminOverviewRange(e.platformAdmin, rangeStart, today, "month")
+	require.NoError(t, err)
+	require.Equal(t, "month", monthOverview.Granularity)
+	require.NotEmpty(t, monthOverview.Series)
+	hourOverview, err := e.llm.AdminOverviewRange(e.platformAdmin, rangeStart, today, "hour")
+	require.NoError(t, err)
+	require.Equal(t, "hour", hourOverview.Granularity)
+	require.NotEmpty(t, hourOverview.Series)
+
+	fromTime := now.Add(-2 * time.Hour).Format("2006-01-02T15:04")
+	toTime := now.Format("2006-01-02T15:04")
+	minuteOverview, err := e.llm.AdminOverviewRange(e.platformAdmin, fromTime, toTime, "")
+	require.NoError(t, err)
+	require.Equal(t, "minute", minuteOverview.Granularity)
+	require.Greater(t, len(minuteOverview.Series), 60)
+	require.Equal(t, fromTime, minuteOverview.RangeStart)
+	require.Equal(t, toTime, minuteOverview.RangeEnd)
+
+	_, err = e.llm.AdminOverviewRange(e.platformAdmin, rangeStart, today, "week")
+	requireCode(t, err, "invalid_granularity")
+	_, err = e.llm.AdminOverviewRange(e.platformAdmin, rangeStart, today, "minute")
+	requireCode(t, err, "invalid_granularity")
+
+	orgRange, err := e.llm.OrgOverviewRange(alice.ID, org.ID, rangeStart, today, "")
+	require.NoError(t, err)
+	require.Equal(t, "day", orgRange.Granularity)
+	require.Len(t, orgRange.Series, 7)
+	require.Equal(t, rangeStart, orgRange.RangeStart)
+	require.Equal(t, today, orgRange.RangeEnd)
+	require.Equal(t, int64(1), orgRange.Calls)
+	require.Equal(t, int64(2000), orgRange.CostMicros)
+	require.Equal(t, int64(2), orgRange.MemberCount)
+	require.Equal(t, int64(0), orgRange.UnitCount)
+	require.Equal(t, org.BalanceMicros, orgRange.BalanceMicros)
+	require.Len(t, orgRange.TopMembers, 1)
+	require.Len(t, orgRange.TopMembersByAmount, 1)
+	require.Len(t, orgRange.TopMembersByTokens, 1)
+	require.Len(t, orgRange.TopMembersByCalls, 1)
+	require.Equal(t, alice.ID, orgRange.TopMembersByCalls[0].UserID)
+	require.Equal(t, int64(1), orgRange.TopMembersByCalls[0].Calls)
+	require.Equal(t, int64(30), orgRange.TopMembersByTokens[0].Tokens)
+	require.Equal(t, int64(2000), orgRange.TopMembersByAmount[0].ChargedMicros)
+
+	orgMinuteRange, err := e.llm.OrgOverviewRange(alice.ID, org.ID, fromTime, toTime, "")
+	require.NoError(t, err)
+	require.Equal(t, "minute", orgMinuteRange.Granularity)
+	require.Greater(t, len(orgMinuteRange.Series), 60)
+	require.Equal(t, fromTime, orgMinuteRange.RangeStart)
+	require.Equal(t, toTime, orgMinuteRange.RangeEnd)
+
+	orgHoursRange, err := e.llm.OrgOverviewRange(alice.ID, org.ID, rangeStart, today, "hour")
+	require.NoError(t, err)
+	require.Equal(t, "hour", orgHoursRange.Granularity)
+	require.NotEmpty(t, orgHoursRange.Series)
+
+	bobRange, err := e.llm.OrgOverviewRange(bob.ID, org.ID, today, today, "auto")
+	require.NoError(t, err)
+	require.Zero(t, bobRange.Calls)
+	require.Zero(t, bobRange.BalanceMicros)
+	require.Empty(t, bobRange.TopMembers)
+
+	_, err = e.llm.OrgOverviewRange(alice.ID, org.ID, rangeStart, today, "week")
+	requireCode(t, err, "invalid_granularity")
+	_, err = e.llm.OrgOverviewRange(alice.ID, org.ID, rangeStart, today, "minute")
+	requireCode(t, err, "invalid_granularity")
+	_, err = e.llm.OrgOverviewRange(alice.ID, org.ID, today, "2000-01-01", "")
+	requireCode(t, err, "invalid_range")
+	_, err = e.llm.OrgOverviewRange(outsider.ID, org.ID, today, today, "")
+	requireCode(t, err, "not_org_member")
 }
 
 // Alert rules notify once when a watched balance crosses below its threshold,
@@ -4092,6 +4223,25 @@ func TestAlertRulesAndCallStatuses(t *testing.T) {
 	unread, err = alerts.UnreadCount(user.ID)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), unread, "staying below the threshold does not create duplicates")
+
+	// A recipient can mark one notification read and delete it; other users
+	// cannot touch it, and repeated reads are harmless.
+	list, total, err = alerts.ListAlerts(user.ID, 1, 20)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), total, "the read alert and the new alert are both kept")
+	alertID := list[0].ID
+	requireCode(t, alerts.MarkRead(owner.ID, alertID), "not_found")
+	require.NoError(t, alerts.MarkRead(user.ID, alertID))
+	require.NoError(t, alerts.MarkRead(user.ID, alertID))
+	unread, err = alerts.UnreadCount(user.ID)
+	require.NoError(t, err)
+	require.Zero(t, unread)
+	requireCode(t, alerts.DeleteAlert(owner.ID, alertID), "not_found")
+	require.NoError(t, alerts.DeleteAlert(user.ID, alertID))
+	_, total, err = alerts.ListAlerts(user.ID, 1, 20)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total, "deleting one notification keeps the rest")
+	requireCode(t, alerts.DeleteAlert(user.ID, alertID), "not_found")
 
 	org, err := e.admin.CreateOrganization(e.platformAdmin, "Alert Org", "", owner.ID, testMeta)
 	require.NoError(t, err)

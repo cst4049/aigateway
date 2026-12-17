@@ -273,7 +273,115 @@ export function OverviewPanel(props: OverviewPanelProps) {
           )}
         </Card>
       </div>
+
+      {props.variant === 'admin' && props.overviewRole === 'operations' ? (
+        <div className="grid gap-6 xl:grid-cols-3">
+          <RankedCard
+            title={t('Top channels')}
+            description={t('Ranked by call count in this period.')}
+            empty={overview.top_channels?.length === 0}
+            rows={(overview.top_channels ?? []).map((channel) => ({
+              key: String(channel.channel_id),
+              name: channel.channel_name || `#${channel.channel_id}`,
+              sub: [
+                channel.channel_provider,
+                `${t('Success rate')} ${channel.calls > 0 ? ((channel.success_calls / channel.calls) * 100).toFixed(1) : '0.0'}%`,
+                `${formatCompactNumber(channel.tokens, i18n.language)} ${t('tokens')}`,
+              ].filter(Boolean).join(' · '),
+              calls: channel.calls,
+              chargedMicros: channel.charged_micros,
+            }))}
+            maxCalls={Math.max(1, ...(overview.top_channels ?? []).map((channel) => channel.calls))}
+          />
+          <RankedCard
+            title={t('Top organizations')}
+            description={t('Ranked by call count in this period.')}
+            empty={overview.top_organizations?.length === 0}
+            rows={(overview.top_organizations ?? []).map((org) => ({
+              key: String(org.organization_id),
+              name: org.organization_name || `#${org.organization_id}`,
+              sub: `${formatCompactNumber(org.tokens, i18n.language)} ${t('tokens')}`,
+              calls: org.calls,
+              chargedMicros: org.charged_micros,
+            }))}
+            maxCalls={Math.max(1, ...(overview.top_organizations ?? []).map((org) => org.calls))}
+          />
+          <RankedCard
+            title={t('Top users')}
+            description={t('Ranked by call count in this period.')}
+            empty={overview.top_users?.length === 0}
+            rows={(overview.top_users ?? []).map((user) => ({
+              key: String(user.user_id),
+              name: user.display_name || user.username || `#${user.user_id}`,
+              sub: [user.username, `${formatCompactNumber(user.tokens, i18n.language)} ${t('tokens')}`].filter(Boolean).join(' · '),
+              calls: user.calls,
+              chargedMicros: user.charged_micros,
+            }))}
+            maxCalls={Math.max(1, ...(overview.top_users ?? []).map((user) => user.calls))}
+          />
+        </div>
+      ) : null}
     </div>
+  )
+}
+
+interface RankedRow {
+  key: string
+  name: string
+  sub: string
+  calls: number
+  chargedMicros: number
+}
+
+function RankedCard(props: {
+  title: string
+  description: string
+  empty: boolean
+  rows: RankedRow[]
+  maxCalls: number
+}) {
+  const { t, i18n } = useTranslation()
+  return (
+    <Card>
+      <CardHeader title={props.title} description={props.description} />
+      {props.empty ? (
+        <EmptyState title={t('No usage yet')} description={t('Usage appears here after the first request.')} />
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
+              <tr>
+                <th className="px-5 py-3 font-medium">{t('Name')}</th>
+                <th className="px-5 py-3 font-medium">{t('Calls')}</th>
+                <th className="px-5 py-3 text-right font-medium">{t('Amount used')}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {props.rows.map((row) => (
+                <tr key={row.key}>
+                  <td className="px-5 py-3">
+                    <p className="max-w-44 truncate font-medium" title={row.name}>{row.name}</p>
+                    <p className="max-w-44 truncate text-xs text-muted-foreground" title={row.sub}>{row.sub}</p>
+                  </td>
+                  <td className="px-5 py-3">
+                    <div className="flex items-center gap-2">
+                      <span className="h-1.5 w-14 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                        <span
+                          className="block h-full rounded-r-[4px]"
+                          style={{ width: `${Math.max(4, (row.calls / props.maxCalls) * 100)}%`, backgroundColor: 'var(--chart-series-1)' }}
+                        />
+                      </span>
+                      <span className="tabular-nums">{formatCompactNumber(row.calls, i18n.language)}</span>
+                    </div>
+                  </td>
+                  <td className="px-5 py-3 text-right tabular-nums">{formatMicros(row.chargedMicros, i18n.language)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
   )
 }
 

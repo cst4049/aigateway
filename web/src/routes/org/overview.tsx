@@ -11,9 +11,10 @@ import { queryKeys, useSession } from '@/lib/queries'
 import { formatDate } from '@/lib/format'
 import { notifyError, notifySuccess } from '@/lib/notify'
 import { orgRoleLabel } from '@/lib/roles'
-import type { OrgMember, OrgView, Overview, OverviewWindow, Unit } from '@/lib/types'
+import type { OrgMember, OrgView, Overview, Unit } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, Field, Input, Modal } from '@/components/ui'
-import { OverviewPanel } from '@/components/overview/overview-panel'
+import { OrgOverviewPanel } from '@/components/overview/org-overview-panel'
+import { OverviewRangeFilter, currentMonthRange, type OverviewGranularity, type OverviewRangeValue } from '@/components/overview/overview-range-filter'
 import { useOrg } from './layout'
 
 const settingsSchema = z.object({
@@ -32,11 +33,17 @@ export function OrgOverviewPage() {
   const [leaveOpen, setLeaveOpen] = useState(false)
   const [transferOpen, setTransferOpen] = useState(false)
   const [transferTo, setTransferTo] = useState('')
-  const [window, setWindow] = useState<OverviewWindow>('7d')
+  const [range, setRange] = useState<OverviewRangeValue>(currentMonthRange)
+  const [granularity, setGranularity] = useState<OverviewGranularity>('auto')
 
   const overview = useQuery({
-    queryKey: queryKeys.orgOverview(org.id, window),
-    queryFn: () => api<Overview>(`/orgs/${org.id}/overview?window=${window}`),
+    queryKey: queryKeys.orgOverview(org.id, `${range.from}:${range.to}:${granularity}`),
+    queryFn: () => {
+      const params = new URLSearchParams({ from: range.from, to: range.to })
+      if (granularity !== 'auto') params.set('granularity', granularity)
+      return api<Overview>(`/orgs/${org.id}/overview?${params.toString()}`)
+    },
+    placeholderData: (previous) => previous,
   })
 
   const units = useQuery({
@@ -98,14 +105,21 @@ export function OrgOverviewPage() {
   const ownerName = members.data?.find((member) => member.user_id === org.owner_user_id)?.display_name
   const transferCandidates = members.data?.filter((member) => member.role !== 'owner') ?? []
 
+  const rangeFilter = (
+    <OverviewRangeFilter
+      range={range}
+      granularity={granularity}
+      onRangeChange={setRange}
+      onGranularityChange={setGranularity}
+    />
+  )
+
   return (
     <div className="space-y-6">
-      <OverviewPanel
+      <OrgOverviewPanel
         overview={overview.data}
         isPending={overview.isPending}
-        window={window}
-        onWindowChange={setWindow}
-        variant="org"
+        filter={rangeFilter}
         canManageOrg={canManage}
       />
 

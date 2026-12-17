@@ -76,7 +76,6 @@ type UsageView struct {
 	UpstreamRequestID string    `json:"upstream_request_id,omitempty"`
 	UserID            int64     `json:"user_id"`
 	Username          string    `json:"username,omitempty"`
-	CallerUserID      int64     `json:"caller_user_id"`
 	CallerUsername    string    `json:"caller_username,omitempty"`
 	CallerDisplayName string    `json:"caller_display_name,omitempty"`
 	OrganizationID    int64     `json:"organization_id"`
@@ -601,7 +600,6 @@ func (s *Service) usageLogEntry(token *model.APIToken, plan *ChargePlan, item *m
 		RequestID:         common.TruncateRunes(strings.TrimSpace(trace.RequestID), 64),
 		UpstreamRequestID: common.TruncateRunes(strings.TrimSpace(trace.UpstreamRequestID), 128),
 		UserID:            usageUserID(token, plan),
-		CallerUserID:      token.UserID,
 		OrganizationID:    plan.OrgID,
 		OrganizationName:  common.TruncateRunes(orgName, 128),
 		UnitID:            unitID,
@@ -792,8 +790,8 @@ func (s *Service) usageViews(query *gorm.DB, limit int, withPayload bool) ([]Usa
 	if err := query.Order("id DESC").Limit(limit).Find(&logs).Error; err != nil {
 		return nil, err
 	}
-	ids := make([]int64, 0, len(logs)*2)
-	seen := make(map[int64]struct{}, len(logs)*2)
+	ids := make([]int64, 0, len(logs))
+	seen := make(map[int64]struct{}, len(logs))
 	channelIDs := make([]int64, 0, len(logs))
 	seenChannel := make(map[int64]struct{}, len(logs))
 	organizationIDs := make([]int64, 0, len(logs))
@@ -820,22 +818,17 @@ func (s *Service) usageViews(query *gorm.DB, limit int, withPayload bool) ([]Usa
 				unitIDs = append(unitIDs, log.UnitID)
 			}
 		}
-		for _, userID := range []int64{log.UserID, log.CallerUserID} {
-			if userID == 0 {
-				continue
+		if log.UserID > 0 {
+			if _, ok := seen[log.UserID]; !ok {
+				seen[log.UserID] = struct{}{}
+				ids = append(ids, log.UserID)
 			}
-			if _, ok := seen[userID]; ok {
-				continue
-			}
-			seen[userID] = struct{}{}
-			ids = append(ids, userID)
 		}
 		if withPayload && log.RequestID != "" {
 			requestIDs = append(requestIDs, log.RequestID)
 		}
 	}
 	names := map[int64]string{}
-	usernames := map[int64]string{}
 	if len(ids) > 0 {
 		var users []model.User
 		if err := s.db.Select("id", "username", "display_name").Where("id IN ?", ids).Find(&users).Error; err != nil {
@@ -843,7 +836,6 @@ func (s *Service) usageViews(query *gorm.DB, limit int, withPayload bool) ([]Usa
 		}
 		for _, user := range users {
 			names[user.ID] = user.DisplayName
-			usernames[user.ID] = user.Username
 		}
 	}
 	channels := map[int64]string{}
@@ -903,13 +895,7 @@ func (s *Service) usageViews(query *gorm.DB, limit int, withPayload bool) ([]Usa
 			orgName = organizations[log.OrganizationID]
 		}
 		callerUsername := log.CallerUsername
-		if callerUsername == "" {
-			callerUsername = usernames[log.CallerUserID]
-		}
 		callerDisplay := log.CallerUserDisplay
-		if callerDisplay == "" {
-			callerDisplay = names[log.CallerUserID]
-		}
 		unitName := log.UnitName
 		if unitName == "" {
 			unitName = units[log.UnitID]
@@ -933,7 +919,6 @@ func (s *Service) usageViews(query *gorm.DB, limit int, withPayload bool) ([]Usa
 			UpstreamRequestID: log.UpstreamRequestID,
 			UserID:            log.UserID,
 			Username:          names[log.UserID],
-			CallerUserID:      log.CallerUserID,
 			CallerUsername:    callerUsername,
 			CallerDisplayName: callerDisplay,
 			OrganizationID:    log.OrganizationID,

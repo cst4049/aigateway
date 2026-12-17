@@ -1,18 +1,18 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useTranslation } from 'react-i18next'
-import { KeyRound, MonitorSmartphone, ShieldCheck, UserRound } from 'lucide-react'
+import { BellRing, KeyRound, MonitorSmartphone, ShieldCheck, UserRound } from 'lucide-react'
 import { api, ApiError, setCSRFToken } from '@/lib/api'
 import { queryKeys, rememberSession, useSession } from '@/lib/queries'
-import { formatDate, formatDateTime } from '@/lib/format'
+import { formatDate, formatDateTime, MICROS_PER_CNY, yuanToMicros } from '@/lib/format'
 import { notifyError, notifySuccess } from '@/lib/notify'
-import type { PublicSession, SessionInfo, SessionResponse, User } from '@/lib/types'
+import type { AlertRule, PublicSession, SessionInfo, SessionResponse, User } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, EmptyState, Field, Input, PageHeader, Spinner } from '@/components/ui'
-import { platformRoleLabel } from '@/lib/roles'
+import { isStaffRole, platformRoleLabel } from '@/lib/roles'
 
 const profileSchema = z.object({
   display_name: z.string().min(1, 'Display name must be 1-64 characters').max(64, 'Display name must be 1-64 characters'),
@@ -177,6 +177,8 @@ export function ProfilePage() {
         </Card>
       </div>
 
+      {isStaffRole(user.role) ? null : <BalanceAlertCard />}
+
       <Card className="mt-6">
         <CardHeader
           title={t('Change password')}
@@ -261,5 +263,116 @@ function InfoRow(props: { label: string; value: ReactNode }) {
       <span className="text-muted-foreground">{props.label}</span>
       <span className="font-medium">{props.value}</span>
     </div>
+  )
+}
+
+function BalanceAlertCard() {
+  const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const rules = useQuery({
+    queryKey: queryKeys.alertRules,
+    queryFn: () => api<AlertRule[]>('/me/alert-rules'),
+  })
+  const [threshold, setThreshold] = useState('')
+  const [enabled, setEnabled] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!rules.data) return
+    const rule = rules.data.find((item) => item.metric === 'balance')
+    setThreshold(rule ? String(rule.threshold_micros / MICROS_PER_CNY) : '')
+    setEnabled(rule?.enabled ?? true)
+  }, [rules.data])
+
+  const save = useMutation({
+    mutationFn: (thresholdMicros: number) =>
+      api<AlertRule>('/me/alert-rules', {
+        method: 'POST',
+        body: {
+          scope: 'user',
+          organization_id: 0,
+          metric: 'balance',
+          threshold_micros: thresholdMicros,
+          enabled,
+        },
+      }),
+    onSuccess: () => {
+      notifySuccess(t('Alert rule saved'))
+      void queryClient.invalidateQueries({ queryKey: queryKeys.alertRules })
+      void queryClient.invalidateQueries({ queryKey: ['me', 'alerts'] })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.alertUnread })
+    },
+    onError: (saveError) => {
+      if (saveError instanceof ApiError && (saveError.fields?.threshold || saveError.fields?.threshold_micros)) {
+        setError(t(saveError.fields.threshold || saveError.fields.threshold_micros || ''))
+        return
+      }
+      notifyError(saveError)
+    },
+  })
+
+  return (
+    <Card className="mt-6">
+      <CardHeader
+        title={
+          <span className="flex items-center gap-2">
+            <BellRing className="size-5 text-muted-foreground" aria-hidden="true" />
+            {t('Balance alert')}
+          </span>
+        }
+        description={t('Get notified when your balance drops below the threshold.')}
+      />
+      <CardBody>
+        {rules.isPending ? (
+          <div className="flex justify-center py-8"><Spinner /></div>
+        ) : (
+          <form
+            className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end"
+            onSubmit={(event) => {
+              event.preventDefault()
+              const amount = Number(threshold)
+              if (!Number.isFinite(amount) || amount <= 0) {
+                setError(t('Choose an amount greater than zero'))
+                return
+              }
+              setError('')
+              save.mutate(yuanToMicros(amount))
+            }}
+            noValidate
+          >
+            <Field
+              label={t('Threshold (CNY)')}
+              htmlFor="profile-balance-threshold"
+              hint={t('The alert fires once when the value drops below the threshold and re-arms after it recovers.')}
+              error={error || undefined}
+            >
+              <Input
+                id="profile-balance-threshold"
+                type="number"
+                min="0.000001"
+                step="0.000001"
+                inputMode="decimal"
+                value={threshold}
+                onChange={(event) => setThreshold(event.target.value)}
+              />
+            </Field>
+            <div className="flex flex-wrap items-center gap-3 pb-1">
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="size-4 rounded border"
+                  checked={enabled}
+                  onChange={(event) => setEnabled(event.target.checked)}
+                />
+                {t('Rule enabled')}
+              </label>
+              <Button type="submit" loading={save.isPending}>
+                {t('Save rule')}
+              </Button>
+            </div>
+          </form>
+        )}
+      </CardBody>
+    </Card>
   )
 }

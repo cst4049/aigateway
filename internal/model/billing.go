@@ -62,11 +62,9 @@ type UsageLog struct {
 	RequestID string `json:"request_id" gorm:"size:64;not null;default:'';index"`
 	// UpstreamRequestID is the provider's own request id when it returned one.
 	UpstreamRequestID string `json:"upstream_request_id" gorm:"size:128;not null;default:''"`
-	// UserID is the account that paid for the call. CallerUserID is the owner
-	// of the API key; they differ when an organization token bills another
-	// member.
-	UserID         int64 `json:"user_id" gorm:"not null;default:0;index"`
-	CallerUserID   int64 `json:"caller_user_id" gorm:"not null;default:0;index"`
+	// UserID is the account that paid for the call.
+	UserID int64 `json:"user_id" gorm:"not null;default:0;index"`
+	// OrganizationID is zero for personal-space calls.
 	OrganizationID int64 `json:"organization_id" gorm:"not null;default:0;index"`
 	// Names are snapshots taken at call time.
 	OrganizationName  string `json:"organization_name" gorm:"size:128;not null;default:''"`

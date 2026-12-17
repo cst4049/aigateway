@@ -86,3 +86,27 @@ func (a *App) handleMarkMyAlertsRead(c *gin.Context) {
 	}
 	respond(c, http.StatusOK, gin.H{"updated": count})
 }
+
+func (a *App) handleMarkMyAlertRead(c *gin.Context) {
+	alertID, ok := pathID(c, "alertId")
+	if !ok {
+		return
+	}
+	if err := a.alerts.MarkRead(currentUser(c).ID, alertID); err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, gin.H{"ok": true})
+}
+
+func (a *App) handleDeleteMyAlert(c *gin.Context) {
+	alertID, ok := pathID(c, "alertId")
+	if !ok {
+		return
+	}
+	if err := a.alerts.DeleteAlert(currentUser(c).ID, alertID); err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, gin.H{"ok": true})
+}

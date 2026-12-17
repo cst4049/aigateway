@@ -153,6 +153,9 @@ func Migrate(gdb *gorm.DB) error {
 	if err := migrateRetiredTokenColumns(gdb); err != nil {
 		return err
 	}
+	if err := migrateRetiredUsageColumns(gdb); err != nil {
+		return err
+	}
 	if err := migrateUnitCodes(gdb); err != nil {
 		return err
 	}
@@ -364,6 +367,16 @@ func migrateRetiredTokenColumns(gdb *gorm.DB) error {
 		DROP COLUMN IF EXISTS unit_id,
 		DROP COLUMN IF EXISTS unit_code`).Error; err != nil {
 		return fmt.Errorf("drop retired token columns: %w", err)
+	}
+	return nil
+}
+
+// migrateRetiredUsageColumns drops the removed caller_user_id column from
+// usage_logs; personal usage is attributed by user_id.
+func migrateRetiredUsageColumns(gdb *gorm.DB) error {
+	if err := gdb.Exec(`ALTER TABLE usage_logs
+		DROP COLUMN IF EXISTS caller_user_id`).Error; err != nil {
+		return fmt.Errorf("drop retired usage columns: %w", err)
 	}
 	return nil
 }

@@ -6,63 +6,17 @@ import { ArrowRight, ClipboardList, Network, Settings2, ShieldCheck } from 'luci
 import { api, apiList } from '@/lib/api'
 import { queryKeys, useSession } from '@/lib/queries'
 import type {
-  AdminOrg,
-  AdminWalletRecord,
   Application,
   Overview,
   OverviewWindow,
-  Settings,
   SystemAlertEntry,
   SystemResources,
 } from '@/lib/types'
 import { MenuKeys } from '@/lib/menus'
 import { Card, CardBody, PageHeader } from '@/components/ui'
 import { OverviewPanel } from '@/components/overview/overview-panel'
-
-interface OrganizationMemberSummary {
-  members: number
-  complete: boolean
-}
-
-interface RechargeSummary {
-  amountMicros: number
-  loaded: number
-  total: number
-  complete: boolean
-}
-
-async function fetchOrganizationMemberSummary(): Promise<OrganizationMemberSummary> {
-  let page = 1
-  let totalOrgs = 0
-  let members = 0
-  let loadedOrgs = 0
-  // The overview needs the total member count across organizations. Read pages
-  // of 100 with a cap so a very large platform still keeps the dashboard fast.
-  for (; page <= 10; page += 1) {
-    const result = await apiList<AdminOrg>(`/admin/organizations?page=${page}&page_size=100`)
-    totalOrgs = result.meta.total
-    loadedOrgs += result.data.length
-    members += result.data.reduce((sum, org) => sum + org.member_count, 0)
-    if (result.data.length === 0 || loadedOrgs >= totalOrgs) break
-  }
-  return { members, complete: loadedOrgs >= totalOrgs }
-}
-
-async function fetchRechargeSummary(): Promise<RechargeSummary> {
-  let page = 1
-  let total = 0
-  let loaded = 0
-  let amountMicros = 0
-  // Balance-changing adjustments are excluded; this tracks wallet top-ups only.
-  for (; page <= 5; page += 1) {
-    const result = await apiList<AdminWalletRecord>(`/admin/recharges?kind=topup&page=${page}&page_size=100`)
-    total = result.meta.total
-    loaded += result.data.length
-    amountMicros += result.data.reduce((sum, record) => sum + record.amount_micros, 0)
-    if (result.data.length === 0 || loaded >= total) break
-  }
-  return { amountMicros, loaded, total, complete: loaded >= total }
-}
+import { OpsOverviewPanel } from '@/components/overview/ops-overview-panel'
+import { OverviewRangeFilter, currentMonthRange, type OverviewGranularity, type OverviewRangeValue } from '@/components/overview/overview-range-filter'
 
 export function AdminOverviewPage() {
   const { t } = useTranslation()
@@ -70,9 +24,17 @@ export function AdminOverviewPage() {
   const isOpsAdmin = session.data?.user.role === 'ops_admin'
   const permissions = session.data?.menu_permissions ?? []
   const [window, setWindow] = useState<OverviewWindow>('7d')
+  const [range, setRange] = useState<OverviewRangeValue>(currentMonthRange)
+  const [granularity, setGranularity] = useState<OverviewGranularity>('auto')
   const overview = useQuery({
-    queryKey: queryKeys.adminOverview(window),
-    queryFn: () => api<Overview>(`/admin/overview?window=${window}`),
+    queryKey: queryKeys.adminOverview(isOpsAdmin ? `${range.from}:${range.to}:${granularity}` : window),
+    queryFn: () => {
+      if (!isOpsAdmin) return api<Overview>(`/admin/overview?window=${window}`)
+      const params = new URLSearchParams({ from: range.from, to: range.to })
+      if (granularity !== 'auto') params.set('granularity', granularity)
+      return api<Overview>(`/admin/overview?${params.toString()}`)
+    },
+    placeholderData: (previous) => previous,
   })
   const pendingApplications = useQuery({
     queryKey: ['admin', 'applications', 'pending-count'],
@@ -88,23 +50,8 @@ export function AdminOverviewPage() {
   const activeAlerts = useQuery({
     queryKey: ['admin', 'overview', 'active-alerts'],
     queryFn: () => apiList<SystemAlertEntry>('/admin/system-alerts?status=active&page=1&page_size=100'),
-    enabled: permissions.includes(MenuKeys.adminSystemAlerts),
+    enabled: !isOpsAdmin && permissions.includes(MenuKeys.adminSystemAlerts),
     refetchInterval: 60_000,
-  })
-  const opsSettings = useQuery({
-    queryKey: queryKeys.settings,
-    queryFn: () => api<Settings>('/admin/ops-settings'),
-    enabled: isOpsAdmin && permissions.includes(MenuKeys.adminOpsSettings),
-  })
-  const orgMemberSummary = useQuery({
-    queryKey: ['admin', 'overview', 'organization-members'],
-    queryFn: fetchOrganizationMemberSummary,
-    enabled: isOpsAdmin && permissions.includes(MenuKeys.adminOrganizations),
-  })
-  const rechargeSummary = useQuery({
-    queryKey: ['admin', 'overview', 'recharge-summary'],
-    queryFn: fetchRechargeSummary,
-    enabled: isOpsAdmin && permissions.includes(MenuKeys.adminRecharges),
   })
   const activeAlertRows = activeAlerts.data?.data ?? []
   const alertSummary = activeAlerts.data
@@ -115,53 +62,66 @@ export function AdminOverviewPage() {
       }
     : undefined
 
+  const rangeFilter = isOpsAdmin ? (
+    <OverviewRangeFilter
+      range={range}
+      granularity={granularity}
+      onRangeChange={setRange}
+      onGranularityChange={setGranularity}
+    />
+  ) : undefined
+
+  const pendingApplicationsCard = pendingApplications.data && pendingApplications.data.meta.total > 0 ? (
+    <Card className={isOpsAdmin ? 'mt-6 border-amber-500/30 bg-amber-500/5' : 'mb-6 border-amber-500/30 bg-amber-500/5'}>
+      <CardBody className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <span className="flex size-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400">
+            <ClipboardList className="size-5" aria-hidden="true" />
+          </span>
+          <div>
+            <p className="text-sm font-medium">{t('Organization applications waiting for review')}</p>
+            <p className="text-xs text-muted-foreground">
+              {t('{{count}} pending', { count: pendingApplications.data.meta.total })}
+            </p>
+          </div>
+        </div>
+        <Link
+          to="/admin/organizations"
+          hash="applications"
+          className="flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+        >
+          {t('Review applications')}
+          <ArrowRight className="size-4" aria-hidden="true" />
+        </Link>
+      </CardBody>
+    </Card>
+  ) : null
+
   return (
     <div>
       <PageHeader
         title={t(isOpsAdmin ? 'Operations overview' : 'System overview')}
-        description={t(isOpsAdmin ? 'Organization, channel and usage activity at a glance.' : 'Platform-wide calls, spending and inventory at a glance.')}
+        description={t(isOpsAdmin ? 'Organization, channel and usage activity in the selected period.' : 'Platform-wide calls, spending and inventory at a glance.')}
       />
 
-      {pendingApplications.data && pendingApplications.data.meta.total > 0 ? (
-        <Card className="mb-6 border-amber-500/30 bg-amber-500/5">
-          <CardBody className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <span className="flex size-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400">
-                <ClipboardList className="size-5" aria-hidden="true" />
-              </span>
-              <div>
-                <p className="text-sm font-medium">{t('Organization applications waiting for review')}</p>
-                <p className="text-xs text-muted-foreground">
-                  {t('{{count}} pending', { count: pendingApplications.data.meta.total })}
-                </p>
-              </div>
-            </div>
-            <Link
-              to="/admin/organizations"
-              hash="applications"
-              className="flex items-center gap-1 text-sm font-medium text-primary hover:underline"
-            >
-              {t('Review applications')}
-              <ArrowRight className="size-4" aria-hidden="true" />
-            </Link>
-          </CardBody>
-        </Card>
-      ) : null}
+      {!isOpsAdmin ? pendingApplicationsCard : null}
 
-      <OverviewPanel
-        overview={overview.data}
-        isPending={overview.isPending}
-        window={window}
-        onWindowChange={setWindow}
-        variant="admin"
-        overviewRole={isOpsAdmin ? 'operations' : 'administrator'}
-        systemResources={systemResources.data}
-        activeAlerts={alertSummary}
-        settings={opsSettings.data}
-        orgMembers={orgMemberSummary.data?.members}
-        orgMembersComplete={orgMemberSummary.data?.complete}
-        recharge={rechargeSummary.data}
-      />
+      {isOpsAdmin ? (
+        <OpsOverviewPanel overview={overview.data} isPending={overview.isPending} filter={rangeFilter} />
+      ) : (
+        <OverviewPanel
+          overview={overview.data}
+          isPending={overview.isPending}
+          window={window}
+          onWindowChange={setWindow}
+          variant="admin"
+          overviewRole="administrator"
+          systemResources={systemResources.data}
+          activeAlerts={alertSummary}
+        />
+      )}
+
+      {isOpsAdmin ? pendingApplicationsCard : null}
 
       <div className="mt-6 grid gap-4 sm:grid-cols-3">
         <AdminShortcut

@@ -241,6 +241,41 @@ func (s *AlertService) MarkAllRead(userID int64) (int64, error) {
 	return result.RowsAffected, result.Error
 }
 
+// MarkRead stamps one notification as read for its recipient.
+func (s *AlertService) MarkRead(userID, alertID int64) error {
+	if userID <= 0 {
+		return common.ErrForbidden
+	}
+	var alert model.Alert
+	err := s.db.Select("id", "user_id", "read_at").Where("id = ? AND user_id = ?", alertID, userID).First(&alert).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return common.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if alert.ReadAt != nil {
+		return nil
+	}
+	return s.db.Model(&model.Alert{}).Where("id = ? AND user_id = ?", alertID, userID).Update("read_at", time.Now()).Error
+}
+
+// DeleteAlert removes one notification for its recipient only. System
+// announcements are stored separately and cannot be removed here.
+func (s *AlertService) DeleteAlert(userID, alertID int64) error {
+	if userID <= 0 {
+		return common.ErrForbidden
+	}
+	result := s.db.Where("id = ? AND user_id = ?", alertID, userID).Delete(&model.Alert{})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return common.ErrNotFound
+	}
+	return nil
+}
+
 // EvaluateUser re-checks every enabled personal rule of one user.
 func (s *AlertService) EvaluateUser(userID int64) {
 	if userID <= 0 {

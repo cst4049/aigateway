@@ -566,7 +566,6 @@ export interface UsageEntry {
   upstream_request_id?: string
   user_id: number
   username?: string
-  caller_user_id: number
   caller_username?: string
   caller_display_name?: string
   organization_id: number
@@ -868,8 +867,61 @@ export interface ModelUsage {
   charged_micros: number
 }
 
+export interface ChannelUsage {
+  channel_id: number
+  channel_name: string
+  channel_provider: string
+  calls: number
+  success_calls: number
+  tokens: number
+  cost_micros: number
+  charged_micros: number
+}
+
+export interface OrganizationUsage {
+  organization_id: number
+  organization_name: string
+  calls: number
+  tokens: number
+  cost_micros: number
+  charged_micros: number
+}
+
+export interface UserUsage {
+  user_id: number
+  username: string
+  display_name: string
+  calls: number
+  tokens: number
+  cost_micros: number
+  charged_micros: number
+}
+
+export interface OverviewCompare {
+  calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  charged_micros: number
+  recharge_amount_micros: number
+  recharge_count: number
+  active_org_count: number
+  active_user_count: number
+  active_channel_count: number
+  active_model_count: number
+  success_calls: number
+  success_rate: number
+}
+
+export interface ChannelHealthSummary {
+  total: number
+  operational: number
+  degraded: number
+  outage: number
+  unknown: number
+}
+
 export interface Overview {
-  window: OverviewWindow
+  window: string
   calls: number
   prompt_tokens: number
   completion_tokens: number
@@ -878,6 +930,32 @@ export interface Overview {
   distinct_models: number
   series: UsagePoint[]
   top_models: ModelUsage[]
+  top_channels?: ChannelUsage[]
+  top_organizations?: OrganizationUsage[]
+  top_organizations_by_amount?: OrganizationUsage[]
+  top_organizations_by_tokens?: OrganizationUsage[]
+  top_organizations_by_calls?: OrganizationUsage[]
+  top_users?: UserUsage[]
+  top_users_by_amount?: UserUsage[]
+  top_users_by_tokens?: UserUsage[]
+  top_users_by_calls?: UserUsage[]
+  top_members?: UserUsage[]
+  top_members_by_amount?: UserUsage[]
+  top_members_by_tokens?: UserUsage[]
+  top_members_by_calls?: UserUsage[]
+  range_start?: string
+  range_end?: string
+  granularity?: string
+  success_calls?: number
+  success_rate?: number
+  recharge_amount_micros?: number
+  recharge_count?: number
+  active_org_count?: number
+  active_user_count?: number
+  active_channel_count?: number
+  active_model_count?: number
+  previous?: OverviewCompare
+  channel_health?: ChannelHealthSummary
   balance_micros?: number
   quota_micros?: number
   used_micros?: number

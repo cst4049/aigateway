@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Bell, ChevronDown, LogOut, Mail, UserRound, Wallet } from 'lucide-react'
 import { api } from '@/lib/api'
+import { alertUnreadQuery } from '@/lib/queries'
 import type { User } from '@/lib/types'
 import { cn, initials } from '@/lib/utils'
 import { isStaffRole, platformRoleLabel, platformRoleTone } from '@/lib/roles'
@@ -22,6 +23,8 @@ export function AccountMenu(props: AccountMenuProps) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const user = props.user
+  const unread = useQuery(alertUnreadQuery)
+  const unreadCount = unread.data?.count ?? 0
 
   useEffect(() => {
     if (!open) return
@@ -57,11 +60,25 @@ export function AccountMenu(props: AccountMenuProps) {
         className="flex items-center gap-2 rounded-full border bg-card p-1 pr-2 text-left transition-colors hover:bg-muted"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={open ? t('Close account menu') : t('Open account menu')}
+        aria-label={
+          open
+            ? t('Close account menu')
+            : unreadCount > 0
+              ? t('Open account menu, {{count}} unread', { count: unreadCount })
+              : t('Open account menu')
+        }
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-indigo-500/15 text-xs font-semibold text-indigo-600 dark:text-indigo-300">
+        <span className="relative flex size-8 shrink-0 items-center justify-center rounded-full bg-indigo-500/15 text-xs font-semibold text-indigo-600 dark:text-indigo-300">
           {initials(user.display_name)}
+          {unreadCount > 0 ? (
+            <span
+              aria-hidden="true"
+              className="absolute -right-1 -top-1 flex min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-semibold leading-4 text-danger-foreground"
+            >
+              {unreadCount > 99 ? '99+' : unreadCount}
+            </span>
+          ) : null}
         </span>
         <span className="hidden min-w-0 sm:block">
           <span className="block max-w-40 truncate text-sm font-medium">{user.display_name}</span>
@@ -123,6 +140,11 @@ export function AccountMenu(props: AccountMenuProps) {
             >
               <Bell className="size-4 text-muted-foreground" aria-hidden="true" />
               <span className="flex-1">{t('Notifications')}</span>
+              {unreadCount > 0 ? (
+                <span className="flex min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-semibold leading-4 text-danger-foreground">
+                  {unreadCount > 99 ? '99+' : unreadCount}
+                </span>
+              ) : null}
             </Link>
           </div>
 

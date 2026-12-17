@@ -77,6 +77,8 @@ func (a *App) routes() {
 	secured.GET("/me/alerts", a.handleMyAlerts)
 	secured.GET("/me/alerts/unread-count", a.handleMyAlertUnreadCount)
 	secured.POST("/me/alerts/read", a.handleMarkMyAlertsRead)
+	secured.POST("/me/alerts/:alertId/read", a.handleMarkMyAlertRead)
+	secured.DELETE("/me/alerts/:alertId", a.handleDeleteMyAlert)
 	secured.GET("/announcements", a.handleListAnnouncements)
 	secured.GET("/announcements/history", a.handleAnnouncementHistory)
 

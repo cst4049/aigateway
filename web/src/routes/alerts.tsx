@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import type { TFunction } from 'i18next'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -48,6 +48,17 @@ function metricLabel(metric: AlertMetric, t: TFunction) {
   }
 }
 
+function alertTitle(alert: AlertEntry, t: TFunction) {
+  switch (alert.metric) {
+    case 'member_quota':
+      return t('Member allowance low')
+    case 'org_balance':
+      return t('Organization balance low')
+    default:
+      return t('Balance low')
+  }
+}
+
 function alertMessage(alert: AlertEntry, t: TFunction, language: string) {
   const value = formatMicros(alert.value_micros, language)
   const threshold = formatMicros(alert.threshold_micros, language)
@@ -85,6 +96,7 @@ export function AlertsPage(props: { embedded?: boolean }) {
   const [form, setForm] = useState<RuleForm>({ metric: 'balance', organizationId: 0, threshold: '', enabled: true })
   const [formError, setFormError] = useState('')
   const [deleting, setDeleting] = useState<AlertRule | null>(null)
+  const [deletingAlert, setDeletingAlert] = useState<AlertEntry | null>(null)
 
   const rules = useQuery({
     queryKey: queryKeys.alertRules,
@@ -105,14 +117,28 @@ export function AlertsPage(props: { embedded?: boolean }) {
     },
   })
 
-  const markedRef = useRef(false)
-  useEffect(() => {
-    if (markedRef.current) return
-    if ((alerts.data?.data ?? []).some((alert) => !alert.read)) {
-      markedRef.current = true
-      markRead.mutate()
-    }
-  }, [alerts.data, markRead])
+  const markOneRead = useMutation({
+    mutationFn: (alertId: number) => api<{ ok: boolean }>(`/me/alerts/${alertId}/read`, { method: 'POST' }),
+    onSuccess: (_data, alertId) => {
+      queryClient.setQueryData<ListResult<AlertEntry>>(queryKeys.alerts(page), (current) =>
+        current
+          ? { ...current, data: current.data.map((alert) => (alert.id === alertId ? { ...alert, read: true } : alert)) }
+          : current,
+      )
+      void queryClient.invalidateQueries({ queryKey: queryKeys.alertUnread })
+    },
+    onError: (error) => notifyError(error),
+  })
+
+  const deleteAlert = useMutation({
+    mutationFn: (alertId: number) => api<{ ok: boolean }>(`/me/alerts/${alertId}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      notifySuccess(t('Notification deleted'))
+      setDeletingAlert(null)
+      void queryClient.invalidateQueries({ queryKey: ['me', 'alerts'] })
+    },
+    onError: (error) => notifyError(error),
+  })
 
   const saveRule = useMutation({
     mutationFn: () => {
@@ -142,8 +168,8 @@ export function AlertsPage(props: { embedded?: boolean }) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.alertUnread })
     },
     onError: (error) => {
-      if (error instanceof ApiError && error.fields?.threshold_micros) {
-        setFormError(t(error.fields.threshold_micros))
+      if (error instanceof ApiError && (error.fields?.threshold || error.fields?.threshold_micros)) {
+        setFormError(t(error.fields.threshold || error.fields.threshold_micros || ''))
         return
       }
       notifyError(error)
@@ -330,18 +356,42 @@ export function AlertsPage(props: { embedded?: boolean }) {
               {alertRows.map((alert) => (
                 <li
                   key={alert.id}
-                  className={cn('flex items-start gap-3 px-5 py-4', !alert.read && 'bg-amber-50/50 dark:bg-amber-500/5')}
+                  className={cn('flex flex-wrap items-start gap-3 px-5 py-4 sm:flex-nowrap', !alert.read && 'bg-amber-50/50 dark:bg-amber-500/5')}
                 >
                   <span className={cn('mt-0.5 rounded-full p-1.5', alert.read ? 'bg-muted text-muted-foreground' : 'bg-amber-500/10 text-amber-600')}>
                     <BellRing className="size-4" aria-hidden="true" />
                   </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm">{alertMessage(alert, t, i18n.language)}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-semibold">{alertTitle(alert, t)}</p>
+                      {!alert.read ? <Badge tone="warning">{t('Unread')}</Badge> : null}
+                    </div>
+                    <p className="text-sm text-foreground/90">{alertMessage(alert, t, i18n.language)}</p>
+                    <p className="text-xs text-muted-foreground">
                       {metricLabel(alert.metric, t)} · {formatDateTime(alert.created_at, i18n.language)}
                     </p>
                   </div>
-                  {!alert.read ? <Badge tone="warning">{t('Unread')}</Badge> : null}
+                  <div className="flex shrink-0 items-center gap-1">
+                    {!alert.read ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        loading={markOneRead.isPending && markOneRead.variables === alert.id}
+                        onClick={() => markOneRead.mutate(alert.id)}
+                      >
+                        {t('View notification')}
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={t('Delete notification')}
+                      title={t('Delete notification')}
+                      onClick={() => setDeletingAlert(alert)}
+                    >
+                      <Trash2 className="size-4 text-danger" aria-hidden="true" />
+                    </Button>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -429,6 +479,19 @@ export function AlertsPage(props: { embedded?: boolean }) {
           </label>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={deletingAlert !== null}
+        title={t('Delete notification')}
+        description={t('Delete this notification? This cannot be undone.')}
+        confirmLabel={t('Delete')}
+        destructive
+        pending={deleteAlert.isPending}
+        onConfirm={() => {
+          if (deletingAlert) deleteAlert.mutate(deletingAlert.id)
+        }}
+        onClose={() => setDeletingAlert(null)}
+      />
 
       <ConfirmDialog
         open={deleting !== null}

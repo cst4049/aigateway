@@ -1,0 +1,422 @@
+package llm
+
+import (
+	"strings"
+	"time"
+
+	"org-portal/internal/model"
+	"org-portal/internal/service/common"
+)
+
+const (
+	overviewDateLayout        = "2006-01-02"
+	overviewMinuteLayout      = "2006-01-02T15:04"
+	maxOverviewRangeDays      = 366
+	maxOverviewBuckets        = 2000
+	overviewHealthWindow      = "24h"
+	overviewGranularityMinute = "minute"
+	overviewGranularityHour   = "hour"
+	overviewGranularityDay    = "day"
+	overviewGranularityMonth  = "month"
+)
+
+type overviewRange struct {
+	start        time.Time
+	endExclusive time.Time
+	startLabel   string
+	endLabel     string
+}
+
+// OverviewCompare holds the period metrics used for the month-over-month
+// comparison shown beside each operations KPI.
+type OverviewCompare struct {
+	Calls                int64   `json:"calls"`
+	PromptTokens         int64   `json:"prompt_tokens"`
+	CompletionTokens     int64   `json:"completion_tokens"`
+	ChargedMicros        int64   `json:"charged_micros"`
+	RechargeAmountMicros int64   `json:"recharge_amount_micros"`
+	RechargeCount        int64   `json:"recharge_count"`
+	ActiveOrgCount       int64   `json:"active_org_count"`
+	ActiveUserCount      int64   `json:"active_user_count"`
+	ActiveChannelCount   int64   `json:"active_channel_count"`
+	ActiveModelCount     int64   `json:"active_model_count"`
+	SuccessCalls         int64   `json:"success_calls"`
+	SuccessRate          float64 `json:"success_rate"`
+}
+
+// ChannelHealthSummary counts platform channels by their current probe health.
+type ChannelHealthSummary struct {
+	Total       int64 `json:"total"`
+	Operational int64 `json:"operational"`
+	Degraded    int64 `json:"degraded"`
+	Outage      int64 `json:"outage"`
+	Unknown     int64 `json:"unknown"`
+}
+
+// AdminOverviewRange summarizes the platform over an inclusive UTC range and
+// compares its key metrics with the matching range in the previous calendar
+// month. The range may be dates or datetimes; granularity is minute, hour, day
+// or month, and defaults from the range length when empty or "auto".
+func (s *Service) AdminOverviewRange(actor *model.User, from, to, granularity string) (*OverviewView, error) {
+	if actor == nil || !actor.IsStaff() {
+		return nil, common.ErrForbidden
+	}
+	dateRange, err := parseOverviewRange(from, to)
+	if err != nil {
+		return nil, err
+	}
+	resolvedGranularity, err := resolveOverviewGranularity(granularity, dateRange.endExclusive.Sub(dateRange.start))
+	if err != nil {
+		return nil, err
+	}
+	if countOverviewBuckets(dateRange.start, dateRange.endExclusive, resolvedGranularity) > maxOverviewBuckets {
+		return nil, invalidOverviewGranularityError()
+	}
+	start := dateRange.start
+	endExclusive := dateRange.endExclusive
+
+	base := s.db.Model(&model.UsageLog{}).Where("created_at < ?", endExclusive)
+	overview, err := s.buildOverviewSeries(base, "custom", start, endExclusive, resolvedGranularity)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.buildAdminBreakdown(base, start, overview); err != nil {
+		return nil, err
+	}
+	if err := s.fillPlatformCounts(overview); err != nil {
+		return nil, err
+	}
+
+	currentStats, err := s.adminRangeStats(start, endExclusive)
+	if err != nil {
+		return nil, err
+	}
+	currentRecharge, err := s.rangeRechargeSummary(start, endExclusive)
+	if err != nil {
+		return nil, err
+	}
+	health, err := s.adminChannelHealthSummary()
+	if err != nil {
+		return nil, err
+	}
+
+	prevStart := shiftMonth(start, -1)
+	prevEndExclusive := shiftMonth(endExclusive, -1)
+	prevStats, err := s.adminRangeStats(prevStart, prevEndExclusive)
+	if err != nil {
+		return nil, err
+	}
+	prevRecharge, err := s.rangeRechargeSummary(prevStart, prevEndExclusive)
+	if err != nil {
+		return nil, err
+	}
+
+	overview.RangeStart = dateRange.startLabel
+	overview.RangeEnd = dateRange.endLabel
+	overview.SuccessCalls = currentStats.SuccessCalls
+	overview.SuccessRate = ratio(currentStats.SuccessCalls, currentStats.Calls)
+	overview.RechargeAmountMicros = currentRecharge.AmountMicros
+	overview.RechargeCount = currentRecharge.Total
+	overview.ActiveOrgCount = currentStats.ActiveOrgCount
+	overview.ActiveUserCount = currentStats.ActiveUserCount
+	overview.ActiveChannelCount = currentStats.ActiveChannelCount
+	overview.ActiveModelCount = currentStats.ActiveModelCount
+	overview.ChannelHealth = health
+	overview.Previous = &OverviewCompare{
+		Calls:                prevStats.Calls,
+		PromptTokens:         prevStats.PromptTokens,
+		CompletionTokens:     prevStats.CompletionTokens,
+		ChargedMicros:        prevStats.ChargedMicros,
+		RechargeAmountMicros: prevRecharge.AmountMicros,
+		RechargeCount:        prevRecharge.Total,
+		ActiveOrgCount:       prevStats.ActiveOrgCount,
+		ActiveUserCount:      prevStats.ActiveUserCount,
+		ActiveChannelCount:   prevStats.ActiveChannelCount,
+		ActiveModelCount:     prevStats.ActiveModelCount,
+		SuccessCalls:         prevStats.SuccessCalls,
+		SuccessRate:          ratio(prevStats.SuccessCalls, prevStats.Calls),
+	}
+	return overview, nil
+}
+
+func parseOverviewRange(from, to string) (overviewRange, error) {
+	fromText := strings.TrimSpace(from)
+	toText := strings.TrimSpace(to)
+	if fromText == "" || toText == "" {
+		return overviewRange{}, invalidOverviewRangeError()
+	}
+	if startDate, err := time.Parse(overviewDateLayout, fromText); err == nil {
+		if endDate, err := time.Parse(overviewDateLayout, toText); err == nil {
+			start := time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 0, 0, 0, 0, time.UTC)
+			end := time.Date(endDate.Year(), endDate.Month(), endDate.Day(), 0, 0, 0, 0, time.UTC)
+			if end.Before(start) {
+				return overviewRange{}, invalidOverviewRangeError()
+			}
+			endExclusive := end.AddDate(0, 0, 1)
+			if endExclusive.Sub(start) > maxOverviewRangeDays*24*time.Hour {
+				return overviewRange{}, invalidOverviewRangeError()
+			}
+			return overviewRange{
+				start:        start,
+				endExclusive: endExclusive,
+				startLabel:   start.Format(overviewDateLayout),
+				endLabel:     end.Format(overviewDateLayout),
+			}, nil
+		}
+	}
+	start, startHasTime, err := parseOverviewInstant(fromText)
+	if err != nil {
+		return overviewRange{}, invalidOverviewRangeError()
+	}
+	end, endHasTime, err := parseOverviewInstant(toText)
+	if err != nil {
+		return overviewRange{}, invalidOverviewRangeError()
+	}
+	endExclusive := end.AddDate(0, 0, 1)
+	if endHasTime {
+		endExclusive = end.Add(time.Minute)
+	}
+	if !endExclusive.After(start) || endExclusive.Sub(start) > maxOverviewRangeDays*24*time.Hour {
+		return overviewRange{}, invalidOverviewRangeError()
+	}
+	labelLayout := overviewDateLayout
+	if startHasTime || endHasTime {
+		labelLayout = overviewMinuteLayout
+	}
+	return overviewRange{
+		start:        start,
+		endExclusive: endExclusive,
+		startLabel:   start.Format(labelLayout),
+		endLabel:     end.Format(labelLayout),
+	}, nil
+}
+
+func parseOverviewInstant(value string) (time.Time, bool, error) {
+	layouts := []struct {
+		layout  string
+		hasTime bool
+	}{
+		{time.RFC3339Nano, true},
+		{"2006-01-02T15:04:05", true},
+		{"2006-01-02T15:04", true},
+		{"2006-01-02 15:04:05", true},
+		{"2006-01-02 15:04", true},
+		{overviewDateLayout, false},
+	}
+	for _, candidate := range layouts {
+		parsed, err := time.Parse(candidate.layout, value)
+		if err == nil {
+			return parsed.UTC(), candidate.hasTime, nil
+		}
+	}
+	return time.Time{}, false, invalidOverviewRangeError()
+}
+
+func invalidOverviewRangeError() error {
+	return common.NewError(400, "invalid_range", "Choose a valid date range within 366 days")
+}
+
+func invalidOverviewGranularityError() error {
+	return common.NewError(400, "invalid_granularity", "Choose a supported aggregation interval for this range")
+}
+
+func resolveOverviewGranularity(raw string, duration time.Duration) (string, error) {
+	value := strings.ToLower(strings.TrimSpace(raw))
+	switch value {
+	case "", "auto":
+		return defaultOverviewGranularity(duration), nil
+	case overviewGranularityMinute, overviewGranularityHour, overviewGranularityDay, overviewGranularityMonth:
+		return value, nil
+	default:
+		return "", invalidOverviewGranularityError()
+	}
+}
+
+// defaultOverviewGranularity picks the bucket size that keeps a trend chart
+// readable: under a day uses minutes, a day uses hours, a month uses days and
+// a half-year or more uses months.
+func defaultOverviewGranularity(duration time.Duration) string {
+	switch {
+	case duration < 24*time.Hour:
+		return overviewGranularityMinute
+	case duration <= 3*24*time.Hour:
+		return overviewGranularityHour
+	case duration >= 180*24*time.Hour:
+		return overviewGranularityMonth
+	default:
+		return overviewGranularityDay
+	}
+}
+
+func overviewBucketSQL(granularity string) string {
+	switch granularity {
+	case overviewGranularityMinute:
+		return "TO_CHAR(date_trunc('minute', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD HH24:MI')"
+	case overviewGranularityHour:
+		return "TO_CHAR(date_trunc('hour', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD HH24') || ':00'"
+	case overviewGranularityMonth:
+		return "TO_CHAR(date_trunc('month', created_at AT TIME ZONE 'UTC'), 'YYYY-MM')"
+	default:
+		return "TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')"
+	}
+}
+
+func truncateOverviewTime(value time.Time, granularity string) time.Time {
+	value = value.UTC()
+	switch granularity {
+	case overviewGranularityMinute:
+		return time.Date(value.Year(), value.Month(), value.Day(), value.Hour(), value.Minute(), 0, 0, time.UTC)
+	case overviewGranularityHour:
+		return time.Date(value.Year(), value.Month(), value.Day(), value.Hour(), 0, 0, 0, time.UTC)
+	case overviewGranularityMonth:
+		return time.Date(value.Year(), value.Month(), 1, 0, 0, 0, 0, time.UTC)
+	default:
+		return time.Date(value.Year(), value.Month(), value.Day(), 0, 0, 0, 0, time.UTC)
+	}
+}
+
+func nextOverviewBucket(value time.Time, granularity string) time.Time {
+	switch granularity {
+	case overviewGranularityMinute:
+		return value.Add(time.Minute)
+	case overviewGranularityHour:
+		return value.Add(time.Hour)
+	case overviewGranularityMonth:
+		return value.AddDate(0, 1, 0)
+	default:
+		return value.AddDate(0, 0, 1)
+	}
+}
+
+func overviewBucketLabel(value time.Time, granularity string) string {
+	value = value.UTC()
+	switch granularity {
+	case overviewGranularityMinute:
+		return value.Format("2006-01-02 15:04")
+	case overviewGranularityHour:
+		return value.Format("2006-01-02 15:00")
+	case overviewGranularityMonth:
+		return value.Format("2006-01")
+	default:
+		return value.Format("2006-01-02")
+	}
+}
+
+func countOverviewBuckets(start, endExclusive time.Time, granularity string) int {
+	count := 0
+	for bucket := truncateOverviewTime(start, granularity); bucket.Before(endExclusive); bucket = nextOverviewBucket(bucket, granularity) {
+		count++
+		if count > maxOverviewBuckets {
+			break
+		}
+	}
+	return count
+}
+
+// shiftMonth moves an instant by whole months and clamps the day to the target
+// month's last day, so the previous-month comparison stays aligned for ranges
+// ending on the 29th to 31st.
+func shiftMonth(date time.Time, months int) time.Time {
+	date = date.UTC()
+	first := time.Date(date.Year(), date.Month()+time.Month(months), 1, date.Hour(), date.Minute(), date.Second(), date.Nanosecond(), time.UTC)
+	lastDay := time.Date(first.Year(), first.Month()+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	day := date.Day()
+	if day > lastDay {
+		day = lastDay
+	}
+	return time.Date(first.Year(), first.Month(), day, date.Hour(), date.Minute(), date.Second(), date.Nanosecond(), time.UTC)
+}
+
+func ratio(part, total int64) float64 {
+	if total <= 0 {
+		return 0
+	}
+	return float64(part) / float64(total)
+}
+
+type adminRangeStatsRow struct {
+	Calls              int64
+	SuccessCalls       int64
+	PromptTokens       int64
+	CompletionTokens   int64
+	ChargedMicros      int64
+	ActiveOrgCount     int64
+	ActiveUserCount    int64
+	ActiveChannelCount int64
+	ActiveModelCount   int64
+}
+
+func (s *Service) adminRangeStats(start, endExclusive time.Time) (adminRangeStatsRow, error) {
+	var row adminRangeStatsRow
+	err := s.db.Model(&model.UsageLog{}).
+		Select(`COUNT(*) AS calls,
+			COUNT(*) FILTER (WHERE status = 'success') AS success_calls,
+			COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+			COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+			COALESCE(SUM(charged_micros), 0) AS charged_micros,
+			COUNT(DISTINCT organization_id) FILTER (WHERE organization_id > 0) AS active_org_count,
+			COUNT(DISTINCT user_id) FILTER (WHERE user_id > 0) AS active_user_count,
+			COUNT(DISTINCT channel_id) FILTER (WHERE channel_id > 0) AS active_channel_count,
+			COUNT(DISTINCT model_name) FILTER (WHERE model_name <> '') AS active_model_count`).
+		Where("created_at >= ? AND created_at < ?", start, endExclusive).
+		Scan(&row).Error
+	if err != nil {
+		return row, err
+	}
+	return row, nil
+}
+
+type rangeRechargeRow struct {
+	Total        int64
+	AmountMicros int64
+}
+
+func (s *Service) rangeRechargeSummary(start, endExclusive time.Time) (rangeRechargeRow, error) {
+	var row rangeRechargeRow
+	err := s.db.Model(&model.WalletTransaction{}).
+		Select(`COUNT(*) AS total, COALESCE(SUM(amount_micros), 0) AS amount_micros`).
+		Where("kind = ? AND created_at >= ? AND created_at < ?", model.WalletKindTopup, start, endExclusive).
+		Scan(&row).Error
+	if err != nil {
+		return row, err
+	}
+	return row, nil
+}
+
+// adminChannelHealthSummary counts platform channels by their live probe
+// health, using the same status rules as the monitoring page.
+func (s *Service) adminChannelHealthSummary() (*ChannelHealthSummary, error) {
+	var channels []model.Channel
+	if err := s.db.Where("scope = ?", model.ResourceScopePlatform).Find(&channels).Error; err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(channels))
+	for _, channel := range channels {
+		ids = append(ids, channel.ID)
+	}
+	duration := 24 * time.Hour
+	probes, err := s.channelProbes(ids, time.Now().Add(-duration))
+	if err != nil {
+		return nil, err
+	}
+	byChannel := make(map[int64][]model.ModelProbe, len(channels))
+	for _, probe := range probes {
+		byChannel[probe.ChannelID] = append(byChannel[probe.ChannelID], probe)
+	}
+	summary := &ChannelHealthSummary{Total: int64(len(channels))}
+	thresholds := s.healthThresholds()
+	for _, channel := range channels {
+		health := buildModelHealth(channel.ID, overviewHealthWindow, duration, byChannel[channel.ID], thresholds)
+		switch health.Status {
+		case healthStatusOperational:
+			summary.Operational++
+		case healthStatusDegraded:
+			summary.Degraded++
+		case healthStatusOutage:
+			summary.Outage++
+		default:
+			summary.Unknown++
+		}
+	}
+	return summary, nil
+}

@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 
+	"org-portal/internal/service"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -100,7 +102,16 @@ func (a *App) handleOrgOverview(c *gin.Context) {
 	if !ok {
 		return
 	}
-	view, err := a.llm.OrgOverview(currentUser(c).ID, orgID, c.Query("window"))
+	from, to := c.Query("from"), c.Query("to")
+	var (
+		view *service.OverviewView
+		err  error
+	)
+	if from != "" || to != "" {
+		view, err = a.llm.OrgOverviewRange(currentUser(c).ID, orgID, from, to, c.Query("granularity"))
+	} else {
+		view, err = a.llm.OrgOverview(currentUser(c).ID, orgID, c.Query("window"))
+	}
 	if err != nil {
 		fail(c, err)
 		return
@@ -135,7 +146,16 @@ func (a *App) handleOrgMemberOverview(c *gin.Context) {
 }
 
 func (a *App) handleAdminOverview(c *gin.Context) {
-	view, err := a.llm.AdminOverview(currentUser(c), c.Query("window"))
+	from, to := c.Query("from"), c.Query("to")
+	var (
+		view *service.OverviewView
+		err  error
+	)
+	if from != "" || to != "" {
+		view, err = a.llm.AdminOverviewRange(currentUser(c), from, to, c.Query("granularity"))
+	} else {
+		view, err = a.llm.AdminOverview(currentUser(c), c.Query("window"))
+	}
 	if err != nil {
 		fail(c, err)
 		return

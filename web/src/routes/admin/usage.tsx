@@ -145,7 +145,7 @@ export function AdminUsagePage() {
               <div>
                 <dt className="text-muted-foreground">{t('Caller')}</dt>
                 <dd className="mt-1">
-                  {selected.caller_display_name || selected.caller_username || (selected.caller_user_id > 0 ? `#${selected.caller_user_id}` : '—')}
+                  {selected.caller_display_name || selected.caller_username || '—'}
                 </dd>
               </div>
               <div>

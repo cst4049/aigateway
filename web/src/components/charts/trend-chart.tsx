@@ -11,6 +11,8 @@ interface TrendChartProps {
   title: string
   formatValue: (value: number) => string
   formatAxis?: (value: number) => string
+  formatDateLabel?: (value: string) => string
+  width?: number
 }
 
 const WIDTH = 720
@@ -35,8 +37,9 @@ export function TrendChart(props: TrendChartProps) {
   const [hover, setHover] = useState<number | null>(null)
   const points = props.points
   const formatAxis = props.formatAxis ?? props.formatValue
+  const width = props.width ?? WIDTH
 
-  const innerWidth = WIDTH - PADDING.left - PADDING.right
+  const innerWidth = width - PADDING.left - PADDING.right
   const innerHeight = HEIGHT - PADDING.top - PADDING.bottom
   const maximum = niceMax(Math.max(0, ...points.map((point) => point.value)))
   const step = points.length > 1 ? innerWidth / (points.length - 1) : 0
@@ -60,7 +63,7 @@ export function TrendChart(props: TrendChartProps) {
     const svg = event.currentTarget.ownerSVGElement
     if (!svg) return
     const rect = svg.getBoundingClientRect()
-    const localX = ((event.clientX - rect.left) / rect.width) * WIDTH
+    const localX = ((event.clientX - rect.left) / rect.width) * width
     const rawIndex = points.length > 1 ? Math.round((localX - PADDING.left) / step) : 0
     setHover(Math.min(Math.max(rawIndex, 0), points.length - 1))
   }
@@ -68,7 +71,7 @@ export function TrendChart(props: TrendChartProps) {
   return (
     <div className="relative">
       <svg
-        viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+        viewBox={`0 0 ${width} ${HEIGHT}`}
         className="h-auto w-full"
         role="img"
         aria-label={props.title}
@@ -85,7 +88,7 @@ export function TrendChart(props: TrendChartProps) {
           <g key={tick}>
             <line
               x1={PADDING.left}
-              x2={WIDTH - PADDING.right}
+              x2={width - PADDING.right}
               y1={y(tick)}
               y2={y(tick)}
               style={{ stroke: tick === 0 ? 'var(--chart-axis)' : 'var(--chart-grid)' }}
@@ -111,7 +114,7 @@ export function TrendChart(props: TrendChartProps) {
               textAnchor={index === 0 ? 'start' : index === points.length - 1 ? 'end' : 'middle'}
               className="fill-muted-foreground text-[11px]"
             >
-              {shortDate(point.date)}
+              {(props.formatDateLabel ?? shortDate)(point.date)}
             </text>
           ) : null,
         )}
@@ -171,7 +174,7 @@ export function TrendChart(props: TrendChartProps) {
         <div
           className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-[calc(100%+10px)] whitespace-nowrap rounded-lg border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-lg"
           style={{
-            left: `${Math.min(92, Math.max(8, (x(active) / WIDTH) * 100))}%`,
+            left: `${Math.min(92, Math.max(8, (x(active) / width) * 100))}%`,
             top: `${(y(activePoint.value) / HEIGHT) * 100}%`,
           }}
         >

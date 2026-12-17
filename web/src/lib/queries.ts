@@ -63,6 +63,14 @@ export const queryKeys = {
     ['admin', 'recharges', 'list', search, ownerType, kind, page] as const,
 }
 
+export const alertUnreadQuery = queryOptions<{ count: number }>({
+  queryKey: queryKeys.alertUnread,
+  queryFn: () => api<{ count: number }>('/me/alerts/unread-count'),
+  staleTime: 30_000,
+  refetchInterval: 60_000,
+  refetchOnWindowFocus: true,
+})
+
 export const sessionQuery = queryOptions<SessionResponse>({
   queryKey: queryKeys.session,
   queryFn: async ({ client }) => {

@@ -144,6 +144,8 @@ const errorKeys: Record<string, string> = {
   invalid_branding_copyright: 'Copyright must be at most 200 characters',
   invalid_menu_permission: 'Choose only menus available to that role',
   invalid_window: 'Overview window must be 7d, 30d or 90d',
+  invalid_range: 'Choose a valid date range within 366 days',
+  invalid_granularity: 'Choose a supported aggregation interval for this range',
   invalid_threshold: 'Enter an amount greater than zero',
   invalid_organization: 'Choose an organization',
   invalid_metric: 'Choose a supported alert type',

@@ -23,7 +23,7 @@ function usageLabel(entry: UsageEntry, t: TFunction) {
 }
 
 function callerLabel(entry: UsageEntry) {
-  return entry.caller_display_name || entry.caller_username || (entry.caller_user_id > 0 ? `#${entry.caller_user_id}` : '')
+  return entry.caller_display_name || entry.caller_username || ''
 }
 
 function StatusCell(props: { entry: UsageEntry; t: TFunction }) {
