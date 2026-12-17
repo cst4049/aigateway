@@ -311,6 +311,66 @@ func (s *Service) PersonalOverview(actor *model.User, window string) (*OverviewV
 	return overview, nil
 }
 
+// PersonalOverviewRange summarizes the caller's personal calls over an
+// inclusive UTC range. An empty from/to pair means all time in scope.
+func (s *Service) PersonalOverviewRange(actor *model.User, from, to, granularity string) (*OverviewView, error) {
+	if actor == nil {
+		return nil, common.ErrForbidden
+	}
+	if actor.IsStaff() {
+		return nil, common.ErrAdminPersonal
+	}
+	scope := s.db.Model(&model.UsageLog{}).Where("user_id = ? AND organization_id = 0", actor.ID)
+	overview, err := s.buildScopedOverviewRange(scope, from, to, granularity)
+	if err != nil {
+		return nil, err
+	}
+	var user model.User
+	if err := s.db.Select("id", "balance_micros").First(&user, actor.ID).Error; err != nil {
+		return nil, err
+	}
+	overview.BalanceMicros = user.BalanceMicros
+	return overview, nil
+}
+
+// buildScopedOverviewRange aggregates a scoped usage query over a custom range
+// or, when both endpoints are empty, across every record visible in the scope.
+func (s *Service) buildScopedOverviewRange(scope *gorm.DB, from, to, granularity string) (*OverviewView, error) {
+	dateRange, err := parseOverviewRange(from, to)
+	if err != nil {
+		return nil, err
+	}
+	start := dateRange.start
+	endExclusive := dateRange.endExclusive
+	startLabel := dateRange.startLabel
+	endLabel := dateRange.endLabel
+	if dateRange.allTime {
+		start, endExclusive, err = overviewAllTimeBounds(scope)
+		if err != nil {
+			return nil, err
+		}
+	}
+	resolvedGranularity, err := resolveOverviewGranularity(granularity, endExclusive.Sub(start))
+	if err != nil {
+		return nil, err
+	}
+	if countOverviewBuckets(start, endExclusive, resolvedGranularity) > maxOverviewBuckets {
+		return nil, invalidOverviewGranularityError()
+	}
+	if dateRange.allTime {
+		startLabel = overviewRangeBoundLabel(start, resolvedGranularity)
+		endLabel = overviewRangeBoundLabel(endExclusive.Add(-time.Second), resolvedGranularity)
+	}
+	query := scope.Where("created_at < ?", endExclusive)
+	overview, err := s.buildOverviewSeries(query, "custom", start, endExclusive, resolvedGranularity)
+	if err != nil {
+		return nil, err
+	}
+	overview.RangeStart = startLabel
+	overview.RangeEnd = endLabel
+	return overview, nil
+}
+
 // OrgOverview summarizes organization activity. Managers see every member's
 // calls plus the organization wallet; members see only their own calls.
 func (s *Service) OrgOverview(userID, orgID int64, window string) (*OverviewView, error) {
@@ -345,32 +405,46 @@ func (s *Service) OrgOverviewRange(userID, orgID int64, from, to, granularity st
 	if err != nil {
 		return nil, err
 	}
-	dateRange, err := parseOverviewRange(from, to)
-	if err != nil {
-		return nil, err
-	}
-	resolvedGranularity, err := resolveOverviewGranularity(granularity, dateRange.endExclusive.Sub(dateRange.start))
-	if err != nil {
-		return nil, err
-	}
-	if countOverviewBuckets(dateRange.start, dateRange.endExclusive, resolvedGranularity) > maxOverviewBuckets {
-		return nil, invalidOverviewGranularityError()
-	}
 	unitIDs, _, unitScoped, err := orgpkg.UnitAdminScope(s.db, org, member)
 	if err != nil {
 		return nil, err
 	}
-	query := s.orgOverviewUsageQuery(orgID, userID, member, unitIDs, unitScoped).
-		Where("created_at < ?", dateRange.endExclusive)
-	overview, err := s.buildOverviewSeries(query, "custom", dateRange.start, dateRange.endExclusive, resolvedGranularity)
+	scope := s.orgOverviewUsageQuery(orgID, userID, member, unitIDs, unitScoped)
+	dateRange, err := parseOverviewRange(from, to)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.fillOrgOverview(org, member, unitIDs, unitScoped, query, dateRange.start, overview); err != nil {
+	start := dateRange.start
+	endExclusive := dateRange.endExclusive
+	startLabel := dateRange.startLabel
+	endLabel := dateRange.endLabel
+	if dateRange.allTime {
+		start, endExclusive, err = overviewAllTimeBounds(scope)
+		if err != nil {
+			return nil, err
+		}
+	}
+	resolvedGranularity, err := resolveOverviewGranularity(granularity, endExclusive.Sub(start))
+	if err != nil {
 		return nil, err
 	}
-	overview.RangeStart = dateRange.startLabel
-	overview.RangeEnd = dateRange.endLabel
+	if countOverviewBuckets(start, endExclusive, resolvedGranularity) > maxOverviewBuckets {
+		return nil, invalidOverviewGranularityError()
+	}
+	if dateRange.allTime {
+		startLabel = overviewRangeBoundLabel(start, resolvedGranularity)
+		endLabel = overviewRangeBoundLabel(endExclusive.Add(-time.Second), resolvedGranularity)
+	}
+	query := scope.Where("created_at < ?", endExclusive)
+	overview, err := s.buildOverviewSeries(query, "custom", start, endExclusive, resolvedGranularity)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.fillOrgOverview(org, member, unitIDs, unitScoped, query, start, overview); err != nil {
+		return nil, err
+	}
+	overview.RangeStart = startLabel
+	overview.RangeEnd = endLabel
 	return overview, nil
 }
 
@@ -445,6 +519,25 @@ func (s *Service) OrgMemberOverview(userID, orgID int64, window string) (*Overvi
 		s.db.Model(&model.UsageLog{}).Where("organization_id = ? AND user_id = ?", orgID, userID),
 		label, start, days,
 	)
+	if err != nil {
+		return nil, err
+	}
+	overview.QuotaMicros = member.QuotaMicros
+	overview.UsedMicros = member.UsedMicros
+	overview.RemainingMicros = member.RemainingMicros()
+	return overview, nil
+}
+
+// OrgMemberOverviewRange summarizes the caller's own calls inside one
+// organization over an inclusive UTC range. An empty from/to pair means all
+// time in scope.
+func (s *Service) OrgMemberOverviewRange(userID, orgID int64, from, to, granularity string) (*OverviewView, error) {
+	_, member, err := s.orgs.Access(userID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	scope := s.db.Model(&model.UsageLog{}).Where("organization_id = ? AND user_id = ?", orgID, userID)
+	overview, err := s.buildScopedOverviewRange(scope, from, to, granularity)
 	if err != nil {
 		return nil, err
 	}

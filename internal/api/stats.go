@@ -89,7 +89,18 @@ func (a *App) handleAdminUsagePayload(c *gin.Context) {
 }
 
 func (a *App) handleMyOverview(c *gin.Context) {
-	view, err := a.llm.PersonalOverview(currentUser(c), c.Query("window"))
+	from, to := c.Query("from"), c.Query("to")
+	_, hasFrom := c.GetQuery("from")
+	_, hasTo := c.GetQuery("to")
+	var (
+		view *service.OverviewView
+		err  error
+	)
+	if hasFrom || hasTo {
+		view, err = a.llm.PersonalOverviewRange(currentUser(c), from, to, c.Query("granularity"))
+	} else {
+		view, err = a.llm.PersonalOverview(currentUser(c), c.Query("window"))
+	}
 	if err != nil {
 		fail(c, err)
 		return
@@ -103,11 +114,13 @@ func (a *App) handleOrgOverview(c *gin.Context) {
 		return
 	}
 	from, to := c.Query("from"), c.Query("to")
+	_, hasFrom := c.GetQuery("from")
+	_, hasTo := c.GetQuery("to")
 	var (
 		view *service.OverviewView
 		err  error
 	)
-	if from != "" || to != "" {
+	if hasFrom || hasTo {
 		view, err = a.llm.OrgOverviewRange(currentUser(c).ID, orgID, from, to, c.Query("granularity"))
 	} else {
 		view, err = a.llm.OrgOverview(currentUser(c).ID, orgID, c.Query("window"))
@@ -137,7 +150,18 @@ func (a *App) handleOrgMemberOverview(c *gin.Context) {
 	if !ok {
 		return
 	}
-	view, err := a.llm.OrgMemberOverview(currentUser(c).ID, orgID, c.Query("window"))
+	from, to := c.Query("from"), c.Query("to")
+	_, hasFrom := c.GetQuery("from")
+	_, hasTo := c.GetQuery("to")
+	var (
+		view *service.OverviewView
+		err  error
+	)
+	if hasFrom || hasTo {
+		view, err = a.llm.OrgMemberOverviewRange(currentUser(c).ID, orgID, from, to, c.Query("granularity"))
+	} else {
+		view, err = a.llm.OrgMemberOverview(currentUser(c).ID, orgID, c.Query("window"))
+	}
 	if err != nil {
 		fail(c, err)
 		return
@@ -147,11 +171,13 @@ func (a *App) handleOrgMemberOverview(c *gin.Context) {
 
 func (a *App) handleAdminOverview(c *gin.Context) {
 	from, to := c.Query("from"), c.Query("to")
+	_, hasFrom := c.GetQuery("from")
+	_, hasTo := c.GetQuery("to")
 	var (
 		view *service.OverviewView
 		err  error
 	)
-	if from != "" || to != "" {
+	if hasFrom || hasTo {
 		view, err = a.llm.AdminOverviewRange(currentUser(c), from, to, c.Query("granularity"))
 	} else {
 		view, err = a.llm.AdminOverview(currentUser(c), c.Query("window"))

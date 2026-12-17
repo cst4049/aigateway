@@ -1,11 +1,14 @@
 package llm
 
 import (
+	"database/sql"
 	"strings"
 	"time"
 
 	"org-portal/internal/model"
 	"org-portal/internal/service/common"
+
+	"gorm.io/gorm"
 )
 
 const (
@@ -25,6 +28,7 @@ type overviewRange struct {
 	endExclusive time.Time
 	startLabel   string
 	endLabel     string
+	allTime      bool
 }
 
 // OverviewCompare holds the period metrics used for the month-over-month
@@ -61,26 +65,39 @@ func (s *Service) AdminOverviewRange(actor *model.User, from, to, granularity st
 	if actor == nil || !actor.IsStaff() {
 		return nil, common.ErrForbidden
 	}
+	base := s.db.Model(&model.UsageLog{})
 	dateRange, err := parseOverviewRange(from, to)
 	if err != nil {
 		return nil, err
 	}
-	resolvedGranularity, err := resolveOverviewGranularity(granularity, dateRange.endExclusive.Sub(dateRange.start))
-	if err != nil {
-		return nil, err
-	}
-	if countOverviewBuckets(dateRange.start, dateRange.endExclusive, resolvedGranularity) > maxOverviewBuckets {
-		return nil, invalidOverviewGranularityError()
-	}
 	start := dateRange.start
 	endExclusive := dateRange.endExclusive
-
-	base := s.db.Model(&model.UsageLog{}).Where("created_at < ?", endExclusive)
-	overview, err := s.buildOverviewSeries(base, "custom", start, endExclusive, resolvedGranularity)
+	startLabel := dateRange.startLabel
+	endLabel := dateRange.endLabel
+	if dateRange.allTime {
+		start, endExclusive, err = overviewAllTimeBounds(base)
+		if err != nil {
+			return nil, err
+		}
+	}
+	resolvedGranularity, err := resolveOverviewGranularity(granularity, endExclusive.Sub(start))
 	if err != nil {
 		return nil, err
 	}
-	if err := s.buildAdminBreakdown(base, start, overview); err != nil {
+	if countOverviewBuckets(start, endExclusive, resolvedGranularity) > maxOverviewBuckets {
+		return nil, invalidOverviewGranularityError()
+	}
+	if dateRange.allTime {
+		startLabel = overviewRangeBoundLabel(start, resolvedGranularity)
+		endLabel = overviewRangeBoundLabel(endExclusive.Add(-time.Second), resolvedGranularity)
+	}
+
+	scoped := base.Where("created_at < ?", endExclusive)
+	overview, err := s.buildOverviewSeries(scoped, "custom", start, endExclusive, resolvedGranularity)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.buildAdminBreakdown(scoped, start, overview); err != nil {
 		return nil, err
 	}
 	if err := s.fillPlatformCounts(overview); err != nil {
@@ -111,8 +128,8 @@ func (s *Service) AdminOverviewRange(actor *model.User, from, to, granularity st
 		return nil, err
 	}
 
-	overview.RangeStart = dateRange.startLabel
-	overview.RangeEnd = dateRange.endLabel
+	overview.RangeStart = startLabel
+	overview.RangeEnd = endLabel
 	overview.SuccessCalls = currentStats.SuccessCalls
 	overview.SuccessRate = ratio(currentStats.SuccessCalls, currentStats.Calls)
 	overview.RechargeAmountMicros = currentRecharge.AmountMicros
@@ -142,6 +159,9 @@ func (s *Service) AdminOverviewRange(actor *model.User, from, to, granularity st
 func parseOverviewRange(from, to string) (overviewRange, error) {
 	fromText := strings.TrimSpace(from)
 	toText := strings.TrimSpace(to)
+	if fromText == "" && toText == "" {
+		return overviewRange{allTime: true}, nil
+	}
 	if fromText == "" || toText == "" {
 		return overviewRange{}, invalidOverviewRangeError()
 	}
@@ -189,6 +209,37 @@ func parseOverviewRange(from, to string) (overviewRange, error) {
 		startLabel:   start.Format(labelLayout),
 		endLabel:     end.Format(labelLayout),
 	}, nil
+}
+
+// overviewAllTimeBounds derives the inclusive bounds for an unfiltered range
+// from the records visible in the scoped query. A scope with no records gets
+// the current UTC day so the trend chart still renders a stable axis.
+func overviewAllTimeBounds(base *gorm.DB) (time.Time, time.Time, error) {
+	var bounds struct {
+		MinAt sql.NullTime
+		MaxAt sql.NullTime
+	}
+	if err := base.Session(&gorm.Session{}).
+		Select("MIN(created_at) AS min_at, MAX(created_at) AS max_at").
+		Scan(&bounds).Error; err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if bounds.MinAt.Valid && bounds.MaxAt.Valid {
+		start := bounds.MinAt.Time.UTC()
+		endExclusive := bounds.MaxAt.Time.UTC().Add(time.Second)
+		return start, endExclusive, nil
+	}
+	now := time.Now().UTC()
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	return start, start.AddDate(0, 0, 1), nil
+}
+
+func overviewRangeBoundLabel(value time.Time, granularity string) string {
+	value = value.UTC()
+	if granularity == overviewGranularityMinute || granularity == overviewGranularityHour {
+		return value.Format(overviewMinuteLayout)
+	}
+	return value.Format(overviewDateLayout)
 }
 
 func parseOverviewInstant(value string) (time.Time, bool, error) {

@@ -62,15 +62,32 @@ export function OverviewRangeFilter(props: {
   }
 
   function handleFromChange(value: string) {
-    if (!value) return
+    if (!value) {
+      props.onRangeChange({ from: '', to: '' })
+      props.onGranularityChange('auto')
+      return
+    }
+    if (!range.from && !range.to) {
+      applyRange({ from: value, to: value })
+      return
+    }
     applyRange({ from: value, to: value > range.to ? value : range.to })
   }
 
   function handleToChange(value: string) {
-    if (!value) return
+    if (!value) {
+      props.onRangeChange({ from: '', to: '' })
+      props.onGranularityChange('auto')
+      return
+    }
+    if (!range.from && !range.to) {
+      applyRange({ from: value, to: value })
+      return
+    }
     applyRange({ to: value, from: value < range.from ? value : range.from })
   }
 
+  const allTime = !range.from && !range.to
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-card px-3 py-2">
       <CalendarDays className="size-4 text-muted-foreground" aria-hidden="true" />
@@ -97,6 +114,11 @@ export function OverviewRangeFilter(props: {
           className="h-8 rounded-md border bg-input px-2 text-sm text-foreground"
         />
       </label>
+      {allTime ? (
+        <span className="rounded-full bg-accent px-2 py-0.5 text-xs font-medium text-accent-foreground">
+          {t('All time')}
+        </span>
+      ) : null}
       <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <span>{t('Aggregation')}</span>
         <select

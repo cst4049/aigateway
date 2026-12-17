@@ -5,6 +5,7 @@ import { formatBytes, formatCompactNumber, formatMicros, formatNumber } from '@/
 import type { Overview, OverviewWindow, Settings, SystemResources } from '@/lib/types'
 import { Card, CardBody, CardHeader, EmptyState, Spinner } from '@/components/ui'
 import { TrendChart } from '@/components/charts/trend-chart'
+import { overviewDateLabel } from '@/components/overview/overview-range-filter'
 import { cn } from '@/lib/utils'
 
 type Metric = 'calls' | 'tokens' | 'spend'
@@ -12,9 +13,10 @@ type Metric = 'calls' | 'tokens' | 'spend'
 interface OverviewPanelProps {
   overview?: Overview
   isPending: boolean
-  window: OverviewWindow
-  onWindowChange: (window: OverviewWindow) => void
+  window?: OverviewWindow
+  onWindowChange?: (window: OverviewWindow) => void
   variant: 'personal' | 'org' | 'admin'
+  filter?: ReactNode
   canManageOrg?: boolean
   overviewRole?: 'administrator' | 'operations'
   systemResources?: SystemResources
@@ -35,10 +37,20 @@ export function OverviewPanel(props: OverviewPanelProps) {
   const totalTokens = (overview?.prompt_tokens ?? 0) + (overview?.completion_tokens ?? 0)
 
   if (props.isPending && !overview) {
-    return <div className="flex justify-center py-20"><Spinner /></div>
+    return (
+      <div className="space-y-6">
+        {props.filter}
+        <div className="flex justify-center py-20"><Spinner /></div>
+      </div>
+    )
   }
   if (!overview) {
-    return <EmptyState icon={<Activity className="size-6" />} title={t('Could not load usage statistics')} />
+    return (
+      <div className="space-y-6">
+        {props.filter}
+        <EmptyState icon={<Activity className="size-6" />} title={t('Could not load usage statistics')} />
+      </div>
+    )
   }
 
   const formatMetric = (value: number) => {
@@ -67,6 +79,8 @@ export function OverviewPanel(props: OverviewPanelProps) {
 
   return (
     <div className="space-y-6">
+      {props.filter}
+
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiTile icon={<Activity className="size-5" />} label={t('Calls')} value={formatCompactNumber(overview.calls, i18n.language)} />
         <KpiTile
@@ -203,7 +217,7 @@ export function OverviewPanel(props: OverviewPanelProps) {
         <Card>
           <CardHeader
             title={t('Usage trend')}
-            description={t('Daily totals over the selected period.')}
+            description={props.filter ? t('Totals over the selected period.') : t('Daily totals over the selected period.')}
             actions={
               <div className="flex flex-wrap items-center gap-2">
                 <Segmented
@@ -214,11 +228,13 @@ export function OverviewPanel(props: OverviewPanelProps) {
                   }))}
                   onChange={(value) => setMetric(value as Metric)}
                 />
-                <Segmented
-                  value={props.window}
-                  options={windows.map((item) => ({ value: item, label: t(item === '7d' ? '7 days' : item === '30d' ? '30 days' : '90 days') }))}
-                  onChange={(value) => props.onWindowChange(value as OverviewWindow)}
-                />
+                {props.window && props.onWindowChange ? (
+                  <Segmented
+                    value={props.window}
+                    options={windows.map((item) => ({ value: item, label: t(item === '7d' ? '7 days' : item === '30d' ? '30 days' : '90 days') }))}
+                    onChange={(value) => props.onWindowChange?.(value as OverviewWindow)}
+                  />
+                ) : null}
               </div>
             }
           />
@@ -228,6 +244,7 @@ export function OverviewPanel(props: OverviewPanelProps) {
               title={metricTitle}
               formatValue={formatMetric}
               formatAxis={formatAxis}
+              formatDateLabel={overview.granularity ? (value) => overviewDateLabel(value, overview.granularity) : undefined}
             />
           </CardBody>
         </Card>

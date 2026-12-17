@@ -7,20 +7,27 @@ import { api } from '@/lib/api'
 import { queryKeys, useSession } from '@/lib/queries'
 import { formatDate, formatMicros } from '@/lib/format'
 import { notifyInfo } from '@/lib/notify'
-import type { Application, Overview, OverviewWindow, Wallet as WalletView } from '@/lib/types'
+import type { Application, Overview, Wallet as WalletView } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, EmptyState, PageHeader, Spinner, statusTone } from '@/components/ui'
 import { OverviewPanel } from '@/components/overview/overview-panel'
+import { OverviewRangeFilter, currentMonthRange, type OverviewGranularity, type OverviewRangeValue } from '@/components/overview/overview-range-filter'
 import { capitalize } from '@/lib/utils'
 
 export function DashboardPage() {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const session = useSession()
-  const [window, setWindow] = useState<OverviewWindow>('7d')
+  const [range, setRange] = useState<OverviewRangeValue>(currentMonthRange)
+  const [granularity, setGranularity] = useState<OverviewGranularity>('auto')
 
   const overview = useQuery({
-    queryKey: queryKeys.personalOverview(window),
-    queryFn: () => api<Overview>(`/me/overview?window=${window}`),
+    queryKey: queryKeys.personalOverview(`${range.from}:${range.to}:${granularity}`),
+    queryFn: () => {
+      const params = new URLSearchParams({ from: range.from, to: range.to })
+      if (granularity !== 'auto') params.set('granularity', granularity)
+      return api<Overview>(`/me/overview?${params.toString()}`)
+    },
+    placeholderData: (previous) => previous,
   })
   const wallet = useQuery({
     queryKey: queryKeys.wallet,
@@ -52,9 +59,15 @@ export function DashboardPage() {
       <OverviewPanel
         overview={overview.data}
         isPending={overview.isPending}
-        window={window}
-        onWindowChange={setWindow}
         variant="personal"
+        filter={
+          <OverviewRangeFilter
+            range={range}
+            granularity={granularity}
+            onRangeChange={setRange}
+            onGranularityChange={setGranularity}
+          />
+        }
       />
 
       <div className="mt-6 grid gap-6 xl:grid-cols-3">

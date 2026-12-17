@@ -8,9 +8,10 @@ import { queryKeys, useSession } from '@/lib/queries'
 import { formatDate, formatMicros } from '@/lib/format'
 import { notifyError, notifySuccess } from '@/lib/notify'
 import { orgRoleLabel } from '@/lib/roles'
-import type { Overview, OverviewWindow } from '@/lib/types'
+import type { Overview } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, Modal, PageHeader } from '@/components/ui'
 import { OverviewPanel } from '@/components/overview/overview-panel'
+import { OverviewRangeFilter, currentMonthRange, type OverviewGranularity, type OverviewRangeValue } from '@/components/overview/overview-range-filter'
 import { useOrg } from './layout'
 
 // OrgMemberOverviewPage is the caller's own view of this organization: their
@@ -22,12 +23,18 @@ export function OrgMemberOverviewPage() {
   const queryClient = useQueryClient()
   const session = useSession()
   const { org } = useOrg()
-  const [window, setWindow] = useState<OverviewWindow>('7d')
+  const [range, setRange] = useState<OverviewRangeValue>(currentMonthRange)
+  const [granularity, setGranularity] = useState<OverviewGranularity>('auto')
   const [leaveOpen, setLeaveOpen] = useState(false)
 
   const overview = useQuery({
-    queryKey: queryKeys.orgMemberOverview(org.id, window),
-    queryFn: () => api<Overview>(`/orgs/${org.id}/me/overview?window=${window}`),
+    queryKey: queryKeys.orgMemberOverview(org.id, `${range.from}:${range.to}:${granularity}`),
+    queryFn: () => {
+      const params = new URLSearchParams({ from: range.from, to: range.to })
+      if (granularity !== 'auto') params.set('granularity', granularity)
+      return api<Overview>(`/orgs/${org.id}/me/overview?${params.toString()}`)
+    },
+    placeholderData: (previous) => previous,
   })
 
   const leave = useMutation({
@@ -75,9 +82,15 @@ export function OrgMemberOverviewPage() {
       <OverviewPanel
         overview={overview.data}
         isPending={overview.isPending}
-        window={window}
-        onWindowChange={setWindow}
         variant="personal"
+        filter={
+          <OverviewRangeFilter
+            range={range}
+            granularity={granularity}
+            onRangeChange={setRange}
+            onGranularityChange={setGranularity}
+          />
+        }
       />
 
       <Card>
