@@ -108,6 +108,21 @@ func Migrate(gdb *gorm.DB) error {
 	if err := migrateLegacyModelChannels(gdb); err != nil {
 		return err
 	}
+	// Existing channels inferred their protocol from the provider before the
+	// protocol column existed. Backfill those rows after AutoMigrate adds the
+	// column, while leaving any explicit protocol on upgraded databases alone.
+	hadChannelProtocol := true
+	channelsExist, err := tableExists(gdb, "channels")
+	if err != nil {
+		return fmt.Errorf("inspect channels table: %w", err)
+	}
+	if channelsExist {
+		columns, err := tableColumns(gdb, "channels", "protocol")
+		if err != nil {
+			return fmt.Errorf("inspect channels protocol column: %w", err)
+		}
+		hadChannelProtocol = columns > 0
+	}
 	if err := gdb.AutoMigrate(
 		&model.User{},
 		&model.Session{},
@@ -143,6 +158,15 @@ func Migrate(gdb *gorm.DB) error {
 		&model.SystemAlert{},
 	); err != nil {
 		return fmt.Errorf("auto migrate: %w", err)
+	}
+	if !hadChannelProtocol {
+		if err := gdb.Exec(`UPDATE channels SET protocol = CASE
+			WHEN LOWER(TRIM(provider)) = 'anthropic' THEN 'anthropic'
+			WHEN LOWER(TRIM(provider)) = 'gemini' THEN 'gemini'
+			ELSE 'openai'
+			END`).Error; err != nil {
+			return fmt.Errorf("backfill channel protocols: %w", err)
+		}
 	}
 	if err := migrateMemberQuotas(gdb); err != nil {
 		return err

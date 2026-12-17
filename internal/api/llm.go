@@ -50,6 +50,63 @@ func (a *App) handleCatalogModels(c *gin.Context) {
 	respond(c, http.StatusOK, views)
 }
 
+func (a *App) handlePublicModelSeries(c *gin.Context) {
+	views, err := a.llm.ListPublicModelSeries()
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, views)
+}
+
+type filterOptionView struct {
+	Value any    `json:"value"`
+	Label string `json:"label"`
+}
+
+// handlePublicModelFilterOptions returns the fixed model plaza filter
+// options. The option sets do not depend on the current catalog contents.
+func (a *App) handlePublicModelFilterOptions(c *gin.Context) {
+	typeLabels := map[int]string{
+		model.ModelTypeText:  "Text",
+		model.ModelTypeAudio: "Audio",
+		model.ModelTypeImage: "Image",
+		model.ModelTypeVideo: "Video",
+		model.ModelTypeOther: "Other",
+	}
+	types := make([]filterOptionView, 0, len(model.SupportedModelTypes()))
+	for _, value := range model.SupportedModelTypes() {
+		types = append(types, filterOptionView{Value: value, Label: typeLabels[value]})
+	}
+
+	providerLabels := map[string]string{
+		model.ChannelProviderOpenAI:    "OpenAI",
+		model.ChannelProviderGemini:    "Google Gemini",
+		model.ChannelProviderAnthropic: "Anthropic",
+		model.CatalogProviderOther:     "Other",
+	}
+	providers := make([]filterOptionView, 0, len(model.SupportedCatalogProviderCategories()))
+	for _, value := range model.SupportedCatalogProviderCategories() {
+		providers = append(providers, filterOptionView{Value: value, Label: providerLabels[value]})
+	}
+
+	billingLabels := map[string]string{
+		model.BillingModeToken:    "Per 1M tokens",
+		model.BillingModeImage:    "Per image",
+		model.BillingModeDuration: "Per second",
+	}
+	billingModes := make([]filterOptionView, 0, len(model.SupportedBillingModes()))
+	for _, value := range model.SupportedBillingModes() {
+		billingModes = append(billingModes, filterOptionView{Value: value, Label: billingLabels[value]})
+	}
+
+	respond(c, http.StatusOK, gin.H{
+		"types":         types,
+		"providers":     providers,
+		"billing_modes": billingModes,
+	})
+}
+
 func (a *App) handleCatalogModel(c *gin.Context) {
 	modelID, ok := pathID(c, "modelId")
 	if !ok {
@@ -849,6 +906,7 @@ type channelRequest struct {
 	DisplayName  string                `json:"display_name"`
 	Description  string                `json:"description"`
 	Provider     string                `json:"provider"`
+	Protocol     string                `json:"protocol"`
 	BaseURL      string                `json:"base_url"`
 	APIKey       string                `json:"api_key"`
 	Status       string                `json:"status"`
@@ -876,6 +934,7 @@ func (req channelRequest) input() service.ChannelInput {
 		DisplayName:  req.DisplayName,
 		Description:  req.Description,
 		Provider:     req.Provider,
+		Protocol:     req.Protocol,
 		BaseURL:      req.BaseURL,
 		APIKey:       req.APIKey,
 		Status:       req.Status,

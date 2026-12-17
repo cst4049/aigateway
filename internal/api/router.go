@@ -24,6 +24,8 @@ func (a *App) routes() {
 	public.GET("/branding", a.handleBranding)
 	public.GET("/auth-config", a.handleAuthConfig)
 	public.GET("/models", a.handleCatalogModels)
+	public.GET("/model-series", a.handlePublicModelSeries)
+	public.GET("/model-filter-options", a.handlePublicModelFilterOptions)
 	public.GET("/routes", a.handleCatalogRoutes)
 	public.GET("/routes/:routeId", a.handleCatalogRoute)
 	public.GET("/models/:modelId", a.handleCatalogModel)

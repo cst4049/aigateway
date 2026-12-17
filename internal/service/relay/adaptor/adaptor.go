@@ -1,8 +1,6 @@
 package adaptor
 
 import (
-	"strings"
-
 	"org-portal/internal/model"
 	"org-portal/internal/service/common"
 	relaycommon "org-portal/internal/service/relay/common"
@@ -23,17 +21,15 @@ type TextAdaptor interface {
 	DecodeStreamChunk(data string) (any, error)
 }
 
-// TextFor selects the upstream protocol for a configured channel provider.
-// Every OpenAI-compatible vendor shares the OpenAI adaptor; only Anthropic,
-// Gemini and Ark have their own file so vendor-specific behavior has one home.
-func TextFor(provider string) TextAdaptor {
-	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case model.ChannelProviderAnthropic:
+// TextFor selects the upstream protocol for a configured channel. Every
+// OpenAI-compatible protocol shares the OpenAI adaptor; Anthropic and Gemini
+// have their own file so protocol-specific behavior has one home.
+func TextFor(protocol string) TextAdaptor {
+	switch model.ChannelProtocolOrDefault(protocol) {
+	case model.ChannelProtocolAnthropic:
 		return claudeTextAdaptor{}
-	case model.ChannelProviderGemini:
+	case model.ChannelProtocolGemini:
 		return geminiTextAdaptor{}
-	case model.ChannelProviderVolcEngine:
-		return arkTextAdaptor{}
 	default:
 		return openAITextAdaptor{}
 	}
@@ -59,17 +55,15 @@ type ImageAdaptor interface {
 	Decode(body []byte, requested int) (*relaycommon.ImageResult, error)
 }
 
-// ImageFor selects the provider protocol. Every OpenAI-compatible provider
+// ImageFor selects the protocol adaptor. Every OpenAI-compatible protocol
 // shares one adaptor; Gemini Imagen is the only private protocol among the
-// supported providers today. Anthropic models never generate images.
-func ImageFor(provider string) (ImageAdaptor, error) {
-	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case model.ChannelProviderAnthropic:
-		return nil, common.NewError(400, "unsupported_request", "This provider does not generate images")
-	case model.ChannelProviderGemini:
+// supported protocols today. Anthropic channels never generate images.
+func ImageFor(protocol string) (ImageAdaptor, error) {
+	switch model.ChannelProtocolOrDefault(protocol) {
+	case model.ChannelProtocolAnthropic:
+		return nil, common.NewError(400, "unsupported_request", "This protocol does not generate images")
+	case model.ChannelProtocolGemini:
 		return geminiImageAdaptor{}, nil
-	case model.ChannelProviderVolcEngine:
-		return arkImageAdaptor{}, nil
 	default:
 		return openAIImageAdaptor{}, nil
 	}

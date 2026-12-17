@@ -165,6 +165,7 @@ func linkModels(t *testing.T, e *env, channel *service.ChannelView, modelIDs ...
 		DisplayName:  channel.DisplayName,
 		Description:  channel.Description,
 		Provider:     channel.Provider,
+		Protocol:     channel.Protocol,
 		BaseURL:      channel.BaseURL,
 		Status:       channel.Status,
 		ProbeEnabled: &enabled,
@@ -821,13 +822,20 @@ func TestChannelProviderValidation(t *testing.T) {
 	}, testMeta)
 	require.NoError(t, err)
 	require.Equal(t, model.ChannelProviderDeepSeek, channel.Provider)
-	require.Equal(t, model.ChannelProviderOpenAI, model.ChannelProviderProtocol(channel.Provider))
+	require.Equal(t, model.ChannelProtocolOpenAI, channel.Protocol)
+	require.Equal(t, model.CatalogProviderOther, model.ChannelProviderCategory(channel.Provider))
 
 	_, err = e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
 		Name: "azure-upstream", Provider: "azure", BaseURL: "https://example.openai.azure.com",
 		APIKey: "sk-azure", Status: "active",
 	}, testMeta)
 	requireCode(t, err, "invalid_provider")
+
+	_, err = e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "bad-protocol", Provider: "openai", Protocol: "grpc", BaseURL: "https://upstream.example/v1",
+		APIKey: "sk-bad", Status: "active",
+	}, testMeta)
+	requireCode(t, err, "invalid_protocol")
 }
 
 // A single channel serves any number of catalog models, and model records stay
@@ -2734,7 +2742,7 @@ func TestAnthropicChannelChatAndCallLog(t *testing.T) {
 	defer upstream.Close()
 
 	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
-		Name: "Anthropic upstream", Provider: "anthropic", BaseURL: upstream.URL, APIKey: "sk-ant-test", Status: "active",
+		Name: "Anthropic upstream", Provider: "anthropic", Protocol: "anthropic", BaseURL: upstream.URL, APIKey: "sk-ant-test", Status: "active",
 	}, testMeta)
 	require.NoError(t, err)
 	created, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
@@ -3039,7 +3047,7 @@ func TestGeminiChannelChatConvertsRequestAndResponse(t *testing.T) {
 	defer upstream.Close()
 
 	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
-		Name: "Gemini upstream", Provider: "gemini", BaseURL: upstream.URL, APIKey: "gemini-key", Status: "active",
+		Name: "Gemini upstream", Provider: "gemini", Protocol: "gemini", BaseURL: upstream.URL, APIKey: "gemini-key", Status: "active",
 	}, testMeta)
 	require.NoError(t, err)
 	created, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
@@ -3048,7 +3056,7 @@ func TestGeminiChannelChatConvertsRequestAndResponse(t *testing.T) {
 	}, testMeta)
 	require.NoError(t, err)
 	_, err = e.llm.UpdateChannel(e.platformAdmin, channel.ID, service.ChannelInput{
-		Name: channel.Name, Provider: channel.Provider, BaseURL: channel.BaseURL, Status: channel.Status,
+		Name: channel.Name, Provider: channel.Provider, Protocol: channel.Protocol, BaseURL: channel.BaseURL, Status: channel.Status,
 		ModelLinks: []service.ChannelModelInput{{
 			ModelID: created.ID, UpstreamModel: "gemini-vendor-name",
 		}},
@@ -3234,7 +3242,7 @@ func TestClaudeStreamingChatConvertsAndAggregatesUsage(t *testing.T) {
 	defer upstream.Close()
 
 	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
-		Name: "Claude stream upstream", Provider: "anthropic", BaseURL: upstream.URL, APIKey: "sk-ant-stream", Status: "active",
+		Name: "Claude stream upstream", Provider: "anthropic", Protocol: "anthropic", BaseURL: upstream.URL, APIKey: "sk-ant-stream", Status: "active",
 	}, testMeta)
 	require.NoError(t, err)
 	created, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
@@ -3296,7 +3304,7 @@ func TestGeminiStreamingChatConvertsAndAggregatesUsage(t *testing.T) {
 	defer upstream.Close()
 
 	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
-		Name: "Gemini stream upstream", Provider: "gemini", BaseURL: upstream.URL, APIKey: "gemini-stream-key", Status: "active",
+		Name: "Gemini stream upstream", Provider: "gemini", Protocol: "gemini", BaseURL: upstream.URL, APIKey: "gemini-stream-key", Status: "active",
 	}, testMeta)
 	require.NoError(t, err)
 	created, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
@@ -3651,6 +3659,7 @@ func TestModelSeriesManagement(t *testing.T) {
 	require.Len(t, catalog, 1)
 	require.Equal(t, series.ID, catalog[0].SeriesID)
 	require.Equal(t, "DeepSeek", catalog[0].SeriesName)
+	require.Equal(t, model.ChannelProviderOpenAI, catalog[0].ProviderCategory)
 	require.Equal(t, 60, catalog[0].RPM)
 	require.Equal(t, 120000, catalog[0].TPM)
 	detail, _, _, err := e.llm.CatalogModel(created.ID)
@@ -3663,6 +3672,15 @@ func TestModelSeriesManagement(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, seriesList, 1)
 	require.Equal(t, int64(1), seriesList[0].ModelCount)
+
+	// The model plaza fetches series through a public endpoint; counts cover
+	// only active platform models served by active channels.
+	publicSeries, err := e.llm.ListPublicModelSeries()
+	require.NoError(t, err)
+	require.Len(t, publicSeries, 1)
+	require.Equal(t, series.ID, publicSeries[0].ID)
+	require.Equal(t, "DeepSeek", publicSeries[0].Name)
+	require.Equal(t, int64(1), publicSeries[0].ModelCount)
 
 	// Assigning a missing series is rejected.
 	_, err = e.llm.CreateModel(e.platformAdmin, service.ModelInput{
@@ -4506,7 +4524,7 @@ func TestImageGenerationRelayGeminiImagen(t *testing.T) {
 	defer upstream.Close()
 
 	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
-		Name: "imagen-upstream", DisplayName: "Imagen upstream", Provider: "gemini",
+		Name: "imagen-upstream", DisplayName: "Imagen upstream", Provider: "gemini", Protocol: "gemini",
 		BaseURL: upstream.URL, APIKey: "google-key", Status: "active",
 	}, testMeta)
 	require.NoError(t, err)

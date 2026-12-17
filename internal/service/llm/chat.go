@@ -41,7 +41,7 @@ func (s *Service) ListCatalog() ([]CatalogModelView, error) {
 	for _, item := range models {
 		ids = append(ids, item.ID)
 	}
-	providers, counts, err := s.modelChannelSummary(ids)
+	providers, protocols, counts, err := s.modelChannelSummary(ids)
 	if err != nil {
 		return nil, err
 	}
@@ -51,42 +51,45 @@ func (s *Service) ListCatalog() ([]CatalogModelView, error) {
 	}
 	views := make([]CatalogModelView, 0, len(models))
 	for _, item := range models {
-		views = append(views, makeCatalogModelView(&item, providers[item.ID], counts[item.ID], seriesNames[item.SeriesID]))
+		views = append(views, makeCatalogModelView(&item, providers[item.ID], protocols[item.ID], counts[item.ID], seriesNames[item.SeriesID]))
 	}
 	return views, nil
 }
 
-// modelChannelSummary returns the first active provider and active channel
-// count for each model.
-func (s *Service) modelChannelSummary(modelIDs []int64) (map[int64]string, map[int64]int, error) {
+// modelChannelSummary returns the first active provider, protocol and active
+// channel count for each model.
+func (s *Service) modelChannelSummary(modelIDs []int64) (map[int64]string, map[int64]string, map[int64]int, error) {
 	providers := make(map[int64]string, len(modelIDs))
+	protocols := make(map[int64]string, len(modelIDs))
 	counts := make(map[int64]int, len(modelIDs))
 	if len(modelIDs) == 0 {
-		return providers, counts, nil
+		return providers, protocols, counts, nil
 	}
 	type row struct {
 		ModelID  int64
 		Provider string
+		Protocol string
 	}
 	var rows []row
 	if err := s.db.Table("channel_models AS cm").
-		Select("cm.model_id, c.provider").
+		Select("cm.model_id, c.provider, c.protocol").
 		Joins("JOIN channels AS c ON c.id = cm.channel_id").
 		Where("cm.model_id IN ? AND cm.status = ? AND c.status = ?", modelIDs, model.ResourceStatusActive, model.ResourceStatusActive).
 		Order("cm.priority DESC, cm.weight DESC, cm.ratio ASC, cm.id ASC").
 		Scan(&rows).Error; err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for _, item := range rows {
 		if _, ok := providers[item.ModelID]; !ok {
 			providers[item.ModelID] = item.Provider
+			protocols[item.ModelID] = item.Protocol
 		}
 		counts[item.ModelID]++
 	}
-	return providers, counts, nil
+	return providers, protocols, counts, nil
 }
 
-func makeCatalogModelView(item *model.Model, provider string, channelCount int, seriesName string) CatalogModelView {
+func makeCatalogModelView(item *model.Model, provider, protocol string, channelCount int, seriesName string) CatalogModelView {
 	return CatalogModelView{
 		ID:               item.ID,
 		Scope:            item.Scope,
@@ -98,6 +101,8 @@ func makeCatalogModelView(item *model.Model, provider string, channelCount int, 
 		SeriesName:       seriesName,
 		Labels:           item.Labels,
 		Provider:         provider,
+		ProviderCategory: model.ChannelProviderCategory(provider),
+		Protocol:         model.ChannelProtocolOrDefault(protocol),
 		InputPrice:       item.InputPrice,
 		OutputPrice:      item.OutputPrice,
 		BillingMode:      item.BillingMode,
@@ -383,7 +388,7 @@ func (s *Service) CatalogModel(modelID int64) (*CatalogModelView, *model.Model, 
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	_, counts, err := s.modelChannelSummary([]int64{item.ID})
+	_, _, counts, err := s.modelChannelSummary([]int64{item.ID})
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -391,7 +396,7 @@ func (s *Service) CatalogModel(modelID int64) (*CatalogModelView, *model.Model, 
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	view := makeCatalogModelView(&item, channel.Provider, counts[item.ID], seriesNames[item.SeriesID])
+	view := makeCatalogModelView(&item, channel.Provider, channel.Protocol, counts[item.ID], seriesNames[item.SeriesID])
 	return &view, &item, channel, nil
 }
 
@@ -431,7 +436,7 @@ func (s *Service) TrialModelForToken(token *model.APIToken, modelID int64) (*Cat
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	_, counts, err := s.modelChannelSummary([]int64{item.ID})
+	_, _, counts, err := s.modelChannelSummary([]int64{item.ID})
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -439,7 +444,7 @@ func (s *Service) TrialModelForToken(token *model.APIToken, modelID int64) (*Cat
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	view := makeCatalogModelView(&item, channel.Provider, counts[item.ID], seriesNames[item.SeriesID])
+	view := makeCatalogModelView(&item, channel.Provider, channel.Protocol, counts[item.ID], seriesNames[item.SeriesID])
 	return &view, &item, channel, nil
 }
 

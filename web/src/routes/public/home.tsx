@@ -12,10 +12,9 @@ import {
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { queryKeys, usePublicSession } from '@/lib/queries'
-import { billingModeLabel, billingModeOptions, formatCompactNumber, formatPrice, modelTypeLabel, modelTypeOptions } from '@/lib/format'
-import { channelProviderOption } from '@/lib/channel-providers'
+import { billingModeLabel, formatCompactNumber, formatPrice, modelTypeLabel } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import type { CatalogModel } from '@/lib/types'
+import type { CatalogModel, ModelFilterOptions, ModelSeries } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, EmptyState, Input, Spinner } from '@/components/ui'
 
 type SortKey = 'price' | 'tpm' | 'rpm' | 'context_length'
@@ -33,7 +32,6 @@ const sortOptions: { key: SortKey; label: string }[] = [
 interface FilterOption {
   value: string
   label: string
-  count: number
 }
 
 // toggleValue adds or removes one tag from a multi-select filter group.
@@ -85,11 +83,18 @@ export function ModelPlazaPage() {
     queryKey: queryKeys.catalog,
     queryFn: () => api<CatalogModel[]>('/public/models'),
   })
+  const seriesList = useQuery({
+    queryKey: queryKeys.publicModelSeries,
+    queryFn: () => api<ModelSeries[]>('/public/model-series'),
+  })
+  const filterOptions = useQuery({
+    queryKey: queryKeys.publicModelFilterOptions,
+    queryFn: () => api<ModelFilterOptions>('/public/model-filter-options'),
+  })
   const [search, setSearch] = useState('')
   const [typeFilter, setTypeFilter] = useState<string[]>([])
   const [seriesFilter, setSeriesFilter] = useState<string[]>([])
   const [providerFilter, setProviderFilter] = useState<string[]>([])
-  const [labelFilter, setLabelFilter] = useState<string[]>([])
   const [billingFilter, setBillingFilter] = useState<string[]>([])
   const [sort, setSort] = useState<SortKey>('price')
   const [direction, setDirection] = useState<SortDirection>('asc')
@@ -109,85 +114,46 @@ export function ModelPlazaPage() {
     )
   }, [catalog.data, search])
 
-  // Facet counts describe the catalog after search, so a filter never offers a
-  // value with no matching model left.
-  const typeOptions = useMemo<FilterOption[]>(() => {
-    const counts = new Map<number, number>()
-    for (const model of searched) counts.set(model.type, (counts.get(model.type) ?? 0) + 1)
-    return modelTypeOptions
-      .filter((option) => counts.has(option.value))
-      .map((option) => ({ value: String(option.value), label: t(option.label), count: counts.get(option.value) ?? 0 }))
-  }, [searched, t])
+  const typeOptions: FilterOption[] = (filterOptions.data?.types ?? []).map((option) => ({
+    value: String(option.value),
+    label: t(option.label),
+  }))
 
-  const seriesOptions = useMemo<FilterOption[]>(() => {
-    const groups = new Map<number, { name: string; count: number }>()
-    for (const model of searched) {
-      const group = groups.get(model.series_id)
-      if (group) group.count++
-      else groups.set(model.series_id, { name: model.series_name, count: 1 })
-    }
-    return [...groups.entries()]
-      .sort(([idA, a], [idB, b]) => {
-        if (idA === 0) return 1
-        if (idB === 0) return -1
-        return a.name.localeCompare(b.name, i18n.language)
-      })
-      .map(([id, group]) => ({
-        value: String(id),
-        label: id === 0 ? t('Ungrouped') : (group.name || `#${id}`),
-        count: group.count,
-      }))
-  }, [searched, i18n.language, t])
+  const seriesOptions: FilterOption[] = (seriesList.data ?? []).map((series) => ({
+    value: String(series.id),
+    label: series.name,
+  }))
 
-  const providerOptions = useMemo<FilterOption[]>(() => {
-    const counts = new Map<string, number>()
-    for (const model of searched) counts.set(model.provider, (counts.get(model.provider) ?? 0) + 1)
-    return [...counts.entries()]
-      .map(([provider, count]) => ({ value: provider, label: t(channelProviderOption(provider).label), count }))
-      .sort((a, b) => a.label.localeCompare(b.label, i18n.language))
-  }, [searched, i18n.language, t])
+  const providerOptions: FilterOption[] = (filterOptions.data?.providers ?? []).map((option) => ({
+    value: String(option.value),
+    label: t(option.label),
+  }))
 
-  const labelOptions = useMemo<FilterOption[]>(() => {
-    const counts = new Map<string, number>()
-    for (const model of searched) {
-      for (const label of modelLabels(model)) counts.set(label, (counts.get(label) ?? 0) + 1)
-    }
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], i18n.language))
-      .map(([label, count]) => ({ value: label, label, count }))
-  }, [searched, i18n.language])
-
-  const billingOptions = useMemo<FilterOption[]>(() => {
-    const counts = new Map<string, number>()
-    for (const model of searched) counts.set(model.billing_mode, (counts.get(model.billing_mode) ?? 0) + 1)
-    return billingModeOptions
-      .filter((option) => counts.has(option.value))
-      .map((option) => ({ value: option.value, label: t(option.label), count: counts.get(option.value) ?? 0 }))
-  }, [searched, t])
+  const billingOptions: FilterOption[] = (filterOptions.data?.billing_modes ?? []).map((option) => ({
+    value: String(option.value),
+    label: t(option.label),
+  }))
 
   const models = useMemo(() => {
     const filtered = searched.filter((model) =>
       (typeFilter.length === 0 || typeFilter.includes(String(model.type))) &&
       (seriesFilter.length === 0 || seriesFilter.includes(String(model.series_id))) &&
-      (providerFilter.length === 0 || providerFilter.includes(model.provider)) &&
-      (billingFilter.length === 0 || billingFilter.includes(model.billing_mode)) &&
-      (labelFilter.length === 0 || labelFilter.every((label) => modelLabels(model).includes(label))),
+      (providerFilter.length === 0 || providerFilter.includes(model.provider_category)) &&
+      (billingFilter.length === 0 || billingFilter.includes(model.billing_mode)),
     )
     return filtered.sort((a, b) => compareModels(a, b, sort, direction, i18n.language))
-  }, [searched, typeFilter, seriesFilter, providerFilter, billingFilter, labelFilter, sort, direction, i18n.language])
+  }, [searched, typeFilter, seriesFilter, providerFilter, billingFilter, sort, direction, i18n.language])
 
   const hasFilters =
     typeFilter.length > 0 ||
     seriesFilter.length > 0 ||
     providerFilter.length > 0 ||
-    labelFilter.length > 0 ||
     billingFilter.length > 0
 
   const clearFilters = () => {
     setTypeFilter([])
     setSeriesFilter([])
     setProviderFilter([])
-    setLabelFilter([])
     setBillingFilter([])
   }
 
@@ -282,14 +248,6 @@ export function ModelPlazaPage() {
                     onToggle={(value) => setBillingFilter((current) => toggleValue(current, value))}
                   />
                 ) : null}
-                {labelOptions.length > 0 ? (
-                  <FilterGroup
-                    title="Tags"
-                    options={labelOptions}
-                    selected={labelFilter}
-                    onToggle={(value) => setLabelFilter((current) => toggleValue(current, value))}
-                  />
-                ) : null}
               </CardBody>
             </Card>
 
@@ -377,9 +335,6 @@ function FilterGroup(props: {
               )}
             >
               <span className="truncate">{option.label}</span>
-              <span className={cn('shrink-0 text-xs tabular-nums', active ? 'text-accent-foreground/80' : 'text-muted-foreground')}>
-                {option.count}
-              </span>
             </button>
           )
         })}

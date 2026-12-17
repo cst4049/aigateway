@@ -83,8 +83,8 @@ func (s *Service) relay(ctx context.Context, channel *model.Channel, item *model
 		return nil, common.ErrChannelCredential
 	}
 
-	provider := model.ChannelProviderProtocol(channel.Provider)
-	ad := adaptor.TextFor(channel.Provider)
+	protocol := model.ChannelProtocolOrDefault(channel.Protocol)
+	ad := adaptor.TextFor(protocol)
 	stream := emit != nil
 	clientIncludeUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
 	linkModel, err := s.deps.UpstreamModel(channel.ID, item.ID)
@@ -96,7 +96,7 @@ func (s *Service) relay(ctx context.Context, channel *model.Channel, item *model
 	if strings.TrimSpace(linkModel) != "" {
 		upstreamModel = strings.TrimSpace(linkModel)
 	}
-	prepared := prepareRelayRequest(req, item, provider, stream, upstreamModel)
+	prepared := prepareRelayRequest(req, item, protocol, stream, upstreamModel)
 	info := relayMeta(channel, item, stream, upstreamModel)
 	target := ad.Format()
 	converted, err := relayconvert.ConvertRequest(ctx, info, target, prepared)
@@ -113,21 +113,21 @@ func (s *Service) relay(ctx context.Context, channel *model.Channel, item *model
 	headers := ad.Headers(apiKey, stream)
 
 	if stream {
-		return s.relayStream(ctx, channel, item, provider, target, ad, endpoint, body, headers, info, prepared, emit, clientIncludeUsage)
+		return s.relayStream(ctx, channel, item, protocol, target, ad, endpoint, body, headers, info, prepared, emit, clientIncludeUsage)
 	}
-	return s.relayOnce(ctx, channel, item, provider, target, ad, endpoint, body, headers, info, prepared)
+	return s.relayOnce(ctx, channel, item, protocol, target, ad, endpoint, body, headers, info, prepared)
 }
 
 // relayOnce performs a non-streaming upstream call and converts the answer
 // back to the OpenAI chat completion format.
-func (s *Service) relayOnce(ctx context.Context, channel *model.Channel, item *model.Model, provider string, target types.RelayFormat, ad adaptor.TextAdaptor, endpoint string, body []byte, headers map[string]string, info *convmeta.Values, prepared *dto.GeneralOpenAIRequest) (*relaycommon.ChatResult, error) {
+func (s *Service) relayOnce(ctx context.Context, channel *model.Channel, item *model.Model, protocol string, target types.RelayFormat, ad adaptor.TextAdaptor, endpoint string, body []byte, headers map[string]string, info *convmeta.Values, prepared *dto.GeneralOpenAIRequest) (*relaycommon.ChatResult, error) {
 	payload, upstreamStatus, upstreamRequestID, err := relaycommon.PostUpstream(ctx, s.deps.Client, channel.ID, endpoint, body, headers)
 	if err != nil {
 		return nil, err
 	}
 	response, err := ad.DecodeResponse(payload)
 	if err != nil {
-		log.Printf("channel %d returned an invalid %s payload (%d bytes): %v", channel.ID, provider, len(payload), err)
+		log.Printf("channel %d returned an invalid %s payload (%d bytes): %v", channel.ID, protocol, len(payload), err)
 		return nil, common.ErrUpstream
 	}
 	converted, err := relayconvert.ConvertResponse(ctx, info, types.RelayFormatOpenAI, response)
@@ -164,7 +164,7 @@ func (s *Service) relayOnce(ctx context.Context, channel *model.Channel, item *m
 // relayStream forwards an upstream SSE stream and converts each frame into an
 // OpenAI chat.completion.chunk. Usage is aggregated for billing even when the
 // client disconnects mid-stream.
-func (s *Service) relayStream(ctx context.Context, channel *model.Channel, item *model.Model, provider string, target types.RelayFormat, ad adaptor.TextAdaptor, endpoint string, body []byte, headers map[string]string, info *convmeta.Values, prepared *dto.GeneralOpenAIRequest, emit relaycommon.ChatStreamEmitter, includeUsage bool) (*relaycommon.ChatResult, error) {
+func (s *Service) relayStream(ctx context.Context, channel *model.Channel, item *model.Model, protocol string, target types.RelayFormat, ad adaptor.TextAdaptor, endpoint string, body []byte, headers map[string]string, info *convmeta.Values, prepared *dto.GeneralOpenAIRequest, emit relaycommon.ChatStreamEmitter, includeUsage bool) (*relaycommon.ChatResult, error) {
 	streamCtx, cancel := context.WithTimeout(ctx, maxStreamDuration)
 	defer cancel()
 
@@ -230,7 +230,7 @@ func (s *Service) relayStream(ctx context.Context, channel *model.Channel, item 
 		}
 		chunk, err := ad.DecodeStreamChunk(data)
 		if err != nil {
-			log.Printf("channel %d returned an invalid %s stream frame: %v", channel.ID, provider, err)
+			log.Printf("channel %d returned an invalid %s stream frame: %v", channel.ID, protocol, err)
 			streamErr = common.ErrUpstream
 			break
 		}
@@ -249,7 +249,7 @@ func (s *Service) relayStream(ctx context.Context, channel *model.Channel, item 
 			collectStreamText(out, &content, &billable)
 			// An OpenAI-compatible upstream that honours include_usage sends
 			// its own final usage chunk; do not repeat it below.
-			if provider == model.ChannelProviderOpenAI && len(out.Choices) == 0 && out.Usage != nil {
+			if protocol == model.ChannelProtocolOpenAI && len(out.Choices) == 0 && out.Usage != nil {
 				sawUsageChunk = true
 			}
 			payload, err := json.Marshal(out)
@@ -332,7 +332,7 @@ func (s *Service) relayStream(ctx context.Context, channel *model.Channel, item 
 
 // prepareRelayRequest clones the client request and applies the channel model
 // name, stream flags and output budget. The caller's request is never mutated.
-func prepareRelayRequest(req *dto.GeneralOpenAIRequest, item *model.Model, provider string, stream bool, upstreamModel string) *dto.GeneralOpenAIRequest {
+func prepareRelayRequest(req *dto.GeneralOpenAIRequest, item *model.Model, protocol string, stream bool, upstreamModel string) *dto.GeneralOpenAIRequest {
 	prepared := *req
 	prepared.Model = upstreamModel
 	prepared.Stream = new(stream)
@@ -357,7 +357,7 @@ func prepareRelayRequest(req *dto.GeneralOpenAIRequest, item *model.Model, provi
 	// The Claude Messages API requires max_tokens. Supply the channel's
 	// configured output ceiling (or a sane default) instead of the old 512
 	// token cap, which truncated long answers.
-	if provider == model.ChannelProviderAnthropic && prepared.MaxTokens == nil && prepared.MaxCompletionTokens == nil {
+	if protocol == model.ChannelProtocolAnthropic && prepared.MaxTokens == nil && prepared.MaxCompletionTokens == nil {
 		limit := uint(relaycommon.ClampOutputTokens(item, 0))
 		prepared.MaxTokens = &limit
 	}

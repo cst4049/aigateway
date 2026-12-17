@@ -356,6 +356,7 @@ func (s *Service) createChannel(actor *model.User, scope string, owner int64, in
 		DisplayName:     input.DisplayName,
 		Description:     input.Description,
 		Provider:        input.Provider,
+		Protocol:        input.Protocol,
 		BaseURL:         input.BaseURL,
 		APIKeyEncrypted: sealed,
 		APIKeySuffix:    security.SecretSuffix(input.APIKey),
@@ -372,7 +373,7 @@ func (s *Service) createChannel(actor *model.User, scope string, owner int64, in
 		return nil, err
 	}
 	s.audit.Record(actor, s.orgPtr(scope, owner), "channel.create", "channel", common.Itoa(channel.ID), map[string]any{
-		"name": channel.Name, "provider": channel.Provider, "scope": channel.Scope, "model_ids": selectionModelIDs(selected),
+		"name": channel.Name, "provider": channel.Provider, "protocol": channel.Protocol, "scope": channel.Scope, "model_ids": selectionModelIDs(selected),
 	}, meta)
 	for _, item := range selected {
 		s.NotifyModelChanged(item.Model.ID)
@@ -426,6 +427,7 @@ func (s *Service) updateChannel(actor *model.User, scope string, owner, channelI
 			"display_name":  input.DisplayName,
 			"description":   input.Description,
 			"provider":      input.Provider,
+			"protocol":      input.Protocol,
 			"base_url":      input.BaseURL,
 			"status":        input.Status,
 			"probe_enabled": *input.ProbeEnabled,
@@ -445,6 +447,7 @@ func (s *Service) updateChannel(actor *model.User, scope string, owner, channelI
 		channel.DisplayName = input.DisplayName
 		channel.Description = input.Description
 		channel.Provider = input.Provider
+		channel.Protocol = input.Protocol
 		channel.BaseURL = input.BaseURL
 		if input.APIKey != "" {
 			channel.APIKeySuffix = security.SecretSuffix(input.APIKey)
@@ -484,7 +487,7 @@ func (s *Service) updateChannel(actor *model.User, scope string, owner, channelI
 			auditModelIDs = selectionModelIDs(selected)
 		}
 		s.audit.Record(actor, s.orgPtr(scope, owner), "channel.update", "channel", common.Itoa(channel.ID), map[string]any{
-			"name": channel.Name, "status": channel.Status, "model_ids": auditModelIDs,
+			"name": channel.Name, "protocol": channel.Protocol, "status": channel.Status, "model_ids": auditModelIDs,
 		}, meta)
 		return nil
 	})
@@ -588,6 +591,13 @@ func normalizeChannelInput(input ChannelInput, creating bool) (ChannelInput, err
 	if !model.IsSupportedChannelProvider(input.Provider) {
 		return input, common.NewFieldError(400, "invalid_provider", "Choose a supported channel provider", map[string]string{"provider": "Choose a supported channel provider"})
 	}
+	input.Protocol = strings.ToLower(strings.TrimSpace(input.Protocol))
+	if input.Protocol == "" {
+		input.Protocol = model.ChannelProtocolOpenAI
+	}
+	if !model.IsSupportedChannelProtocol(input.Protocol) {
+		return input, common.NewFieldError(400, "invalid_protocol", "Choose a supported channel protocol", map[string]string{"protocol": "Choose a supported channel protocol"})
+	}
 	baseURL, err := normalizeBaseURL(input.BaseURL)
 	if err != nil {
 		return input, err
@@ -639,6 +649,7 @@ func channelView(channel *model.Channel, models []ChannelModelView) ChannelView 
 		DisplayName:    channel.DisplayName,
 		Description:    channel.Description,
 		Provider:       channel.Provider,
+		Protocol:       model.ChannelProtocolOrDefault(channel.Protocol),
 		BaseURL:        channel.BaseURL,
 		APIKeySuffix:   channel.APIKeySuffix,
 		Status:         channel.Status,

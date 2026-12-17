@@ -199,6 +199,7 @@ export interface Channel {
   display_name: string
   description: string
   provider: string
+  protocol: string
   base_url: string
   api_key_suffix: string
   status: ResourceStatus
@@ -265,6 +266,8 @@ export interface CatalogModel {
   series_name: string
   labels: string
   provider: string
+  provider_category: string
+  protocol: string
   input_price: number
   output_price: number
   billing_mode: BillingMode
@@ -277,6 +280,17 @@ export interface CatalogModel {
   channel_count: number
   organization_id: number
   organization_name?: string
+}
+
+export interface ModelFilterOption {
+  value: string | number
+  label: string
+}
+
+export interface ModelFilterOptions {
+  types: ModelFilterOption[]
+  providers: ModelFilterOption[]
+  billing_modes: ModelFilterOption[]
 }
 
 export type SmartRouteStrategy = 'priority' | 'round_robin' | 'weight' | 'stability'
@@ -380,6 +394,7 @@ export interface ChannelHealth {
   channel_name: string
   channel_display_name: string
   provider: string
+  protocol: string
   channel_status: ResourceStatus
   probe_enabled: boolean
   window: HealthWindow

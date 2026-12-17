@@ -1070,6 +1070,8 @@
   "Latency": "耗时",
   "Failed": "失败",
   "Choose a supported channel provider": "请选择支持的渠道供应商",
+  "Choose a supported channel protocol": "请选择支持的渠道协议",
+  "Protocol": "协议",
   "Configure the upstream channels that serve your models. OpenAI-compatible, Anthropic-compatible and Gemini-compatible providers are supported. API keys are encrypted at rest.": "配置为模型提供服务的上游渠道。支持 OpenAI、Anthropic、Gemini 及主流 OpenAI 兼容服务商。API 密钥加密存储。",
   "Tenant": "租户",
   "Requests this organization billed. Organization managers see every member.": "该组织产生的计费请求，组织管理员可查看全部成员。",

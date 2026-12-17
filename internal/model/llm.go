@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const (
 	ResourceScopePlatform = "platform"
@@ -71,6 +74,17 @@ const (
 	ModelTypeOther = 5
 )
 
+// SupportedModelTypes lists the model type filter options in display order.
+func SupportedModelTypes() []int {
+	return []int{
+		ModelTypeText,
+		ModelTypeAudio,
+		ModelTypeImage,
+		ModelTypeVideo,
+		ModelTypeOther,
+	}
+}
+
 // Channel providers identify the upstream vendor. The provider selects the
 // request protocol used by the relay: Anthropic channels accept POST
 // /v1/messages with an x-api-key header, Gemini channels accept
@@ -103,20 +117,73 @@ const (
 	ChannelProviderSubmodel    = "submodel"
 	ChannelProviderNewAPI      = "newapi"
 	ChannelProviderSub2API     = "sub2api"
+
+	// CatalogProviderOther groups every vendor outside the three mainstream
+	// providers in model plaza filter options.
+	CatalogProviderOther = "other"
 )
 
-// ChannelProviderProtocol returns the relay protocol for a provider. Unknown
-// values fall back to the OpenAI protocol so rows written before a provider
-// was renamed keep working.
-func ChannelProviderProtocol(provider string) string {
-	switch provider {
-	case ChannelProviderAnthropic:
-		return ChannelProviderAnthropic
+// ChannelProviderCategory maps a vendor provider to the short provider
+// category exposed by the model plaza filter.
+func ChannelProviderCategory(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case ChannelProviderOpenAI:
+		return ChannelProviderOpenAI
 	case ChannelProviderGemini:
 		return ChannelProviderGemini
+	case ChannelProviderAnthropic:
+		return ChannelProviderAnthropic
 	default:
-		return ChannelProviderOpenAI
+		return CatalogProviderOther
 	}
+}
+
+// SupportedCatalogProviderCategories lists the provider categories offered by
+// the model plaza filter.
+func SupportedCatalogProviderCategories() []string {
+	return []string{
+		ChannelProviderOpenAI,
+		ChannelProviderGemini,
+		ChannelProviderAnthropic,
+		CatalogProviderOther,
+	}
+}
+
+const (
+	ChannelProtocolOpenAI    = "openai"
+	ChannelProtocolAnthropic = "anthropic"
+	ChannelProtocolGemini    = "gemini"
+)
+
+// SupportedChannelProtocols lists the upstream protocols accepted by the API
+// in display order.
+func SupportedChannelProtocols() []string {
+	return []string{
+		ChannelProtocolOpenAI,
+		ChannelProtocolAnthropic,
+		ChannelProtocolGemini,
+	}
+}
+
+// IsSupportedChannelProtocol reports whether a protocol can be configured on a
+// channel.
+func IsSupportedChannelProtocol(protocol string) bool {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case ChannelProtocolOpenAI, ChannelProtocolAnthropic, ChannelProtocolGemini:
+		return true
+	default:
+		return false
+	}
+}
+
+// ChannelProtocolOrDefault normalizes a stored protocol and falls back to the
+// OpenAI protocol so rows written before the field existed keep working.
+func ChannelProtocolOrDefault(protocol string) string {
+	normalized := strings.ToLower(strings.TrimSpace(protocol))
+	if IsSupportedChannelProtocol(normalized) {
+		return normalized
+	}
+	return ChannelProtocolOpenAI
 }
 
 // IsSupportedChannelProvider reports whether a provider can be configured on a
@@ -148,6 +215,16 @@ const (
 	BillingModeDuration = "duration"
 )
 
+// SupportedBillingModes lists the billing mode filter options in display
+// order.
+func SupportedBillingModes() []string {
+	return []string{
+		BillingModeToken,
+		BillingModeImage,
+		BillingModeDuration,
+	}
+}
+
 // Channel is an upstream endpoint speaking the OpenAI, Anthropic or Gemini
 // chat protocol (see Channel.Provider). Platform channels have OrganizationID
 // 0; organization channels are only usable inside that organization; personal
@@ -162,6 +239,7 @@ type Channel struct {
 	DisplayName     string `json:"display_name" gorm:"size:64;not null;default:''"`
 	Description     string `json:"description" gorm:"size:256;not null;default:''"`
 	Provider        string `json:"provider" gorm:"size:32;not null"`
+	Protocol        string `json:"protocol" gorm:"size:16;not null;default:'openai'"`
 	BaseURL         string `json:"base_url" gorm:"size:500;not null"`
 	APIKeyEncrypted string `json:"-" gorm:"type:text;not null"`
 	APIKeySuffix    string `json:"api_key_suffix" gorm:"size:8;not null"`

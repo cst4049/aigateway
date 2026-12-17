@@ -8,6 +8,8 @@ export const queryKeys = {
   branding: ['public', 'branding'] as const,
   authConfig: ['public', 'auth-config'] as const,
   catalog: ['public', 'models'] as const,
+  publicModelSeries: ['public', 'model-series'] as const,
+  publicModelFilterOptions: ['public', 'model-filter-options'] as const,
   catalogRoutes: ['public', 'routes'] as const,
   catalogModel: (modelId: number) => ['public', 'models', modelId] as const,
   catalogRoute: (routeId: number) => ['public', 'routes', routeId] as const,

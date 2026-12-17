@@ -30,6 +30,7 @@ type ChannelView struct {
 	DisplayName    string             `json:"display_name"`
 	Description    string             `json:"description"`
 	Provider       string             `json:"provider"`
+	Protocol       string             `json:"protocol"`
 	BaseURL        string             `json:"base_url"`
 	APIKeySuffix   string             `json:"api_key_suffix"`
 	Status         string             `json:"status"`
@@ -154,6 +155,8 @@ type CatalogModelView struct {
 	SeriesName       string  `json:"series_name"`
 	Labels           string  `json:"labels"`
 	Provider         string  `json:"provider"`
+	ProviderCategory string  `json:"provider_category"`
+	Protocol         string  `json:"protocol"`
 	InputPrice       float64 `json:"input_price"`
 	OutputPrice      float64 `json:"output_price"`
 	BillingMode      string  `json:"billing_mode"`
@@ -201,6 +204,7 @@ type ChannelInput struct {
 	DisplayName  string
 	Description  string
 	Provider     string
+	Protocol     string
 	BaseURL      string
 	APIKey       string
 	Status       string

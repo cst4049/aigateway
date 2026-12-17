@@ -9,6 +9,7 @@ import { api, ApiError } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import { billingModeLabel, modelTypeLabel } from '@/lib/format'
 import { channelProviderOption, channelProviderOptions } from '@/lib/channel-providers'
+import { channelProtocolOption, channelProtocolOptions } from '@/lib/channel-protocols'
 import type { Channel, ManagedModel } from '@/lib/types'
 import { notifyError, notifySuccess } from '@/lib/notify'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, Textarea, statusTone } from '@/components/ui'
@@ -33,6 +34,9 @@ const channelSchema = z.object({
   provider: z
     .string()
     .refine((value) => channelProviderOptions.some((option) => option.value === value), 'Choose a supported channel provider'),
+  protocol: z
+    .string()
+    .refine((value) => channelProtocolOptions.some((option) => option.value === value), 'Choose a supported channel protocol'),
   base_url: z
     .string()
     .trim()
@@ -58,6 +62,7 @@ const emptyChannel: ChannelValues = {
   display_name: '',
   description: '',
   provider: 'openai',
+  protocol: 'openai',
   base_url: '',
   api_key: '',
   status: 'active',
@@ -101,6 +106,7 @@ export function ChannelManager(props: { apiBase: string }) {
         display_name: values.display_name,
         description: values.description,
         provider: values.provider,
+        protocol: values.protocol,
         base_url: values.base_url,
         api_key: values.api_key.trim(),
         status: values.status,
@@ -137,6 +143,7 @@ export function ChannelManager(props: { apiBase: string }) {
         display_name: channel.display_name,
         description: channel.description,
         provider: channelProviderOption(channel.provider).value,
+        protocol: channelProtocolOption(channel.protocol).value,
         base_url: channel.base_url,
         api_key: '',
         status: channel.status === 'active' ? 'disabled' : 'active',
@@ -183,6 +190,7 @@ export function ChannelManager(props: { apiBase: string }) {
       display_name: channel.display_name,
       description: channel.description,
       provider: channelProviderOption(channel.provider).value,
+      protocol: channelProtocolOption(channel.protocol).value,
       base_url: channel.base_url,
       api_key: '',
       status: channel.status,
@@ -266,7 +274,7 @@ export function ChannelManager(props: { apiBase: string }) {
                     </td>
                     <td className="px-5 py-3">
                       <span className="font-mono text-xs text-muted-foreground">•••• {channel.api_key_suffix}</span>
-                      <p className="text-xs text-muted-foreground">{t(channelProviderOption(channel.provider).label)}</p>
+                      <p className="text-xs text-muted-foreground">{t(channelProviderOption(channel.provider).label)} · {t(channelProtocolOption(channel.protocol).label)}</p>
                     </td>
                     <td className="px-5 py-3">
                       {(channel.models ?? []).length === 0 ? (
@@ -347,10 +355,17 @@ export function ChannelManager(props: { apiBase: string }) {
           <Field label={t('Description')} htmlFor="channel-description" error={form.formState.errors.description?.message ? t(form.formState.errors.description.message) : undefined}>
             <Textarea id="channel-description" rows={2} {...form.register('description')} />
           </Field>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-3">
             <Field label={t('Provider')} htmlFor="channel-provider" error={form.formState.errors.provider?.message ? t(form.formState.errors.provider.message) : undefined}>
               <Select id="channel-provider" {...form.register('provider')}>
                 {channelProviderOptions.map((option) => (
+                  <option key={option.value} value={option.value}>{t(option.label)}</option>
+                ))}
+              </Select>
+            </Field>
+            <Field label={t('Protocol')} htmlFor="channel-protocol" error={form.formState.errors.protocol?.message ? t(form.formState.errors.protocol.message) : undefined}>
+              <Select id="channel-protocol" {...form.register('protocol')}>
+                {channelProtocolOptions.map((option) => (
                   <option key={option.value} value={option.value}>{t(option.label)}</option>
                 ))}
               </Select>

@@ -81,6 +81,7 @@ type ChannelHealthView struct {
 	ChannelName        string                   `json:"channel_name"`
 	ChannelDisplayName string                   `json:"channel_display_name"`
 	Provider           string                   `json:"provider"`
+	Protocol           string                   `json:"protocol"`
 	ChannelStatus      string                   `json:"channel_status"`
 	ProbeEnabled       bool                     `json:"probe_enabled"`
 	Window             string                   `json:"window"`
@@ -470,6 +471,7 @@ func (s *Service) buildChannelHealthViews(channels []model.Channel, window strin
 			ChannelName:        channel.Name,
 			ChannelDisplayName: channel.DisplayName,
 			Provider:           channel.Provider,
+			Protocol:           model.ChannelProtocolOrDefault(channel.Protocol),
 			ChannelStatus:      channel.Status,
 			ProbeEnabled:       channel.ProbeEnabled,
 			Window:             window,

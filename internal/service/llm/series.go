@@ -60,6 +60,40 @@ func (s *Service) ListModelSeries(actor *model.User) ([]SeriesView, error) {
 	return views, nil
 }
 
+// ListPublicModelSeries returns the display series for the anonymous model
+// plaza. Counts include only active platform models served by active channels.
+func (s *Service) ListPublicModelSeries() ([]SeriesView, error) {
+	var series []model.ModelSeries
+	if err := s.db.Model(&model.ModelSeries{}).Order("sort_order ASC, id ASC").Find(&series).Error; err != nil {
+		return nil, err
+	}
+	counts := map[int64]int64{}
+	rows := []struct {
+		SeriesID int64
+		Total    int64
+	}{}
+	if err := s.db.Model(&model.Model{}).
+		Select("series_id, COUNT(*) AS total").
+		Where("scope = ? AND status = ?", model.ResourceScopePlatform, model.ResourceStatusActive).
+		Where(`EXISTS (
+			SELECT 1 FROM channel_models cm
+			JOIN channels c ON c.id = cm.channel_id
+			WHERE cm.model_id = models.id AND cm.status = ? AND c.status = ?
+		)`, model.ResourceStatusActive, model.ResourceStatusActive).
+		Where("series_id <> 0").
+		Group("series_id").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		counts[row.SeriesID] = row.Total
+	}
+	views := make([]SeriesView, 0, len(series))
+	for _, item := range series {
+		views = append(views, seriesView(&item, counts[item.ID]))
+	}
+	return views, nil
+}
+
 func (s *Service) CreateModelSeries(actor *model.User, input SeriesInput, meta common.RequestMeta) (*SeriesView, error) {
 	if _, _, err := adminScope(actor); err != nil {
 		return nil, err

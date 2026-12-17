@@ -50,7 +50,7 @@ func (s *Service) ImageWithRequest(ctx context.Context, channel *model.Channel, 
 		log.Printf("channel %d credential decrypt failed: %v", channel.ID, err)
 		return nil, common.ErrChannelCredential
 	}
-	imageAdaptor, err := adaptor.ImageFor(channel.Provider)
+	imageAdaptor, err := adaptor.ImageFor(model.ChannelProtocolOrDefault(channel.Protocol))
 	if err != nil {
 		return nil, err
 	}
