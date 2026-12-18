@@ -11,7 +11,7 @@ import (
 	"org-portal/internal/service/common"
 )
 
-const modelComparisonDefaultTokens = 1024
+const modelComparisonEstimateTokens = 1024
 
 // ModelComparisonInput describes one side-by-side request. Both models receive
 // the same prompt and output budget so latency and cost stay comparable.
@@ -20,6 +20,7 @@ type ModelComparisonInput struct {
 	ModelBID  int64
 	Prompt    string
 	MaxTokens int
+	Options   ChatOptions
 }
 
 type ModelComparisonModel struct {
@@ -74,11 +75,21 @@ func (s *Service) CompareModels(ctx context.Context, input ModelComparisonInput)
 		return nil, common.NewFieldError(400, "invalid_comparison_models", "Choose two different models", map[string]string{"models": "Choose two different models"})
 	}
 	maxTokens := input.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = modelComparisonDefaultTokens
+	if maxTokens < 0 {
+		return nil, common.NewFieldError(400, "invalid_comparison_tokens", "Max tokens must be between 1 and 200000", map[string]string{"max_tokens": "Use at most 200000 tokens"})
 	}
 	if maxTokens > maxRequestedOutputTokens {
 		return nil, common.NewFieldError(400, "invalid_comparison_tokens", "The output budget is too large", map[string]string{"max_tokens": "Use at most 200000 tokens"})
+	}
+	// Estimate with a bounded budget, but omit max_tokens upstream when the
+	// caller left it empty so each provider applies its own default.
+	estimateTokens := maxTokens
+	if estimateTokens == 0 {
+		estimateTokens = modelComparisonEstimateTokens
+	}
+	options, err := normalizeChatOptions(input.Options)
+	if err != nil {
+		return nil, err
 	}
 
 	targets := make([]comparisonTarget, 0, 2)
@@ -102,7 +113,7 @@ func (s *Service) CompareModels(ctx context.Context, input ModelComparisonInput)
 			defer wg.Done()
 			target := targets[index]
 			started := time.Now()
-			if err := s.AllowChannelModel(target.channel.ID, target.item, s.EstimateTokens(target.item, messages, maxTokens)); err != nil {
+			if err := s.AllowChannelModel(target.channel.ID, target.item, s.EstimateTokens(target.item, messages, estimateTokens)); err != nil {
 				run := ModelComparisonRun{
 					Model:         comparisonModelView(target.view),
 					LatencyMillis: time.Since(started).Milliseconds(),
@@ -111,7 +122,7 @@ func (s *Service) CompareModels(ctx context.Context, input ModelComparisonInput)
 				runs[index] = run
 				return
 			}
-			result, err := s.Chat(ctx, target.channel, target.item, messages, maxTokens)
+			result, err := s.Chat(ctx, target.channel, target.item, messages, maxTokens, options)
 			run := ModelComparisonRun{
 				Model:         comparisonModelView(target.view),
 				LatencyMillis: time.Since(started).Milliseconds(),

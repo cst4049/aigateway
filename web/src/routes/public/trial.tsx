@@ -63,7 +63,12 @@ export function ModelTrialPage(props: { modelId: number }) {
           <TrialChat
             description={t('Chat with {{name}}. No streaming, up to 2048 output tokens.', { name: model.data.display_name })}
             actions={<Badge tone="success">{t('Free trial')}</Badge>}
-            send={(messages) => api<ChatReply>('/public/trial/chat', { method: 'POST', body: { model_id: model.data.id, messages } })}
+            send={(messages, parameters) =>
+              api<ChatReply>('/public/trial/chat', {
+                method: 'POST',
+                body: { model_id: model.data.id, messages, ...parameters },
+              })
+            }
           />
         )}
       </div>

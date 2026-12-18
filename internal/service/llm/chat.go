@@ -448,14 +448,71 @@ func (s *Service) TrialModelForToken(token *model.APIToken, modelID int64) (*Cat
 	return &view, &item, channel, nil
 }
 
+// ChatOptions holds optional generation parameters for trial and comparison
+// calls. A nil field is left out of the upstream request so the provider
+// applies its own default.
+type ChatOptions struct {
+	Temperature      *float64 `json:"temperature,omitempty"`
+	TopP             *float64 `json:"top_p,omitempty"`
+	FrequencyPenalty *float64 `json:"frequency_penalty,omitempty"`
+	PresencePenalty  *float64 `json:"presence_penalty,omitempty"`
+	Seed             *int64   `json:"seed,omitempty"`
+}
+
+const (
+	maxChatTemperature = 2
+	maxChatPenalty     = 2
+	maxChatSeed        = 2147483647
+)
+
+func normalizeChatOptions(options ChatOptions) (ChatOptions, error) {
+	var normalized ChatOptions
+	if options.Temperature != nil {
+		value := *options.Temperature
+		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > maxChatTemperature {
+			return ChatOptions{}, common.NewFieldError(400, "invalid_temperature", "Temperature must be between 0 and 2", map[string]string{"temperature": "Use a value from 0 to 2"})
+		}
+		normalized.Temperature = &value
+	}
+	if options.TopP != nil {
+		value := *options.TopP
+		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 1 {
+			return ChatOptions{}, common.NewFieldError(400, "invalid_top_p", "Top P must be between 0 and 1", map[string]string{"top_p": "Use a value from 0 to 1"})
+		}
+		normalized.TopP = &value
+	}
+	if options.FrequencyPenalty != nil {
+		value := *options.FrequencyPenalty
+		if math.IsNaN(value) || math.IsInf(value, 0) || value < -maxChatPenalty || value > maxChatPenalty {
+			return ChatOptions{}, common.NewFieldError(400, "invalid_frequency_penalty", "Frequency penalty must be between -2 and 2", map[string]string{"frequency_penalty": "Use a value from -2 to 2"})
+		}
+		normalized.FrequencyPenalty = &value
+	}
+	if options.PresencePenalty != nil {
+		value := *options.PresencePenalty
+		if math.IsNaN(value) || math.IsInf(value, 0) || value < -maxChatPenalty || value > maxChatPenalty {
+			return ChatOptions{}, common.NewFieldError(400, "invalid_presence_penalty", "Presence penalty must be between -2 and 2", map[string]string{"presence_penalty": "Use a value from -2 to 2"})
+		}
+		normalized.PresencePenalty = &value
+	}
+	if options.Seed != nil {
+		value := *options.Seed
+		if value < 0 || value > maxChatSeed {
+			return ChatOptions{}, common.NewFieldError(400, "invalid_seed", "Seed must be a whole number between 0 and 2147483647", map[string]string{"seed": "Use a whole number from 0 to 2147483647"})
+		}
+		normalized.Seed = &value
+	}
+	return normalized, nil
+}
+
 // Chat relays a plain text conversation and is used by the trial console, the
 // health monitor and the probes. Gateway traffic uses ChatWithRequest or
 // ChatStream directly so the full OpenAI request shape is preserved.
-func (s *Service) Chat(ctx context.Context, channel *model.Channel, item *model.Model, messages []ChatMessage, requestedTokens int) (*ChatResult, error) {
+func (s *Service) Chat(ctx context.Context, channel *model.Channel, item *model.Model, messages []ChatMessage, requestedTokens int, options ChatOptions) (*ChatResult, error) {
 	if channel == nil || item == nil {
 		return nil, common.ErrModelUnavailable
 	}
-	request, err := chatRequest(item, messages, requestedTokens)
+	request, err := chatRequest(item, messages, requestedTokens, options)
 	if err != nil {
 		return nil, err
 	}
@@ -465,17 +522,32 @@ func (s *Service) Chat(ctx context.Context, channel *model.Channel, item *model.
 // chatRequest normalizes a plain conversation into the OpenAI request shape
 // used by trial calls. ChatRoute rewrites the model name for each candidate, so
 // the first model only supplies the output ceiling here.
-func chatRequest(item *model.Model, messages []ChatMessage, requestedTokens int) (*dto.GeneralOpenAIRequest, error) {
+func chatRequest(item *model.Model, messages []ChatMessage, requestedTokens int, options ChatOptions) (*dto.GeneralOpenAIRequest, error) {
 	normalized, err := normalizeChatMessages(messages)
 	if err != nil {
 		return nil, err
 	}
+	if requestedTokens < 0 || requestedTokens > maxRequestedOutputTokens {
+		return nil, common.NewFieldError(400, "invalid_max_tokens", "Max tokens must be between 1 and 200000", map[string]string{"max_tokens": "Use at most 200000 tokens"})
+	}
+	normalizedOptions, err := normalizeChatOptions(options)
+	if err != nil {
+		return nil, err
+	}
 	request := &dto.GeneralOpenAIRequest{
-		Model:    item.Name,
-		Messages: make([]dto.Message, 0, len(normalized)),
+		Model:            item.Name,
+		Messages:         make([]dto.Message, 0, len(normalized)),
+		Temperature:      normalizedOptions.Temperature,
+		TopP:             normalizedOptions.TopP,
+		FrequencyPenalty: normalizedOptions.FrequencyPenalty,
+		PresencePenalty:  normalizedOptions.PresencePenalty,
 	}
 	for _, message := range normalized {
 		request.Messages = append(request.Messages, dto.Message{Role: message.Role, Content: message.Content})
+	}
+	if normalizedOptions.Seed != nil {
+		seed := float64(*normalizedOptions.Seed)
+		request.Seed = &seed
 	}
 	if requestedTokens > 0 {
 		limit := uint(clampOutputTokens(item, requestedTokens))

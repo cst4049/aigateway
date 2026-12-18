@@ -186,6 +186,12 @@ const errorKeys: Record<string, string> = {
   invalid_comparison_models: 'Choose two different models to compare.',
   invalid_comparison_tokens: 'Choose an output budget of at most 200000 tokens.',
   invalid_model_comparison: 'Only text models can be compared.',
+  invalid_temperature: 'Temperature must be between 0 and 2',
+  invalid_top_p: 'Top P must be between 0 and 1',
+  invalid_frequency_penalty: 'Frequency penalty must be between -2 and 2',
+  invalid_presence_penalty: 'Presence penalty must be between -2 and 2',
+  invalid_seed: 'Seed must be a whole number between 0 and 2147483647',
+  invalid_max_tokens: 'Max tokens must be between 1 and 200000',
 }
 
 export function errorText(error: unknown): string {

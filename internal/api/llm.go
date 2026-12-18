@@ -139,6 +139,7 @@ func (a *App) handleTrialChat(c *gin.Context) {
 		RouteID   int64                 `json:"route_id"`
 		Messages  []service.ChatMessage `json:"messages"`
 		MaxTokens int                   `json:"max_tokens"`
+		service.ChatOptions
 	}
 	if !bindJSON(c, &req) {
 		return
@@ -187,7 +188,7 @@ func (a *App) handleTrialChat(c *gin.Context) {
 	var result *service.ChatResult
 	// ChatCandidates also fails over across the channels serving one model,
 	// so a trial keeps working when the first upstream is unavailable.
-	result, _, _, _, err := a.llm.ChatCandidates(c.Request.Context(), nil, items, req.Messages, req.MaxTokens)
+	result, _, _, _, err := a.llm.ChatCandidates(c.Request.Context(), nil, items, req.Messages, req.MaxTokens, req.ChatOptions)
 	if err != nil {
 		fail(c, err)
 		return
@@ -1564,6 +1565,7 @@ type trialChatRequest struct {
 	RouteID   int64                 `json:"route_id"`
 	Messages  []service.ChatMessage `json:"messages"`
 	MaxTokens int                   `json:"max_tokens"`
+	service.ChatOptions
 }
 
 // handleMyTrialChat runs the console trial with one of the caller's personal
@@ -1815,7 +1817,7 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 	var served *model.Model
 	var usedChannel *model.Channel
 	var attempts int
-	result, served, usedChannel, attempts, err = a.llm.ChatCandidates(c.Request.Context(), token, items, req.Messages, req.MaxTokens)
+	result, served, usedChannel, attempts, err = a.llm.ChatCandidates(c.Request.Context(), token, items, req.Messages, req.MaxTokens, req.ChatOptions)
 	if served == nil {
 		served = primary
 	}

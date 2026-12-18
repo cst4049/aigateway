@@ -24,6 +24,7 @@ type (
 	ChannelView            = llm.ChannelView
 	ChargePlan             = llm.ChargePlan
 	ChatMessage            = llm.ChatMessage
+	ChatOptions            = llm.ChatOptions
 	ChatResult             = llm.ChatResult
 	ChatStreamEmitter      = llm.ChatStreamEmitter
 	ChatUsage              = llm.ChatUsage

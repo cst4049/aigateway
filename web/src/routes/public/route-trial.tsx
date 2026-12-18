@@ -51,7 +51,12 @@ export function RouteTrialPage(props: { routeId: number }) {
             description={t('Chat with {{name}} through a smart route. No streaming, up to 2048 output tokens.', { name: route.data.display_name || route.data.name })}
             actions={<Badge tone="accent">{t('Smart route')}</Badge>}
             emptyHint={t('The gateway answers with the first available target model in this route.')}
-            send={(messages) => api<ChatReply>('/public/trial/chat', { method: 'POST', body: { route_id: route.data.id, messages } })}
+            send={(messages, parameters) =>
+              api<ChatReply>('/public/trial/chat', {
+                method: 'POST',
+                body: { route_id: route.data.id, messages, ...parameters },
+              })
+            }
           />
         )}
       </div>

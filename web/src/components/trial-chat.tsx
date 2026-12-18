@@ -6,7 +6,9 @@ import { useTranslation } from 'react-i18next'
 import { ArrowUp, LogIn, MessageSquare } from 'lucide-react'
 import { errorText } from '@/i18n'
 import type { ChatMessage, ChatReply } from '@/lib/types'
+import type { GenerationParameters } from '@/lib/trial-parameters'
 import { Button, Card, CardHeader, Spinner, Textarea } from '@/components/ui'
+import { TrialParameterPanel, useTrialParameters } from '@/components/trial-parameters'
 
 // TrialSignInRequired replaces the conversation when the administrator requires
 // an account for the free trial. The server enforces the same rule, so the
@@ -38,7 +40,7 @@ export function TrialSignInRequired() {
 // the endpoint payload, so a route and a model differ only in what they send.
 export function TrialChat(props: {
   description: string
-  send: (messages: ChatMessage[]) => Promise<ChatReply>
+  send: (messages: ChatMessage[], parameters: GenerationParameters) => Promise<ChatReply>
   actions?: ReactNode
   disabled?: boolean
   emptyHint?: string
@@ -47,9 +49,11 @@ export function TrialChat(props: {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [input, setInput] = useState('')
   const [usage, setUsage] = useState<ChatReply['usage'] | null>(null)
+  const parameters = useTrialParameters()
 
   const send = useMutation({
-    mutationFn: props.send,
+    mutationFn: (variables: { messages: ChatMessage[]; parameters: GenerationParameters }) =>
+      props.send(variables.messages, variables.parameters),
     onSuccess: (reply) => {
       setMessages((current) => [...current, { role: 'assistant', content: reply.content }])
       setUsage(reply.usage)
@@ -58,12 +62,12 @@ export function TrialChat(props: {
 
   function submit() {
     const content = input.trim()
-    if (!content || send.isPending || props.disabled) return
+    if (!content || send.isPending || props.disabled || parameters.hasErrors) return
     const next: ChatMessage[] = [...messages, { role: 'user', content }]
     setMessages(next)
     setInput('')
     setUsage(null)
-    send.mutate(next)
+    send.mutate({ messages: next, parameters: parameters.parameters })
   }
 
   return (
@@ -125,11 +129,12 @@ export function TrialChat(props: {
             placeholder={t('Ask the model anything…')}
             aria-label={t('Message')}
           />
+          <TrialParameterPanel state={parameters} disabled={send.isPending || props.disabled} className="mt-2" />
           <div className="mt-2 flex items-center justify-between gap-3">
             <p className="text-xs text-muted-foreground">
               {usage ? t('{{count}} tokens used', { count: usage.total_tokens }) : t('Enter to send, Shift+Enter for a new line')}
             </p>
-            <Button type="submit" size="sm" loading={send.isPending} disabled={props.disabled || !input.trim()}>
+            <Button type="submit" size="sm" loading={send.isPending} disabled={props.disabled || !input.trim() || parameters.hasErrors}>
               <ArrowUp className="size-4" aria-hidden="true" />
               {t('Send')}
             </Button>

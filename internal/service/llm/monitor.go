@@ -279,7 +279,7 @@ func (s *Service) probeModelChannel(ctx context.Context, modelID, channelID int6
 	probeCtx, cancel := context.WithTimeout(ctx, modelProbeTimeout)
 	defer cancel()
 	start := time.Now()
-	_, chatErr := s.Chat(probeCtx, &channel, &item, []ChatMessage{{Role: "user", Content: "ping"}}, 1)
+	_, chatErr := s.Chat(probeCtx, &channel, &item, []ChatMessage{{Role: "user", Content: "ping"}}, 1, ChatOptions{})
 	latency := time.Since(start).Milliseconds()
 	if ctx.Err() != nil {
 		return ctx.Err()

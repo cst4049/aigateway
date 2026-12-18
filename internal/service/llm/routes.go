@@ -295,11 +295,11 @@ func (s *Service) ChatRoute(ctx context.Context, token *model.APIToken, items []
 // which is how the trial pages run a smart route. token may be nil for the
 // public trial; the routed call then selects channels by the model's effective
 // routing strategy and has no billing side effects of its own.
-func (s *Service) ChatCandidates(ctx context.Context, token *model.APIToken, items []model.Model, messages []ChatMessage, requestedTokens int) (*ChatResult, *model.Model, *model.Channel, int, error) {
+func (s *Service) ChatCandidates(ctx context.Context, token *model.APIToken, items []model.Model, messages []ChatMessage, requestedTokens int, options ChatOptions) (*ChatResult, *model.Model, *model.Channel, int, error) {
 	if len(items) == 0 {
 		return nil, nil, nil, 0, common.ErrModelUnavailable
 	}
-	request, err := chatRequest(&items[0], messages, requestedTokens)
+	request, err := chatRequest(&items[0], messages, requestedTokens, options)
 	if err != nil {
 		return nil, nil, nil, 0, err
 	}

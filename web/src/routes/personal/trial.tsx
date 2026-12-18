@@ -277,13 +277,14 @@ function TrialWorkspace(props: {
                     ? t('The gateway tries the target models of this route in order until one answers.')
                     : t('The request is authorized by the selected API key and follows its rate limits and billing.')
                 }
-                send={(messages) =>
+                send={(messages, parameters) =>
                   api<ChatReply>(props.chatPath, {
                     method: 'POST',
                     body: {
                       token_id: token?.id,
                       ...(selected.kind === 'route' ? { route_id: selected.route.id } : { model_id: selected.model.id }),
                       messages,
+                      ...parameters,
                     },
                   })
                 }

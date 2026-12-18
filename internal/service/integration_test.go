@@ -676,7 +676,7 @@ func TestLLMPlatformChannelsAndTokens(t *testing.T) {
 	require.NoError(t, e.db.Model(&model.APIToken{}).Where("id = ?", throwaway.Token.ID).Count(&deletedCount).Error)
 	require.Zero(t, deletedCount)
 
-	result, err := e.llm.Chat(context.Background(), channel, item, []service.ChatMessage{{Role: "user", Content: "ping"}}, 64)
+	result, err := e.llm.Chat(context.Background(), channel, item, []service.ChatMessage{{Role: "user", Content: "ping"}}, 64, service.ChatOptions{})
 	require.NoError(t, err)
 	require.Equal(t, "pong", result.Content)
 	require.Equal(t, 4, result.Usage.TotalTokens)
@@ -784,7 +784,7 @@ func TestModelChannelLinksAndUniqueness(t *testing.T) {
 		require.Len(t, channel.Models, 1)
 	}
 
-	result, err := e.llm.Chat(context.Background(), routed, &model.Model{Name: "gpt-test"}, []service.ChatMessage{{Role: "user", Content: "ping"}}, 32)
+	result, err := e.llm.Chat(context.Background(), routed, &model.Model{Name: "gpt-test"}, []service.ChatMessage{{Role: "user", Content: "ping"}}, 32, service.ChatOptions{})
 	require.NoError(t, err)
 	require.Equal(t, "pong", result.Content)
 	require.Equal(t, "Bearer sk-primary", gotAuth)
@@ -1479,7 +1479,9 @@ func TestSmartRouteFallsBackAcrossTargets(t *testing.T) {
 		_, _ = io.WriteString(w, `{"error":{"message":"overloaded"}}`)
 	}))
 	defer failing.Close()
+	var healthyBody map[string]any
 	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&healthyBody)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"backup"}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}`)
 	}))
@@ -1553,6 +1555,9 @@ func TestSmartRouteFallsBackAcrossTargets(t *testing.T) {
 	require.Equal(t, 2, attempts)
 	require.Equal(t, "backup", result.Content)
 	require.Equal(t, service.ChatUsage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5}, result.Usage)
+	for _, key := range []string{"temperature", "top_p", "frequency_penalty", "presence_penalty", "seed", "max_tokens"} {
+		require.NotContains(t, healthyBody, key, "unset trial parameters stay absent")
+	}
 
 	// An alias stays distinct from catalog names and cannot repeat a target.
 	_, err = e.llm.CreateSmartRoute(e.platformAdmin, service.SmartRouteInput{
@@ -1589,12 +1594,29 @@ func TestSmartRouteFallsBackAcrossTargets(t *testing.T) {
 	_, _, err = e.llm.TrialRoute(restricted, route.ID)
 	requireCode(t, err, "model_not_found")
 
+	temperature := 0.3
+	topP := 0.85
+	frequencyPenalty := 0.2
+	presencePenalty := -0.4
+	seed := int64(42)
 	trialResult, trialServed, _, trialAttempts, err := e.llm.ChatCandidates(context.Background(), nil, trialItems,
-		[]service.ChatMessage{{Role: "user", Content: "ping"}}, 0)
+		[]service.ChatMessage{{Role: "user", Content: "ping"}}, 64, service.ChatOptions{
+			Temperature:      &temperature,
+			TopP:             &topP,
+			FrequencyPenalty: &frequencyPenalty,
+			PresencePenalty:  &presencePenalty,
+			Seed:             &seed,
+		})
 	require.NoError(t, err)
 	require.Equal(t, backup.ID, trialServed.ID, "a trial route falls back to its next target")
 	require.Equal(t, 2, trialAttempts)
 	require.Equal(t, "backup", trialResult.Content)
+	require.Equal(t, temperature, healthyBody["temperature"])
+	require.Equal(t, topP, healthyBody["top_p"])
+	require.Equal(t, frequencyPenalty, healthyBody["frequency_penalty"])
+	require.Equal(t, presencePenalty, healthyBody["presence_penalty"])
+	require.Equal(t, float64(seed), healthyBody["seed"])
+	require.Equal(t, float64(64), healthyBody["max_tokens"])
 
 	_, err = e.llm.CatalogRoute(route.ID + 1000)
 	requireCode(t, err, "model_not_found")
@@ -2287,15 +2309,17 @@ func TestBillingModesChargeUsageUnits(t *testing.T) {
 func TestModelComparison(t *testing.T) {
 	e := setupEnv(t)
 
-	upstream := func(answer string) *httptest.Server {
+	var firstBody, secondBody map[string]any
+	upstream := func(answer string, body *map[string]any) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(body)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"model":"`+answer+`","choices":[{"message":{"role":"assistant","content":"`+answer+`"}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`)
 		}))
 	}
-	firstUpstream := upstream("first answer")
+	firstUpstream := upstream("first answer", &firstBody)
 	defer firstUpstream.Close()
-	secondUpstream := upstream("second answer")
+	secondUpstream := upstream("second answer", &secondBody)
 	defer secondUpstream.Close()
 
 	firstChannel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
@@ -2326,7 +2350,7 @@ func TestModelComparison(t *testing.T) {
 	linkModels(t, e, secondChannel, secondModel.ID)
 
 	result, err := e.llm.CompareModels(context.Background(), service.ModelComparisonInput{
-		ModelAID: firstModel.ID, ModelBID: secondModel.ID, Prompt: "compare this", MaxTokens: 64,
+		ModelAID: firstModel.ID, ModelBID: secondModel.ID, Prompt: "compare this",
 	})
 	require.NoError(t, err)
 	require.Len(t, result.Runs, 2)
@@ -2339,6 +2363,47 @@ func TestModelComparison(t *testing.T) {
 	require.Equal(t, firstModel.ID, result.RecommendedModelID)
 	require.NotEmpty(t, result.Recommendation)
 	require.Empty(t, result.Runs[0].ErrorCode)
+	for _, key := range []string{"temperature", "top_p", "frequency_penalty", "presence_penalty", "seed", "max_tokens"} {
+		require.NotContains(t, firstBody, key, "unset comparison parameters stay absent")
+	}
+
+	temperature := 0.2
+	topP := 0.8
+	frequencyPenalty := 0.1
+	presencePenalty := -0.2
+	seed := int64(7)
+	result, err = e.llm.CompareModels(context.Background(), service.ModelComparisonInput{
+		ModelAID: firstModel.ID, ModelBID: secondModel.ID, Prompt: "compare this", MaxTokens: 128,
+		Options: service.ChatOptions{
+			Temperature:      &temperature,
+			TopP:             &topP,
+			FrequencyPenalty: &frequencyPenalty,
+			PresencePenalty:  &presencePenalty,
+			Seed:             &seed,
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, result.Runs, 2)
+	for _, body := range []map[string]any{firstBody, secondBody} {
+		require.Equal(t, temperature, body["temperature"])
+		require.Equal(t, topP, body["top_p"])
+		require.Equal(t, frequencyPenalty, body["frequency_penalty"])
+		require.Equal(t, presencePenalty, body["presence_penalty"])
+		require.Equal(t, float64(seed), body["seed"])
+		require.Equal(t, float64(128), body["max_tokens"])
+	}
+
+	invalidTemperature := 2.5
+	_, err = e.llm.CompareModels(context.Background(), service.ModelComparisonInput{
+		ModelAID: firstModel.ID, ModelBID: secondModel.ID, Prompt: "compare this",
+		Options: service.ChatOptions{Temperature: &invalidTemperature},
+	})
+	requireCode(t, err, "invalid_temperature")
+
+	_, err = e.llm.CompareModels(context.Background(), service.ModelComparisonInput{
+		ModelAID: firstModel.ID, ModelBID: secondModel.ID, Prompt: "compare this", MaxTokens: 200001,
+	})
+	requireCode(t, err, "invalid_comparison_tokens")
 
 	_, err = e.llm.CompareModels(context.Background(), service.ModelComparisonInput{
 		ModelAID: firstModel.ID, ModelBID: firstModel.ID, Prompt: "compare this",
@@ -2718,7 +2783,7 @@ func TestChatRejectsUndecryptableChannelCredential(t *testing.T) {
 	}
 	item := &model.Model{Name: "test-model", Status: model.ResourceStatusActive}
 
-	_, err = svc.Chat(context.Background(), channel, item, []service.ChatMessage{{Role: "user", Content: "hi"}}, 16)
+	_, err = svc.Chat(context.Background(), channel, item, []service.ChatMessage{{Role: "user", Content: "hi"}}, 16, service.ChatOptions{})
 	requireCode(t, err, "channel_credential_invalid")
 }
 
@@ -2761,7 +2826,7 @@ func TestAnthropicChannelChatAndCallLog(t *testing.T) {
 		{Role: "system", Content: "Be brief"},
 		{Role: "user", Content: "hi"},
 		{Role: "user", Content: "again"},
-	}, 32)
+	}, 32, service.ChatOptions{})
 	require.NoError(t, err)
 	require.Equal(t, "/v1/messages", gotPath)
 	require.Equal(t, "sk-ant-test", gotKey)
@@ -4431,7 +4496,7 @@ func TestAlertRulesAndCallStatuses(t *testing.T) {
 	token := &model.APIToken{ID: 4200, UserID: e.platformAdmin.ID, Status: model.TokenStatusActive}
 	item, selectedChannel, err := e.llm.ResolveTokenModel(token, "alert-status-model")
 	require.NoError(t, err)
-	_, chatErr := e.llm.Chat(context.Background(), selectedChannel, item, []service.ChatMessage{{Role: "user", Content: "hi"}}, 16)
+	_, chatErr := e.llm.Chat(context.Background(), selectedChannel, item, []service.ChatMessage{{Role: "user", Content: "hi"}}, 16, service.ChatOptions{})
 	require.Error(t, chatErr)
 	var upstreamErr *service.Error
 	require.ErrorAs(t, chatErr, &upstreamErr)

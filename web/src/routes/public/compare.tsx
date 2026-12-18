@@ -27,6 +27,7 @@ import {
   Textarea,
 } from '@/components/ui'
 import { TrialSignInRequired } from '@/components/trial-chat'
+import { TrialParameterPanel, useTrialParameters } from '@/components/trial-parameters'
 
 // PublicModelComparisonPage lets visitors compare two platform text models
 // under the same rules as the single-model trial. The server decides whether a
@@ -37,6 +38,7 @@ export function PublicModelComparisonPage() {
   const [firstModelID, setFirstModelID] = useState(0)
   const [secondModelID, setSecondModelID] = useState(0)
   const [prompt, setPrompt] = useState('')
+  const parameters = useTrialParameters()
 
   const models = useQuery({
     queryKey: queryKeys.catalog,
@@ -52,7 +54,12 @@ export function PublicModelComparisonPage() {
   const second = textModels.find((item) => item.id === secondModel)
   const sameModel = firstModel !== 0 && firstModel === secondModel
   const canSubmit =
-    textModels.length > 1 && firstModel !== 0 && secondModel !== 0 && !sameModel && prompt.trim().length > 0
+    textModels.length > 1 &&
+    firstModel !== 0 &&
+    secondModel !== 0 &&
+    !sameModel &&
+    prompt.trim().length > 0 &&
+    !parameters.hasErrors
   const signInRequired = Boolean(session.data?.trial_require_login) && !session.data?.authenticated
 
   const compare = useMutation({
@@ -63,7 +70,7 @@ export function PublicModelComparisonPage() {
           model_a_id: firstModel,
           model_b_id: secondModel,
           prompt: prompt.trim(),
-          max_tokens: 1024,
+          ...parameters.parameters,
         },
       }),
   })
@@ -106,7 +113,7 @@ export function PublicModelComparisonPage() {
         <Card>
           <CardHeader
             title={t('Ask a question')}
-            description={t('The same question and output budget are sent to both models below. Responses are not streamed.')}
+            description={t('The same question and generation parameters are sent to both models below. Responses are not streamed.')}
           />
           <CardBody>
             <form
@@ -130,6 +137,8 @@ export function PublicModelComparisonPage() {
                   placeholder={t('Ask a question to compare the two models…')}
                 />
               </Field>
+
+              <TrialParameterPanel state={parameters} disabled={compare.isPending} />
 
               {compare.isError ? <p className="text-sm text-danger">{errorText(compare.error)}</p> : null}
 

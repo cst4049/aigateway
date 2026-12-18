@@ -25,6 +25,7 @@ func (a *App) handleTrialModelComparison(c *gin.Context) {
 		ModelBID  int64  `json:"model_b_id"`
 		Prompt    string `json:"prompt"`
 		MaxTokens int    `json:"max_tokens"`
+		service.ChatOptions
 	}
 	if !bindJSON(c, &req) {
 		return
@@ -63,6 +64,7 @@ func (a *App) handleTrialModelComparison(c *gin.Context) {
 		ModelBID:  req.ModelBID,
 		Prompt:    req.Prompt,
 		MaxTokens: req.MaxTokens,
+		Options:   req.ChatOptions,
 	})
 	if err != nil {
 		fail(c, err)
