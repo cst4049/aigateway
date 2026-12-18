@@ -3264,6 +3264,89 @@ func TestOpenAIStreamingChatConvertsAndAggregatesUsage(t *testing.T) {
 	require.Equal(t, 1, usageChunks, "the upstream usage chunk is forwarded exactly once")
 }
 
+// ChatCandidatesStream is the trial streaming path: it accepts a nil token for
+// the public trial, forwards optional generation parameters and keeps streamed
+// usage for the caller.
+func TestTrialChatStreamCandidates(t *testing.T) {
+	e := setupEnv(t)
+
+	var gotBody map[string]any
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, ok := w.(http.Flusher)
+		require.True(t, ok)
+		for _, line := range []string{
+			`data: {"id":"chatcmpl-trial","object":"chat.completion.chunk","created":1,"model":"trial-stream","choices":[{"index":0,"delta":{"role":"assistant","content":"Hel"}}]}`,
+			``,
+			`data: {"id":"chatcmpl-trial","object":"chat.completion.chunk","created":1,"model":"trial-stream","choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":"stop"}]}`,
+			``,
+			`data: {"id":"chatcmpl-trial","object":"chat.completion.chunk","created":1,"model":"trial-stream","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`,
+			``,
+			`data: [DONE]`,
+			``,
+		} {
+			_, _ = io.WriteString(w, line+"\n")
+			flusher.Flush()
+		}
+	}))
+	defer upstream.Close()
+
+	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "Trial stream upstream", Provider: "openai", BaseURL: upstream.URL + "/v1", APIKey: "sk-trial-stream", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	created, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "trial-stream", DisplayName: "Trial Stream",
+		InputPrice: 1, OutputPrice: 2, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	linkModels(t, e, channel, created.ID)
+	var storedModel model.Model
+	require.NoError(t, e.db.First(&storedModel, created.ID).Error)
+
+	temperature := 0.4
+	var emitted [][]byte
+	result, served, _, attempts, err := e.llm.ChatCandidatesStream(
+		context.Background(),
+		nil,
+		[]model.Model{storedModel},
+		[]service.ChatMessage{{Role: "user", Content: "ping"}},
+		0,
+		service.ChatOptions{Temperature: &temperature},
+		func(payload []byte) error {
+			emitted = append(emitted, append([]byte(nil), payload...))
+			return nil
+		},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, served)
+	require.Equal(t, 1, attempts)
+	require.Equal(t, true, gotBody["stream"])
+	streamOptions, ok := gotBody["stream_options"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, true, streamOptions["include_usage"])
+	require.Equal(t, temperature, gotBody["temperature"])
+	require.NotContains(t, gotBody, "max_tokens", "unset trial parameters stay absent")
+	require.Equal(t, "Hello", result.Content)
+	require.Equal(t, service.ChatUsage{PromptTokens: 5, CompletionTokens: 2, TotalTokens: 7}, result.Usage)
+
+	chunks := collectStreamChunks(t, emitted)
+	require.Equal(t, "Hello", streamChunkContent(t, chunks))
+
+	invalidTemperature := 2.5
+	_, _, _, _, err = e.llm.ChatCandidatesStream(
+		context.Background(),
+		nil,
+		[]model.Model{storedModel},
+		[]service.ChatMessage{{Role: "user", Content: "ping"}},
+		0,
+		service.ChatOptions{Temperature: &invalidTemperature},
+		func([]byte) error { return nil },
+	)
+	requireCode(t, err, "invalid_temperature")
+}
+
 // Claude streaming events are converted into OpenAI chunks and the Claude
 // input/output token counts are aggregated for billing.
 func TestClaudeStreamingChatConvertsAndAggregatesUsage(t *testing.T) {

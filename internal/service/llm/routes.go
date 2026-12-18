@@ -306,6 +306,20 @@ func (s *Service) ChatCandidates(ctx context.Context, token *model.APIToken, ite
 	return s.ChatRoute(ctx, token, items, request)
 }
 
+// ChatCandidatesStream relays a plain conversation over ordered candidate
+// models as a stream, which is how the single-model and route trials stream
+// answers. token may be nil for the public trial.
+func (s *Service) ChatCandidatesStream(ctx context.Context, token *model.APIToken, items []model.Model, messages []ChatMessage, requestedTokens int, options ChatOptions, emit ChatStreamEmitter) (*ChatResult, *model.Model, *model.Channel, int, error) {
+	if len(items) == 0 || emit == nil {
+		return nil, nil, nil, 0, common.ErrModelUnavailable
+	}
+	request, err := chatRequestWithStream(&items[0], messages, requestedTokens, options, true)
+	if err != nil {
+		return nil, nil, nil, 0, err
+	}
+	return s.ChatRouteStream(ctx, token, items, request, emit)
+}
+
 // ChatRouteStream tries the candidate models in order and forwards the first
 // usable stream. Within a model it tries every active channel in the resolved
 // routing order. Once any chunk has been handed to emit the response is
@@ -313,7 +327,7 @@ func (s *Service) ChatCandidates(ctx context.Context, token *model.APIToken, ite
 // attempt that already produced usage is also returned because it must be
 // settled, never retried.
 func (s *Service) ChatRouteStream(ctx context.Context, token *model.APIToken, items []model.Model, req *dto.GeneralOpenAIRequest, emit ChatStreamEmitter) (*ChatResult, *model.Model, *model.Channel, int, error) {
-	if token == nil || req == nil || emit == nil || len(items) == 0 {
+	if req == nil || emit == nil || len(items) == 0 {
 		return nil, nil, nil, 0, common.ErrModelUnavailable
 	}
 	attempts := 0

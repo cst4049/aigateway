@@ -3,9 +3,10 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, ArrowLeftRight, Boxes, Sparkles } from 'lucide-react'
 import { api } from '@/lib/api'
+import { sendTrialChat } from '@/lib/chat-stream'
 import { queryKeys, usePublicSession } from '@/lib/queries'
 import { billingModeLabel, formatCompactNumber, formatPrice, modelTypeLabel } from '@/lib/format'
-import type { CatalogModel, ChatReply, ImageReply } from '@/lib/types'
+import type { CatalogModel, ImageReply } from '@/lib/types'
 import { Badge, Button, Card, CardBody, EmptyState, Spinner } from '@/components/ui'
 import { ModelHealthPanel } from '@/components/model-health'
 import { TrialChat, TrialSignInRequired } from '@/components/trial-chat'
@@ -61,13 +62,10 @@ export function ModelTrialPage(props: { modelId: number }) {
           />
         ) : (
           <TrialChat
-            description={t('Chat with {{name}}. No streaming, up to 2048 output tokens.', { name: model.data.display_name })}
+            description={t('Chat with {{name}}. Supports streaming, up to 2048 output tokens.', { name: model.data.display_name })}
             actions={<Badge tone="success">{t('Free trial')}</Badge>}
-            send={(messages, parameters) =>
-              api<ChatReply>('/public/trial/chat', {
-                method: 'POST',
-                body: { model_id: model.data.id, messages, ...parameters },
-              })
+            send={(messages, parameters, options) =>
+              sendTrialChat('/public/trial/chat', { model_id: model.data.id, messages, ...parameters }, options)
             }
           />
         )}
@@ -170,7 +168,7 @@ function ModelSummary(props: { model: CatalogModel }) {
 
         <p className="flex items-start gap-2 text-xs text-muted-foreground">
           <Sparkles className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          {t('Trial calls are free and rate limited. Responses are generated without streaming.')}
+          {t('Trial calls are free and rate limited. Responses can be streamed in real time.')}
         </p>
       </CardBody>
     </Card>

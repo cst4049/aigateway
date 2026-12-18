@@ -4,11 +4,12 @@ import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { Key, Sparkles, Terminal } from 'lucide-react'
 import { api } from '@/lib/api'
+import { sendTrialChat } from '@/lib/chat-stream'
 import { queryKeys } from '@/lib/queries'
 import { errorText } from '@/i18n'
 import { billingModeLabel, formatPrice, modelTypeLabel } from '@/lib/format'
 import { smartRouteStrategyLabelKey } from '@/lib/routing'
-import type { APIToken, CatalogModel, CatalogRoute, ChatReply, ImageReply } from '@/lib/types'
+import type { APIToken, CatalogModel, CatalogRoute, ImageReply } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, CopyButton, EmptyState, PageHeader, Select, Spinner } from '@/components/ui'
 import { TrialChat } from '@/components/trial-chat'
 import { TrialImage } from '@/components/trial-image'
@@ -277,16 +278,17 @@ function TrialWorkspace(props: {
                     ? t('The gateway tries the target models of this route in order until one answers.')
                     : t('The request is authorized by the selected API key and follows its rate limits and billing.')
                 }
-                send={(messages, parameters) =>
-                  api<ChatReply>(props.chatPath, {
-                    method: 'POST',
-                    body: {
+                send={(messages, parameters, options) =>
+                  sendTrialChat(
+                    props.chatPath,
+                    {
                       token_id: token?.id,
                       ...(selected.kind === 'route' ? { route_id: selected.route.id } : { model_id: selected.model.id }),
                       messages,
                       ...parameters,
                     },
-                  })
+                    options,
+                  )
                 }
               />
             )}

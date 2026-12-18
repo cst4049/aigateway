@@ -523,6 +523,13 @@ func (s *Service) Chat(ctx context.Context, channel *model.Channel, item *model.
 // used by trial calls. ChatRoute rewrites the model name for each candidate, so
 // the first model only supplies the output ceiling here.
 func chatRequest(item *model.Model, messages []ChatMessage, requestedTokens int, options ChatOptions) (*dto.GeneralOpenAIRequest, error) {
+	return chatRequestWithStream(item, messages, requestedTokens, options, false)
+}
+
+// chatRequestWithStream builds the trial request shape. Streaming asks the
+// provider for a usage chunk too, so the trial can still report token usage
+// after the response has been streamed to the browser.
+func chatRequestWithStream(item *model.Model, messages []ChatMessage, requestedTokens int, options ChatOptions, stream bool) (*dto.GeneralOpenAIRequest, error) {
 	normalized, err := normalizeChatMessages(messages)
 	if err != nil {
 		return nil, err
@@ -552,6 +559,10 @@ func chatRequest(item *model.Model, messages []ChatMessage, requestedTokens int,
 	if requestedTokens > 0 {
 		limit := uint(clampOutputTokens(item, requestedTokens))
 		request.MaxTokens = &limit
+	}
+	if stream {
+		request.Stream = new(true)
+		request.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
 	}
 	return request, nil
 }

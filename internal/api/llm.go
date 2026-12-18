@@ -139,6 +139,7 @@ func (a *App) handleTrialChat(c *gin.Context) {
 		RouteID   int64                 `json:"route_id"`
 		Messages  []service.ChatMessage `json:"messages"`
 		MaxTokens int                   `json:"max_tokens"`
+		Stream    bool                  `json:"stream"`
 		service.ChatOptions
 	}
 	if !bindJSON(c, &req) {
@@ -184,6 +185,22 @@ func (a *App) handleTrialChat(c *gin.Context) {
 		if !a.trialAllowed(c, "trial:rpm:"+clientIP, "trial:day:"+clientIP) {
 			return
 		}
+	}
+	if req.Stream {
+		stream := &eventStream{c: c}
+		emit := stream.emit
+		_, _, _, _, streamErr := a.llm.ChatCandidatesStream(c.Request.Context(), nil, items, req.Messages, req.MaxTokens, req.ChatOptions, emit)
+		if streamErr != nil {
+			if stream.started {
+				_ = emitErrorEvent(emit, streamErr)
+				_ = emitDone(c, emit)
+			} else {
+				fail(c, streamErr)
+			}
+			return
+		}
+		_ = emitDone(c, emit)
+		return
 	}
 	var result *service.ChatResult
 	// ChatCandidates also fails over across the channels serving one model,
@@ -1565,6 +1582,7 @@ type trialChatRequest struct {
 	RouteID   int64                 `json:"route_id"`
 	Messages  []service.ChatMessage `json:"messages"`
 	MaxTokens int                   `json:"max_tokens"`
+	Stream    bool                  `json:"stream"`
 	service.ChatOptions
 }
 
@@ -1741,13 +1759,14 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 		fail(c, service.NewError(400, "invalid_request", "Choose a model or a smart route, not both"))
 		return
 	}
+	stream := req.Stream
 	var payloadResult *service.ChatResult
 	var payloadErr error
 	defer func() {
 		if !a.settings.StoreRequestPayloads() {
 			return
 		}
-		a.saveUsagePayload(requestID, string(raw), payloadOutput(payloadResult, payloadErr, false), false)
+		a.saveUsagePayload(requestID, string(raw), payloadOutput(payloadResult, payloadErr, stream), stream)
 	}()
 	token, err := resolve(&req)
 	if err != nil {
@@ -1758,7 +1777,7 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 	begin := time.Now()
 	if !a.limiter.Allow(trialLimitKey, a.cfg.ChatRPM, time.Minute) {
 		payloadErr = service.ErrRateLimited
-		trace := requestTrace(c, requestID, nil, false)
+		trace := requestTrace(c, requestID, nil, stream)
 		trace.HTTPStatus = http.StatusTooManyRequests
 		_ = a.llm.RecordRejectedTrace(token, "", "rate_limited", trace)
 		fail(c, payloadErr)
@@ -1771,7 +1790,7 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 		resolved, view, resolveErr := a.llm.TrialRoute(token, req.RouteID)
 		if resolveErr != nil {
 			payloadErr = resolveErr
-			trace := requestTrace(c, requestID, nil, false)
+			trace := requestTrace(c, requestID, nil, stream)
 			trace.HTTPStatus = serviceErrorStatus(resolveErr, http.StatusNotFound)
 			_ = a.llm.RecordRejectedTrace(token, "", serviceErrorCode(resolveErr, "model_not_found"), trace)
 			fail(c, resolveErr)
@@ -1783,7 +1802,7 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 		_, resolvedItem, resolvedChannel, resolveErr := a.llm.TrialModelForToken(token, req.ModelID)
 		if resolveErr != nil {
 			payloadErr = resolveErr
-			trace := requestTrace(c, requestID, nil, false)
+			trace := requestTrace(c, requestID, nil, stream)
 			trace.HTTPStatus = serviceErrorStatus(resolveErr, http.StatusNotFound)
 			_ = a.llm.RecordRejectedTrace(token, "", serviceErrorCode(resolveErr, "model_not_found"), trace)
 			fail(c, resolveErr)
@@ -1801,7 +1820,7 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 	for i := 1; i < len(items); i++ {
 		estimate = max(estimate, a.llm.EstimateCostMicros(&items[i], req.Messages, req.MaxTokens))
 	}
-	trace := requestTrace(c, requestID, channel, false)
+	trace := requestTrace(c, requestID, channel, stream)
 	trace.RequestedModel = routeName
 	plan, err := a.llm.CheckCall(token, primary, estimate, promptTokens)
 	if err != nil {
@@ -1813,6 +1832,10 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 		return
 	}
 	start := time.Now()
+	if stream {
+		a.serveTrialChatStream(c, token, plan, items, primary, routeName, &req, requestID, start, &payloadResult, &payloadErr)
+		return
+	}
 	var result *service.ChatResult
 	var served *model.Model
 	var usedChannel *model.Channel
@@ -1846,6 +1869,62 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 		return
 	}
 	respond(c, http.StatusOK, result)
+}
+
+// serveTrialChatStream relays a console trial conversation as SSE and settles
+// the charge once the stream ends. Tokens produced before a client disconnect
+// or upstream failure are still billed, matching the data-plane stream path.
+func (a *App) serveTrialChatStream(c *gin.Context, token *model.APIToken, plan *service.ChargePlan, items []model.Model, primary *model.Model, routeName string, req *trialChatRequest, requestID string, start time.Time, payloadResult **service.ChatResult, payloadErr *error) {
+	stream := &eventStream{c: c}
+	emit := stream.emit
+	result, served, usedChannel, attempts, err := a.llm.ChatCandidatesStream(c.Request.Context(), token, items, req.Messages, req.MaxTokens, req.ChatOptions, emit)
+	if served == nil {
+		served = primary
+	}
+	*payloadResult = result
+	*payloadErr = err
+	trace := requestTrace(c, requestID, usedChannel, true)
+	trace.RequestedModel = routeName
+	trace.RoutingAttempts = attempts
+	trace.LatencyMillis = time.Since(start).Milliseconds()
+	trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadGateway)
+	trace.UpstreamStatus = serviceUpstreamStatus(err)
+	trace.UpstreamRequestID = serviceUpstreamRequestID(err)
+	if result != nil && result.UpstreamRequestID != "" {
+		trace.UpstreamRequestID = result.UpstreamRequestID
+	}
+	if err != nil {
+		if result != nil && !result.Usage.Empty() {
+			trace.HTTPStatus = http.StatusOK
+			trace.UpstreamStatus = result.UpstreamStatus
+			if settleErr := a.llm.SettleCharge(token, plan, served, result.Usage, trace); settleErr != nil {
+				*payloadErr = settleErr
+				_ = a.llm.RecordFailedCall(token, plan, served, trace, serviceErrorCode(settleErr, "settle_failed"))
+			}
+		} else {
+			_ = a.llm.RecordFailedCall(token, plan, served, trace, serviceErrorCode(err, "upstream_error"))
+		}
+		if stream.started {
+			_ = emitErrorEvent(emit, err)
+			_ = emitDone(c, emit)
+		} else {
+			fail(c, err)
+		}
+		return
+	}
+	trace.HTTPStatus = http.StatusOK
+	trace.UpstreamStatus = result.UpstreamStatus
+	if err := a.llm.SettleCharge(token, plan, served, result.Usage, trace); err != nil {
+		*payloadErr = err
+		if stream.started {
+			_ = emitErrorEvent(emit, err)
+			_ = emitDone(c, emit)
+		} else {
+			fail(c, err)
+		}
+		return
+	}
+	_ = emitDone(c, emit)
 }
 
 // --- Organization quota and member allowances ----------------------------

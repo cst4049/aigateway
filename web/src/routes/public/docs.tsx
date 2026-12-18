@@ -57,7 +57,7 @@ export function DocsPage() {
         <CardBody className="space-y-3 text-sm leading-6 text-muted-foreground">
           <p>{t('Every trial call and every model comparison is charged against the same per-minute and daily limits.')}</p>
           <p>{t('A comparison sends the question to two models, so it consumes two trial calls.')}</p>
-          <p>{t('Trial responses are generated without streaming. Sign in when the administrator requires it.')}</p>
+          <p>{t('Trial chat responses can be streamed in real time. Sign in when the administrator requires it.')}</p>
         </CardBody>
       </Card>
 

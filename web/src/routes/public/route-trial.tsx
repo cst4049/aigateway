@@ -3,9 +3,10 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, Boxes, ShieldCheck, Sparkles } from 'lucide-react'
 import { api } from '@/lib/api'
+import { sendTrialChat } from '@/lib/chat-stream'
 import { queryKeys, usePublicSession } from '@/lib/queries'
 import { smartRouteStrategyLabelKey } from '@/lib/routing'
-import type { CatalogRoute, ChatReply } from '@/lib/types'
+import type { CatalogRoute } from '@/lib/types'
 import { Badge, Button, Card, CardBody, EmptyState, Spinner } from '@/components/ui'
 import { TrialChat, TrialSignInRequired } from '@/components/trial-chat'
 
@@ -48,14 +49,11 @@ export function RouteTrialPage(props: { routeId: number }) {
           <TrialSignInRequired />
         ) : (
           <TrialChat
-            description={t('Chat with {{name}} through a smart route. No streaming, up to 2048 output tokens.', { name: route.data.display_name || route.data.name })}
+            description={t('Chat with {{name}} through a smart route. Supports streaming, up to 2048 output tokens.', { name: route.data.display_name || route.data.name })}
             actions={<Badge tone="accent">{t('Smart route')}</Badge>}
             emptyHint={t('The gateway answers with the first available target model in this route.')}
-            send={(messages, parameters) =>
-              api<ChatReply>('/public/trial/chat', {
-                method: 'POST',
-                body: { route_id: route.data.id, messages, ...parameters },
-              })
+            send={(messages, parameters, options) =>
+              sendTrialChat('/public/trial/chat', { route_id: route.data.id, messages, ...parameters }, options)
             }
           />
         )}
@@ -110,7 +108,7 @@ function RouteSummary(props: { route: CatalogRoute }) {
 
         <p className="flex items-start gap-2 text-xs text-muted-foreground">
           <Sparkles className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          {t('Trial calls are free and rate limited. Responses are generated without streaming.')}
+          {t('Trial calls are free and rate limited. Responses can be streamed in real time.')}
         </p>
       </CardBody>
     </Card>
