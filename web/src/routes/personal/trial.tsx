@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { Key, Sparkles, Terminal } from 'lucide-react'
 import { api } from '@/lib/api'
 import { sendTrialChat } from '@/lib/chat-stream'
+import { emptyTrialRequestPreview, type TrialRequestPreview } from '@/lib/trial-code'
 import { queryKeys } from '@/lib/queries'
 import { errorText } from '@/i18n'
 import { billingModeLabel, formatPrice, modelTypeLabel } from '@/lib/format'
@@ -13,6 +14,7 @@ import type { APIToken, CatalogModel, CatalogRoute, ImageReply } from '@/lib/typ
 import { Badge, Button, Card, CardBody, CardHeader, CopyButton, EmptyState, PageHeader, Select, Spinner } from '@/components/ui'
 import { TrialChat } from '@/components/trial-chat'
 import { TrialImage } from '@/components/trial-image'
+import { TrialCodeSnippets } from '@/components/trial-snippets'
 import { cn } from '@/lib/utils'
 
 type SnippetLanguage = 'curl' | 'python'
@@ -181,14 +183,21 @@ function TrialWorkspace(props: {
   const choices = useMemo(() => choicesForToken(props.models, props.routes, token), [props.models, props.routes, token])
   const [selectedKey, setSelectedKey] = useState(() => (choices[0] ? choiceKey(choices[0]) : ''))
   const selected = choices.find((choice) => choiceKey(choice) === selectedKey) ?? choices[0]
+  const [preview, setPreview] = useState<TrialRequestPreview>(emptyTrialRequestPreview)
 
   function chooseToken(nextId: number) {
     setTokenId(nextId)
+    setPreview(emptyTrialRequestPreview)
     const nextToken = props.tokens.find((item) => item.id === nextId)
     const permitted = choicesForToken(props.models, props.routes, nextToken)
     if (!permitted.some((choice) => choiceKey(choice) === selectedKey)) {
       setSelectedKey(permitted[0] ? choiceKey(permitted[0]) : '')
     }
+  }
+
+  function chooseSelected(nextKey: string) {
+    setSelectedKey(nextKey)
+    setPreview(emptyTrialRequestPreview)
   }
 
   return (
@@ -207,7 +216,7 @@ function TrialWorkspace(props: {
         </label>
         <label className="text-sm font-medium">
           <span className="mb-1.5 block">{t('Model or smart route')}</span>
-          <Select value={selected ? choiceKey(selected) : ''} onChange={(event) => setSelectedKey(event.target.value)} disabled={choices.length === 0}>
+          <Select value={selected ? choiceKey(selected) : ''} onChange={(event) => chooseSelected(event.target.value)} disabled={choices.length === 0}>
             {choices.map((choice) => (
               <option key={choiceKey(choice)} value={choiceKey(choice)}>
                 {choice.kind === 'route'
@@ -273,6 +282,7 @@ function TrialWorkspace(props: {
                       })
                 }
                 actions={<Sparkles className="size-4 text-muted-foreground" aria-hidden="true" />}
+                onRequestChange={setPreview}
                 emptyHint={
                   selected.kind === 'route'
                     ? t('The gateway tries the target models of this route in order until one answers.')
@@ -293,17 +303,18 @@ function TrialWorkspace(props: {
               />
             )}
             <div className="space-y-6">
-              {selected.kind === 'route' ? (
-                <RouteFacts key={`route-facts-${selected.route.id}`} route={selected.route} />
-              ) : (
-                <ModelFacts key={`facts-${selected.model.id}`} model={selected.model} variant={props.variant} />
-              )}
               <Snippets
                 modelName={choiceName(selected)}
                 image={selected.kind === 'model' && selected.model.type === 3}
                 token={token}
                 variant={props.variant}
+                preview={preview}
               />
+              {selected.kind === 'route' ? (
+                <RouteFacts key={`route-facts-${selected.route.id}`} route={selected.route} />
+              ) : (
+                <ModelFacts key={`facts-${selected.model.id}`} model={selected.model} variant={props.variant} />
+              )}
             </div>
           </div>
         </>
@@ -421,15 +432,27 @@ function RouteFacts(props: { route: CatalogRoute }) {
   )
 }
 
-function Snippets(props: { modelName: string; image: boolean; token?: APIToken; variant: 'personal' | 'org' }) {
+function Snippets(props: {
+  modelName: string
+  image: boolean
+  token?: APIToken
+  variant: 'personal' | 'org'
+  preview: TrialRequestPreview
+}) {
+  if (!props.image) {
+    return <TrialCodeSnippets modelName={props.modelName} preview={props.preview} />
+  }
+  return <ImageSnippets modelName={props.modelName} token={props.token} variant={props.variant} />
+}
+
+function ImageSnippets(props: { modelName: string; token?: APIToken; variant: 'personal' | 'org' }) {
   const { t } = useTranslation()
   const [language, setLanguage] = useState<SnippetLanguage>('curl')
   const baseURL = `${window.location.origin}/api/v1`
   const tokenLabel = props.token ? `${props.token.name} (${props.token.key_prefix}…)` : t('your API key')
   const snippet = useMemo(() => {
-    if (props.image) {
-      if (language === 'python') {
-        return `from openai import OpenAI
+    if (language === 'python') {
+      return `from openai import OpenAI
 
 # API key: ${tokenLabel}
 client = OpenAI(
@@ -444,8 +467,8 @@ response = client.images.generate(
 )
 image = response.data[0]
 print(image.url or image.b64_json)`
-      }
-      return `# API key: ${tokenLabel}
+    }
+    return `# API key: ${tokenLabel}
 curl ${baseURL}/images/generations \\
   -H "Authorization: Bearer sk-your-api-token" \\
   -H "Content-Type: application/json" \\
@@ -454,33 +477,7 @@ curl ${baseURL}/images/generations \\
     "prompt": "A watercolor fox resting in a forest",
     "n": 1
   }'`
-    }
-    if (language === 'python') {
-      return `from openai import OpenAI
-
-# API key: ${tokenLabel}
-client = OpenAI(
-    base_url="${baseURL}",
-    api_key="sk-your-api-token",
-)
-
-response = client.chat.completions.create(
-    model="${props.modelName}",
-    messages=[{"role": "user", "content": "Hello!"}],
-)
-print(response.choices[0].message.content)`
-    }
-    return `# API key: ${tokenLabel}
-curl ${baseURL}/chat/completions \\
-  -H "Authorization: Bearer sk-your-api-token" \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "model": "${props.modelName}",
-    "messages": [
-      {"role": "user", "content": "Hello!"}
-    ]
-  }'`
-  }, [baseURL, language, props.image, props.modelName, tokenLabel])
+  }, [baseURL, language, props.modelName, tokenLabel])
 
   return (
     <Card>

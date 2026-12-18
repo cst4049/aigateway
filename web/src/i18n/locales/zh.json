@@ -681,6 +681,8 @@
   "Send a message to validate this channel": "发送消息验证该渠道",
   "This verifies your upstream endpoint and API key with a real completion.": "这会用一次真实补全来验证你的上游地址和 API Key。",
   "Integration examples": "接入示例",
+  "The request updates as you type, adjust parameters, or toggle streaming.": "请求内容会随输入、参数调整和流式开关实时更新。",
+  "Replace YOUR_API_KEY with your own API key.": "将 YOUR_API_KEY 替换为您自己的 API 密钥。",
   "Use a personal API token from the My API tokens page. Personal models are free; platform models use your wallet.": "使用“我的 API 令牌”页面创建的个人令牌。个人模型免费，平台模型从钱包扣费。",
   "Code language": "代码语言",
   "Replace sk-your-personal-token with your own token.": "请将 sk-your-personal-token 替换为你自己的令牌。",

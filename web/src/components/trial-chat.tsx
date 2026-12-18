@@ -7,6 +7,7 @@ import { errorText } from '@/i18n'
 import type { ChatMessage, ChatReply } from '@/lib/types'
 import type { ChatStreamReply } from '@/lib/chat-stream'
 import type { GenerationParameters } from '@/lib/trial-parameters'
+import type { TrialRequestPreview } from '@/lib/trial-code'
 import { Button, Card, CardHeader, Spinner, Textarea } from '@/components/ui'
 import { TrialParameterPanel, useTrialParameters } from '@/components/trial-parameters'
 
@@ -48,6 +49,7 @@ export function TrialChat(props: {
   actions?: ReactNode
   disabled?: boolean
   emptyHint?: string
+  onRequestChange?: (preview: TrialRequestPreview) => void
 }) {
   const { t } = useTranslation()
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -59,6 +61,15 @@ export function TrialChat(props: {
   const [error, setError] = useState<unknown>(null)
   const abortRef = useRef<AbortController | null>(null)
   const parameters = useTrialParameters()
+
+  useEffect(() => {
+    props.onRequestChange?.({
+      messages,
+      input,
+      parameters: parameters.parameters,
+      stream: streamEnabled,
+    })
+  }, [messages, input, parameters.parameters, streamEnabled, props.onRequestChange])
 
   useEffect(() => () => abortRef.current?.abort(), [])
 

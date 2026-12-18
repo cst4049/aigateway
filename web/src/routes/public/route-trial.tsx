@@ -1,18 +1,22 @@
+import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, Boxes, ShieldCheck, Sparkles } from 'lucide-react'
 import { api } from '@/lib/api'
 import { sendTrialChat } from '@/lib/chat-stream'
+import { emptyTrialRequestPreview, type TrialRequestPreview } from '@/lib/trial-code'
 import { queryKeys, usePublicSession } from '@/lib/queries'
 import { smartRouteStrategyLabelKey } from '@/lib/routing'
 import type { CatalogRoute } from '@/lib/types'
 import { Badge, Button, Card, CardBody, EmptyState, Spinner } from '@/components/ui'
 import { TrialChat, TrialSignInRequired } from '@/components/trial-chat'
+import { TrialCodeSnippets } from '@/components/trial-snippets'
 
 export function RouteTrialPage(props: { routeId: number }) {
   const { t } = useTranslation()
   const session = usePublicSession()
+  const [preview, setPreview] = useState<TrialRequestPreview>(emptyTrialRequestPreview)
   const route = useQuery({
     queryKey: queryKeys.catalogRoute(props.routeId),
     queryFn: () => api<CatalogRoute>(`/public/routes/${props.routeId}`),
@@ -42,21 +46,27 @@ export function RouteTrialPage(props: { routeId: number }) {
         {t('Back to model plaza')}
       </Link>
 
-      <div className="mt-4 grid gap-6 lg:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
-        <RouteSummary route={route.data} />
+      <div className="mt-4 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,420px)]">
+        <div className="min-w-0">
+          {session.data?.trial_require_login && !session.data.authenticated ? (
+            <TrialSignInRequired />
+          ) : (
+            <TrialChat
+              description={t('Chat with {{name}} through a smart route. Supports streaming, up to 2048 output tokens.', { name: route.data.display_name || route.data.name })}
+              actions={<Badge tone="accent">{t('Smart route')}</Badge>}
+              emptyHint={t('The gateway answers with the first available target model in this route.')}
+              onRequestChange={setPreview}
+              send={(messages, parameters, options) =>
+                sendTrialChat('/public/trial/chat', { route_id: route.data.id, messages, ...parameters }, options)
+              }
+            />
+          )}
+        </div>
 
-        {session.data?.trial_require_login && !session.data.authenticated ? (
-          <TrialSignInRequired />
-        ) : (
-          <TrialChat
-            description={t('Chat with {{name}} through a smart route. Supports streaming, up to 2048 output tokens.', { name: route.data.display_name || route.data.name })}
-            actions={<Badge tone="accent">{t('Smart route')}</Badge>}
-            emptyHint={t('The gateway answers with the first available target model in this route.')}
-            send={(messages, parameters, options) =>
-              sendTrialChat('/public/trial/chat', { route_id: route.data.id, messages, ...parameters }, options)
-            }
-          />
-        )}
+        <div className="min-w-0 space-y-6">
+          <TrialCodeSnippets modelName={route.data.name} preview={preview} />
+          <RouteSummary route={route.data} />
+        </div>
       </div>
     </div>
   )

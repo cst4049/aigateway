@@ -1,9 +1,11 @@
+import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, ArrowLeftRight, Boxes, Sparkles } from 'lucide-react'
 import { api } from '@/lib/api'
 import { sendTrialChat } from '@/lib/chat-stream'
+import { emptyTrialRequestPreview, type TrialRequestPreview } from '@/lib/trial-code'
 import { queryKeys, usePublicSession } from '@/lib/queries'
 import { billingModeLabel, formatCompactNumber, formatPrice, modelTypeLabel } from '@/lib/format'
 import type { CatalogModel, ImageReply } from '@/lib/types'
@@ -11,10 +13,12 @@ import { Badge, Button, Card, CardBody, EmptyState, Spinner } from '@/components
 import { ModelHealthPanel } from '@/components/model-health'
 import { TrialChat, TrialSignInRequired } from '@/components/trial-chat'
 import { TrialImage } from '@/components/trial-image'
+import { TrialCodeSnippets } from '@/components/trial-snippets'
 
 export function ModelTrialPage(props: { modelId: number }) {
   const { t } = useTranslation()
   const session = usePublicSession()
+  const [preview, setPreview] = useState<TrialRequestPreview>(emptyTrialRequestPreview)
   const model = useQuery({
     queryKey: queryKeys.catalogModel(props.modelId),
     queryFn: () => api<CatalogModel>(`/public/models/${props.modelId}`),
@@ -44,31 +48,39 @@ export function ModelTrialPage(props: { modelId: number }) {
         {t('Back to model plaza')}
       </Link>
 
-      <div className="mt-4 grid gap-6 lg:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
-        <ModelSummary model={model.data} />
+      <div className="mt-4 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,420px)]">
+        <div className="min-w-0">
+          {session.data?.trial_require_login && !session.data.authenticated ? (
+            <TrialSignInRequired />
+          ) : model.data.type === 3 ? (
+            <TrialImage
+              description={t('Generate images with {{name}} from your prompt.', { name: model.data.display_name })}
+              actions={<Badge tone="success">{t('Free trial')}</Badge>}
+              send={(prompt, options) =>
+                api<ImageReply>('/public/trial/image', {
+                  method: 'POST',
+                  body: { model_id: model.data.id, prompt, ...options },
+                })
+              }
+            />
+          ) : (
+            <TrialChat
+              description={t('Chat with {{name}}. Supports streaming, up to 2048 output tokens.', { name: model.data.display_name })}
+              actions={<Badge tone="success">{t('Free trial')}</Badge>}
+              onRequestChange={setPreview}
+              send={(messages, parameters, options) =>
+                sendTrialChat('/public/trial/chat', { model_id: model.data.id, messages, ...parameters }, options)
+              }
+            />
+          )}
+        </div>
 
-        {session.data?.trial_require_login && !session.data.authenticated ? (
-          <TrialSignInRequired />
-        ) : model.data.type === 3 ? (
-          <TrialImage
-            description={t('Generate images with {{name}} from your prompt.', { name: model.data.display_name })}
-            actions={<Badge tone="success">{t('Free trial')}</Badge>}
-            send={(prompt, options) =>
-              api<ImageReply>('/public/trial/image', {
-                method: 'POST',
-                body: { model_id: model.data.id, prompt, ...options },
-              })
-            }
-          />
-        ) : (
-          <TrialChat
-            description={t('Chat with {{name}}. Supports streaming, up to 2048 output tokens.', { name: model.data.display_name })}
-            actions={<Badge tone="success">{t('Free trial')}</Badge>}
-            send={(messages, parameters, options) =>
-              sendTrialChat('/public/trial/chat', { model_id: model.data.id, messages, ...parameters }, options)
-            }
-          />
-        )}
+        <div className="min-w-0 space-y-6">
+          {model.data.type !== 3 ? (
+            <TrialCodeSnippets modelName={model.data.name} preview={preview} />
+          ) : null}
+          <ModelSummary model={model.data} />
+        </div>
       </div>
 
       {model.data.type !== 3 ? (
