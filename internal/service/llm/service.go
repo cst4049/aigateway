@@ -313,6 +313,9 @@ type Service struct {
 	// robin smart route strategy. It is separate from roundRobin so model and
 	// route IDs never share a counter.
 	routeRoundRobin sync.Map
+	// byokRoundRobin stores the per-user/model rotation counter used by the
+	// BYOK round robin scheduling strategy.
+	byokRoundRobin sync.Map
 	// relayText and relayImage own the upstream wire protocols. They receive
 	// the channel, credential and routing helpers as dependencies so the relay
 	// code stays independent of this service's state.

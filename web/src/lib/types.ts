@@ -501,13 +501,21 @@ export interface TokenCreated {
   key: string
 }
 
-export type BYOKFallbackMode = 'byok_only' | 'platform_fallback'
+export type BYOKStrategy = 'priority' | 'weight' | 'round_robin' | 'stability'
 
 export interface BYOKModel {
+  id: number
   name: string
-  fallback_model_id?: number
+  fallback_model_id: number
   fallback_model_name?: string
   fallback_model_display_name?: string
+  rpm: number
+  tpm: number
+  billing_mode: BillingMode
+  input_price: number
+  output_price: number
+  unit_price: number
+  currency: Currency
 }
 
 export interface BYOKRoute {
@@ -518,14 +526,25 @@ export interface BYOKRoute {
   base_url: string
   api_key_suffix: string
   enabled: boolean
-  priority: number
   models: BYOKModel[]
   created_at: string
   updated_at: string
 }
 
+export interface BYOKSettingTarget {
+  byok_id: number
+  name: string
+  provider: string
+  enabled: boolean
+  priority: number
+  weight: number
+}
+
 export interface BYOKView {
-  fallback_mode: BYOKFallbackMode
+  strategy: BYOKStrategy
+  enabled: boolean
+  fallback_to_platform: boolean
+  targets: BYOKSettingTarget[]
   routes: BYOKRoute[]
 }
 

@@ -10,9 +10,13 @@ type (
 	AlertRuleUpdate        = llm.AlertRuleUpdate
 	AlertRuleView          = llm.AlertRuleView
 	AlertView              = llm.AlertView
+	BYOKCandidate          = llm.BYOKCandidate
 	BYOKMatch              = llm.BYOKMatch
 	BYOKModelView          = llm.BYOKModelView
 	BYOKRouteInput         = llm.BYOKRouteInput
+	BYOKSettingsInput      = llm.BYOKSettingsInput
+	BYOKSettingTargetInput = llm.BYOKSettingTargetInput
+	BYOKModelInput         = llm.BYOKModelInput
 	BYOKRouteView          = llm.BYOKRouteView
 	BYOKView               = llm.BYOKView
 	AdminTrafficView       = llm.AdminTrafficView

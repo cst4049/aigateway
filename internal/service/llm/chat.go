@@ -519,6 +519,13 @@ func (s *Service) Chat(ctx context.Context, channel *model.Channel, item *model.
 	return s.ChatWithRequest(ctx, channel, item, request)
 }
 
+// TrialChatRequest builds the OpenAI request shape for a console trial call.
+// BYOK calls use it too, with a synthetic model entry, before any platform
+// model is resolved.
+func (s *Service) TrialChatRequest(item *model.Model, messages []ChatMessage, requestedTokens int, options ChatOptions, stream bool) (*dto.GeneralOpenAIRequest, error) {
+	return chatRequestWithStream(item, messages, requestedTokens, options, stream)
+}
+
 // chatRequest normalizes a plain conversation into the OpenAI request shape
 // used by trial calls. ChatRoute rewrites the model name for each candidate, so
 // the first model only supplies the output ceiling here.

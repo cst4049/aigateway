@@ -1587,11 +1587,12 @@ func (a *App) handleMyTrialModels(c *gin.Context) {
 }
 
 // trialChatRequest is the console chat body. It selects one API key and either
-// a catalog model or a smart route.
+// a catalog model, a smart route, or one of the caller's personal BYOK models.
 type trialChatRequest struct {
 	TokenID   int64                 `json:"token_id"`
 	ModelID   int64                 `json:"model_id"`
 	RouteID   int64                 `json:"route_id"`
+	ModelName string                `json:"model_name"`
 	Messages  []service.ChatMessage `json:"messages"`
 	MaxTokens int                   `json:"max_tokens"`
 	Stream    bool                  `json:"stream"`
@@ -1767,7 +1768,14 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 		fail(c, service.NewError(400, "invalid_request", "The request body is invalid"))
 		return
 	}
-	if req.ModelID > 0 && req.RouteID > 0 {
+	req.ModelName = strings.TrimSpace(req.ModelName)
+	selections := 0
+	for _, selected := range []bool{req.ModelID > 0, req.RouteID > 0, req.ModelName != ""} {
+		if selected {
+			selections++
+		}
+	}
+	if selections > 1 {
 		fail(c, service.NewError(400, "invalid_request", "Choose a model or a smart route, not both"))
 		return
 	}
@@ -1795,6 +1803,19 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 		fail(c, payloadErr)
 		return
 	}
+	if req.ModelName != "" {
+		if a.tryTrialBYOK(c, token, req.ModelName, &req, requestID, begin, stream, &payloadResult, &payloadErr) {
+			return
+		}
+		err := service.ErrModelUnavailable
+		payloadErr = err
+		trace := requestTrace(c, requestID, nil, stream)
+		trace.RequestedModel = req.ModelName
+		trace.HTTPStatus = serviceErrorStatus(err, http.StatusNotFound)
+		_ = a.llm.RecordRejectedTrace(token, req.ModelName, serviceErrorCode(err, "model_not_found"), trace)
+		fail(c, err)
+		return
+	}
 	var items []model.Model
 	var channel *model.Channel
 	routeName := ""
@@ -1810,6 +1831,9 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 		}
 		items = resolved
 		routeName = view.Name
+		if a.tryTrialBYOK(c, token, routeName, &req, requestID, begin, stream, &payloadResult, &payloadErr) {
+			return
+		}
 	} else {
 		_, resolvedItem, resolvedChannel, resolveErr := a.llm.TrialModelForToken(token, req.ModelID)
 		if resolveErr != nil {
@@ -1818,6 +1842,10 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 			trace.HTTPStatus = serviceErrorStatus(resolveErr, http.StatusNotFound)
 			_ = a.llm.RecordRejectedTrace(token, "", serviceErrorCode(resolveErr, "model_not_found"), trace)
 			fail(c, resolveErr)
+			return
+		}
+		if resolvedItem.Type == model.ModelTypeText &&
+			a.tryTrialBYOK(c, token, resolvedItem.Name, &req, requestID, begin, stream, &payloadResult, &payloadErr) {
 			return
 		}
 		channel = resolvedChannel
