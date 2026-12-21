@@ -33,6 +33,7 @@ import { OrgMemberTokensPage } from '@/routes/org/me-tokens'
 import { OrgMemberChatPage } from '@/routes/org/me-chat'
 import { OrgMemberUsagePage } from '@/routes/org/me-usage'
 import { PersonalTokensPage } from '@/routes/personal/tokens'
+import { PersonalBYOKPage } from '@/routes/personal/byok'
 import { PersonalTrafficPage } from '@/routes/personal/traffic'
 import { PersonalTrialPage } from '@/routes/personal/trial'
 import { PersonalWalletPage } from '@/routes/personal/wallet'
@@ -412,6 +413,12 @@ const personalWalletRoute = createRoute({
   component: PersonalWalletPage,
 })
 
+const personalByokRoute = createRoute({
+  getParentRoute: () => appLayoutRoute,
+  path: '/personal/byok',
+  component: PersonalBYOKPage,
+})
+
 const personalUsageRoute = createRoute({
   getParentRoute: () => appLayoutRoute,
   path: '/personal/usage',
@@ -607,6 +614,7 @@ const routeTree = rootRoute.addChildren([
       personalTrafficRoute,
       personalTrialRoute,
       personalWalletRoute,
+      personalByokRoute,
       personalUsageRoute,
       notificationsRoute,
       alertsRoute,

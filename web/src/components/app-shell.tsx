@@ -112,6 +112,7 @@ const personalNavItems: NavItem[] = [
   { key: MenuKeys.personalTokens, to: '/personal/tokens', label: 'API keys', icon: <KeyRound className="size-4" />, match: (p) => p.startsWith('/personal/tokens') },
   { key: MenuKeys.personalTraffic, to: '/personal/traffic', label: 'Traffic control', icon: <Gauge className="size-4" />, match: (p) => p.startsWith('/personal/traffic'), alwaysVisible: true },
   { key: MenuKeys.personalTrial, to: '/personal/trial', label: 'Online chat', icon: <Sparkles className="size-4" />, match: (p) => p.startsWith('/personal/trial') },
+  { key: MenuKeys.personalByok, to: '/personal/byok', label: 'Custom relay', icon: <Route className="size-4" />, match: (p) => p.startsWith('/personal/byok') },
   { key: MenuKeys.personalUsage, to: '/personal/usage', label: 'Call log', icon: <ClipboardList className="size-4" />, match: (p) => p.startsWith('/personal/usage') },
   // "My organizations" belongs to the personal workspace only; the organization
   // workspace keeps the workspace switcher above the menu instead.

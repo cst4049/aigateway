@@ -35,6 +35,7 @@ const (
 	BillingSourceUnitQuota   = "unit_quota"
 	BillingSourceOrgBalance  = "org_balance"
 	BillingSourceMixed       = "mixed"
+	BillingSourceBYOK        = "byok"
 
 	CallStatusSuccess = "success"
 	CallStatusError   = "error"
@@ -482,7 +483,7 @@ func (s *Service) SettleCharge(token *model.APIToken, plan *ChargePlan, item *mo
 				}
 			}
 			source = combineSources(sources, plan.Source)
-		case BillingSourceFree, BillingSourceOwnChannel, BillingSourceOrgChannel:
+		case BillingSourceFree, BillingSourceOwnChannel, BillingSourceOrgChannel, BillingSourceBYOK:
 			charged = 0
 		default:
 			charged = 0

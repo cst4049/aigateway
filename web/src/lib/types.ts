@@ -501,6 +501,34 @@ export interface TokenCreated {
   key: string
 }
 
+export type BYOKFallbackMode = 'byok_only' | 'platform_fallback'
+
+export interface BYOKModel {
+  name: string
+  fallback_model_id?: number
+  fallback_model_name?: string
+  fallback_model_display_name?: string
+}
+
+export interface BYOKRoute {
+  id: number
+  name: string
+  provider: string
+  protocol: string
+  base_url: string
+  api_key_suffix: string
+  enabled: boolean
+  priority: number
+  models: BYOKModel[]
+  created_at: string
+  updated_at: string
+}
+
+export interface BYOKView {
+  fallback_mode: BYOKFallbackMode
+  routes: BYOKRoute[]
+}
+
 export interface PublicSession {
   authenticated: boolean
   user?: User

@@ -25,6 +25,7 @@ export const queryKeys = {
   modelSeries: ['llm', 'series'] as const,
   tokens: (apiBase: string) => ['llm', 'tokens', apiBase] as const,
   wallet: ['me', 'wallet'] as const,
+  byok: ['me', 'byok'] as const,
   alertRules: ['me', 'alert-rules'] as const,
   alerts: (page: number) => ['me', 'alerts', page] as const,
   alertUnread: ['me', 'alerts', 'unread'] as const,

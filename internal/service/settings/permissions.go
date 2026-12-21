@@ -16,10 +16,9 @@ import (
 const settingRoleMenus = "role_menu_permissions"
 const settingRoleMenusVersion = "role_menu_permissions_version"
 
-// roleMenuVersion 4 introduced the traffic-control menu for operations
-// administrators and tenant administrators. Stored matrices from earlier
-// releases are merged with the new defaults once.
-const roleMenuVersion = 4
+// roleMenuVersion 5 introduced the personal BYOK relay menu. Stored matrices
+// from earlier releases are merged with the new defaults once.
+const roleMenuVersion = 5
 
 // legacyMenuAdminModelComparison was retired when model comparison moved to the
 // public trial. Stored permission matrices may still name it, so it is stripped
@@ -57,6 +56,7 @@ const (
 	MenuPersonalAlerts        = "personal.alerts"
 	MenuPersonalTrial         = "personal.trial"
 	MenuPersonalWallet        = "personal.wallet"
+	MenuPersonalBYOK          = "personal.byok"
 
 	MenuOrgOverview    = "org.overview"
 	MenuOrgQuota       = "org.quota"
@@ -132,6 +132,7 @@ var personalMenuKeys = []string{
 	MenuPersonalAlerts,
 	MenuPersonalTrial,
 	MenuPersonalWallet,
+	MenuPersonalBYOK,
 }
 
 var orgMenuKeys = []string{
@@ -325,6 +326,9 @@ func loadRoleMenus(value string, version int) map[string][]string {
 			orgAdminMenus = append(orgAdminMenus, MenuOrgTraffic)
 		}
 		stored[MenuRoleOrgAdmin] = orgAdminMenus
+		if normalMenus, ok := stored[MenuRoleNormal]; ok && !slices.Contains(normalMenus, MenuPersonalBYOK) {
+			stored[MenuRoleNormal] = append(normalMenus, MenuPersonalBYOK)
+		}
 	}
 	// Model comparison is no longer an admin menu. Drop the retired key from
 	// stored matrices so an otherwise valid configuration keeps loading.

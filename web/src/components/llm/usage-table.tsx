@@ -13,6 +13,7 @@ const sourceLabels: Record<string, string> = {
   unit_quota: 'Department quota',
   org_balance: 'Organization balance',
   mixed: 'Mixed sources',
+  byok: 'BYOK',
 }
 
 function usageLabel(entry: UsageEntry, t: TFunction) {

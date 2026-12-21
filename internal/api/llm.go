@@ -384,6 +384,18 @@ func (a *App) handleTokenChat(c *gin.Context) {
 		return
 	}
 	req.Model = modelName
+	if byokMatch, matchErr := a.llm.MatchBYOK(token, modelName); matchErr != nil {
+		payloadErr = matchErr
+		trace := requestTrace(c, requestID, nil, stream)
+		trace.RequestedModel = modelName
+		trace.HTTPStatus = serviceErrorStatus(matchErr, http.StatusNotFound)
+		_ = a.llm.RecordRejectedTrace(token, modelName, serviceErrorCode(matchErr, "model_not_found"), trace)
+		failOpenAI(c, matchErr)
+		return
+	} else if byokMatch != nil {
+		a.handleTokenBYOKChat(c, token, byokMatch, modelName, &req, raw, requestID, begin, stream, &payloadResult, &payloadErr, &streamOwnsPayload)
+		return
+	}
 	items, routeName, err := a.llm.ResolveTokenModels(token, modelName)
 	if err != nil {
 		payloadErr = err

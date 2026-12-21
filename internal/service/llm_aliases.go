@@ -10,6 +10,11 @@ type (
 	AlertRuleUpdate        = llm.AlertRuleUpdate
 	AlertRuleView          = llm.AlertRuleView
 	AlertView              = llm.AlertView
+	BYOKMatch              = llm.BYOKMatch
+	BYOKModelView          = llm.BYOKModelView
+	BYOKRouteInput         = llm.BYOKRouteInput
+	BYOKRouteView          = llm.BYOKRouteView
+	BYOKView               = llm.BYOKView
 	AdminTrafficView       = llm.AdminTrafficView
 	AdminWalletRecordView  = llm.AdminWalletRecordView
 	CallTrace              = llm.CallTrace
@@ -90,6 +95,7 @@ const (
 	BillingSourceUnitQuota   = llm.BillingSourceUnitQuota
 	BillingSourceOrgBalance  = llm.BillingSourceOrgBalance
 	BillingSourceMixed       = llm.BillingSourceMixed
+	BillingSourceBYOK        = llm.BillingSourceBYOK
 	CallStatusSuccess        = llm.CallStatusSuccess
 	CallStatusError          = llm.CallStatusError
 )
