@@ -32,7 +32,6 @@ export const MenuKeys = {
   personalOrganizations: 'personal.organizations',
   personalAlerts: 'personal.alerts',
   personalTrial: 'personal.trial',
-  personalWallet: 'personal.wallet',
   personalByok: 'personal.byok',
   // personal.traffic is a fixed workspace page rather than a configurable
   // permission, so it is not part of the server's menu matrix.
@@ -210,7 +209,6 @@ export const personalMenuSections: MenuSection[] = [
     items: [
       { key: MenuKeys.personalTrial, label: 'Online chat', to: '/personal/trial' },
       { key: MenuKeys.personalByok, label: 'Custom relay', to: '/personal/byok' },
-      { key: MenuKeys.personalWallet, label: 'Wallet', to: '/personal/wallet' },
     ],
   },
   {
@@ -312,7 +310,6 @@ const routeMenus: { prefix: string; menu: MenuKey }[] = [
   { prefix: '/personal/tokens', menu: MenuKeys.personalTokens },
   { prefix: '/personal/usage', menu: MenuKeys.personalUsage },
   { prefix: '/personal/trial', menu: MenuKeys.personalTrial },
-  { prefix: '/personal/wallet', menu: MenuKeys.personalWallet },
   { prefix: '/personal/byok', menu: MenuKeys.personalByok },
   { prefix: '/organizations', menu: MenuKeys.personalOrganizations },
   { prefix: '/alerts', menu: MenuKeys.personalAlerts },

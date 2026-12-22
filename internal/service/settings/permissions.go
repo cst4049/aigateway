@@ -20,10 +20,14 @@ const settingRoleMenusVersion = "role_menu_permissions_version"
 // from earlier releases are merged with the new defaults once.
 const roleMenuVersion = 5
 
-// legacyMenuAdminModelComparison was retired when model comparison moved to the
-// public trial. Stored permission matrices may still name it, so it is stripped
-// while loading rather than failing the whole matrix.
-const legacyMenuAdminModelComparison = "admin.model_comparison"
+// Retired menu keys may still appear in stored permission matrices. Strip them
+// while loading rather than failing the whole matrix, and reject them on save.
+const (
+	legacyMenuAdminModelComparison = "admin.model_comparison"
+	// The personal wallet is always available from the account menu for normal
+	// users, so it is not a configurable permission anymore.
+	legacyMenuPersonalWallet = "personal.wallet"
+)
 
 // Menu keys are the stable identifiers shared with the web sidebar. Admin keys
 // cover the platform console; personal keys cover the personal workspace that
@@ -55,7 +59,6 @@ const (
 	MenuPersonalOrganizations = "personal.organizations"
 	MenuPersonalAlerts        = "personal.alerts"
 	MenuPersonalTrial         = "personal.trial"
-	MenuPersonalWallet        = "personal.wallet"
 	MenuPersonalBYOK          = "personal.byok"
 
 	MenuOrgOverview    = "org.overview"
@@ -131,7 +134,6 @@ var personalMenuKeys = []string{
 	MenuPersonalOrganizations,
 	MenuPersonalAlerts,
 	MenuPersonalTrial,
-	MenuPersonalWallet,
 	MenuPersonalBYOK,
 }
 
@@ -330,11 +332,11 @@ func loadRoleMenus(value string, version int) map[string][]string {
 			stored[MenuRoleNormal] = append(normalMenus, MenuPersonalBYOK)
 		}
 	}
-	// Model comparison is no longer an admin menu. Drop the retired key from
-	// stored matrices so an otherwise valid configuration keeps loading.
+	// Retired menus are no longer configurable. Drop their keys from stored
+	// matrices so an otherwise valid configuration keeps loading.
 	for role, keys := range stored {
 		stored[role] = slices.DeleteFunc(keys, func(key string) bool {
-			return key == legacyMenuAdminModelComparison
+			return key == legacyMenuAdminModelComparison || key == legacyMenuPersonalWallet
 		})
 	}
 	normalized, err := normalizeRoleMenus(stored, false)

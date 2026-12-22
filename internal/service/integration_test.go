@@ -3957,7 +3957,7 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 
 	// A matrix saved while model comparison was still an admin menu keeps its
 	// other selections instead of falling back to defaults.
-	legacyMatrix := `{"normal":["personal.overview"],"org_admin":["org.overview"],"ops_admin":["admin.overview","admin.model_comparison"]}`
+	legacyMatrix := `{"normal":["personal.overview","personal.wallet"],"org_admin":["org.overview"],"ops_admin":["admin.overview","admin.model_comparison"]}`
 	require.NoError(t, e.db.Model(&model.SystemSetting{}).Where("key = ?", "role_menu_permissions").Update("value", legacyMatrix).Error)
 	require.NoError(t, e.db.Create(&model.SystemSetting{Key: "role_menu_permissions_version", Value: "2"}).Error)
 	legacyPermissions := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour, time.Minute)
@@ -3987,8 +3987,8 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	}, testMeta)
 	requireCode(t, err, "invalid_menu_permission")
 	_, err = e.settings.UpdateMenuPermissions(e.platformAdmin, map[string][]string{
-		service.MenuRoleNormal:   {service.MenuPersonalOverview},
-		service.MenuRoleOrgAdmin: {service.MenuPersonalWallet},
+		service.MenuRoleNormal:   {service.MenuPersonalOverview, "personal.wallet"},
+		service.MenuRoleOrgAdmin: {},
 		service.MenuRoleOpsAdmin: {},
 	}, testMeta)
 	requireCode(t, err, "invalid_menu_permission")
