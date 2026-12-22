@@ -16,6 +16,7 @@ import (
 	"org-portal/internal/api"
 	"org-portal/internal/config"
 	"org-portal/internal/db"
+	"org-portal/internal/logstore"
 	"org-portal/internal/service"
 )
 
@@ -49,8 +50,26 @@ func main() {
 	if err := auth.EnsureBootstrapAdmin(); err != nil {
 		log.Fatalf("bootstrap admin: %v", err)
 	}
+	logStore, err := logstore.Open(cfg.LogURL, gdb, logstore.Options{
+		FlushBatch:    cfg.LogFlushBatch,
+		FlushInterval: cfg.LogFlushInterval,
+		QueueSize:     cfg.LogQueueSize,
+		Retries:       cfg.LogRetries,
+	})
+	if err != nil {
+		// Call logs are not part of billing, so a log database outage must not
+		// stop the gateway from serving requests. Keep logging to PostgreSQL
+		// until the dedicated log store is reachable again.
+		log.Printf("log store unavailable, falling back to PostgreSQL: %v", err)
+		logStore = logstore.NewPostgres(gdb)
+	}
+	defer func() {
+		if err := logStore.Close(); err != nil {
+			log.Printf("close log store: %v", err)
+		}
+	}()
 
-	app := api.New(cfg, gdb)
+	app := api.New(cfg, gdb, logStore)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	app.StartProbes(ctx)
@@ -79,5 +98,8 @@ func main() {
 	defer shutdownCancel()
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		log.Printf("shutdown: %v", err)
+	}
+	if err := logStore.Close(); err != nil {
+		log.Printf("close log store: %v", err)
 	}
 }

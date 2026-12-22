@@ -4,7 +4,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useTranslation } from 'react-i18next'
-import { KeyRound, Pencil, Plus, Power, PowerOff, Trash2 } from 'lucide-react'
+import { Eye, EyeOff, KeyRound, Pencil, Plus, Power, PowerOff, Trash2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import { formatDate } from '@/lib/format'
@@ -46,6 +46,7 @@ export function TokenManager(props: { apiBase: string; orgId?: number; personal?
   const [editing, setEditing] = useState<APIToken | null>(null)
   const [deleting, setDeleting] = useState<APIToken | null>(null)
   const [created, setCreated] = useState<TokenCreated | null>(null)
+  const [revealed, setRevealed] = useState<number | null>(null)
 
   const form = useForm<TokenValues>({
     resolver: zodResolver(tokenSchema),
@@ -218,7 +219,33 @@ export function TokenManager(props: { apiBase: string; orgId?: number; personal?
                   <tr key={token.id}>
                     <td className="px-5 py-3">
                       <p className="font-medium">{token.name}</p>
-                      <p className="font-mono text-xs text-muted-foreground">{token.key_prefix}…</p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className={cn(
+                          'min-w-0 break-all font-mono text-xs',
+                          revealed === token.id && token.key ? 'text-foreground' : 'text-muted-foreground',
+                        )}>
+                          {revealed === token.id && token.key ? token.key : `${token.key_prefix}…`}
+                        </p>
+                        {token.key ? (
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 px-2"
+                              onClick={() => setRevealed(revealed === token.id ? null : token.id)}
+                              aria-label={revealed === token.id ? t('Hide key') : t('Show key')}
+                              title={revealed === token.id ? t('Hide key') : t('Show key')}
+                            >
+                              {revealed === token.id
+                                ? <EyeOff className="size-3.5" aria-hidden="true" />
+                                : <Eye className="size-3.5" aria-hidden="true" />}
+                            </Button>
+                            <CopyButton value={token.key} label={t('Copy key')} />
+                          </>
+                        ) : (
+                          <span className="text-xs text-muted-foreground/80">{t('Key unavailable')}</span>
+                        )}
+                      </div>
                       {props.orgId ? (
                         <p className="mt-1 text-xs text-muted-foreground">
                           {t('Created by {{name}}', { name: token.user_display_name || token.user_name || `#${token.user_id}` })}
@@ -330,7 +357,7 @@ export function TokenManager(props: { apiBase: string; orgId?: number; personal?
       <Modal
         open={created !== null}
         title={t('API token created')}
-        description={t('Copy this key now. It will not be shown again.')}
+        description={t('Copy this key now. You can view or copy it again from the list.')}
         onClose={() => setCreated(null)}
         footer={<Button onClick={() => setCreated(null)}>{t('Done')}</Button>}
       >

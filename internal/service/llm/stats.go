@@ -208,7 +208,7 @@ func (s *Service) PersonalUsage(actor *model.User, modelName string, page, pageS
 	if actor.IsStaff() {
 		return nil, 0, common.ErrAdminPersonal
 	}
-	query := s.db.Model(&model.UsageLog{}).Where("user_id = ? AND organization_id = 0", actor.ID)
+	query := s.logQuery().Where("user_id = ? AND organization_id = 0", actor.ID)
 	return s.usageList(query, modelName, page, pageSize, false)
 }
 
@@ -223,7 +223,7 @@ func (s *Service) OrgUsage(userID, orgID int64, modelName string, page, pageSize
 	if err != nil {
 		return nil, 0, err
 	}
-	query := s.db.Model(&model.UsageLog{}).Where("organization_id = ?", orgID)
+	query := s.logQuery().Where("organization_id = ?", orgID)
 	switch {
 	case model.IsOrgManager(member.Role):
 	case unitScoped:
@@ -241,7 +241,7 @@ func (s *Service) OrgMemberUsage(userID, orgID int64, modelName string, page, pa
 	if _, _, err := s.orgs.Access(userID, orgID); err != nil {
 		return nil, 0, err
 	}
-	query := s.db.Model(&model.UsageLog{}).Where("organization_id = ? AND user_id = ?", orgID, userID)
+	query := s.logQuery().Where("organization_id = ? AND user_id = ?", orgID, userID)
 	return s.usageList(query, modelName, page, pageSize, false)
 }
 
@@ -250,7 +250,7 @@ func (s *Service) AdminUsage(actor *model.User, modelName string, orgID, userID 
 	if actor == nil || !actor.IsStaff() {
 		return nil, 0, common.ErrForbidden
 	}
-	query := s.db.Model(&model.UsageLog{})
+	query := s.logQuery()
 	if orgID > 0 {
 		query = query.Where("organization_id = ?", orgID)
 	}
@@ -263,9 +263,10 @@ func (s *Service) AdminUsage(actor *model.User, modelName string, orgID, userID 
 func (s *Service) usageList(query *gorm.DB, modelName string, page, pageSize int, withPayload bool) ([]UsageView, int64, error) {
 	if term := strings.TrimSpace(modelName); term != "" {
 		// Match the requested alias as well as the serving model, so a smart
-		// route's calls stay findable by the name the caller sent.
-		pattern := "%" + common.EscapeLike(term) + "%"
-		query = query.Where("(model_name ILIKE ? OR requested_model ILIKE ?)", pattern, pattern)
+		// route's calls stay findable by the name the caller sent. LOWER keeps
+		// the search portable between PostgreSQL and ClickHouse.
+		pattern := "%" + common.EscapeLike(strings.ToLower(term)) + "%"
+		query = query.Where("(LOWER(model_name) LIKE ? OR LOWER(requested_model) LIKE ?)", pattern, pattern)
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -299,7 +300,7 @@ func (s *Service) PersonalOverview(actor *model.User, window string) (*OverviewV
 	if err != nil {
 		return nil, err
 	}
-	overview, err := s.buildOverview(s.db.Model(&model.UsageLog{}).Where("user_id = ? AND organization_id = 0", actor.ID), label, start, days)
+	overview, err := s.buildOverview(s.logQuery().Where("user_id = ? AND organization_id = 0", actor.ID), label, start, days)
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +321,7 @@ func (s *Service) PersonalOverviewRange(actor *model.User, from, to, granularity
 	if actor.IsStaff() {
 		return nil, common.ErrAdminPersonal
 	}
-	scope := s.db.Model(&model.UsageLog{}).Where("user_id = ? AND organization_id = 0", actor.ID)
+	scope := s.logQuery().Where("user_id = ? AND organization_id = 0", actor.ID)
 	overview, err := s.buildScopedOverviewRange(scope, from, to, granularity)
 	if err != nil {
 		return nil, err
@@ -449,7 +450,7 @@ func (s *Service) OrgOverviewRange(userID, orgID int64, from, to, granularity st
 }
 
 func (s *Service) orgOverviewUsageQuery(orgID, userID int64, member *model.OrganizationMember, unitIDs []int64, unitScoped bool) *gorm.DB {
-	query := s.db.Model(&model.UsageLog{}).Where("organization_id = ?", orgID)
+	query := s.logQuery().Where("organization_id = ?", orgID)
 	switch {
 	case model.IsOrgManager(member.Role):
 	case unitScoped:
@@ -516,7 +517,7 @@ func (s *Service) OrgMemberOverview(userID, orgID int64, window string) (*Overvi
 		return nil, err
 	}
 	overview, err := s.buildOverview(
-		s.db.Model(&model.UsageLog{}).Where("organization_id = ? AND user_id = ?", orgID, userID),
+		s.logQuery().Where("organization_id = ? AND user_id = ?", orgID, userID),
 		label, start, days,
 	)
 	if err != nil {
@@ -536,7 +537,7 @@ func (s *Service) OrgMemberOverviewRange(userID, orgID int64, from, to, granular
 	if err != nil {
 		return nil, err
 	}
-	scope := s.db.Model(&model.UsageLog{}).Where("organization_id = ? AND user_id = ?", orgID, userID)
+	scope := s.logQuery().Where("organization_id = ? AND user_id = ?", orgID, userID)
 	overview, err := s.buildScopedOverviewRange(scope, from, to, granularity)
 	if err != nil {
 		return nil, err
@@ -574,7 +575,7 @@ func (s *Service) OrgUsageOverview(userID, orgID int64, window string) (*OrgUsag
 	if err != nil {
 		return nil, err
 	}
-	query := s.db.Model(&model.UsageLog{}).Where("organization_id = ?", orgID)
+	query := s.logQuery().Where("organization_id = ?", orgID)
 	switch {
 	case canManage:
 	case unitScoped:
@@ -609,7 +610,7 @@ func (s *Service) OrgUsageOverview(userID, orgID int64, window string) (*OrgUsag
 		ChargedMicros int64
 	}
 	var rows []usageRow
-	usageQuery := s.db.Model(&model.UsageLog{}).
+	usageQuery := s.logQuery().
 		Select(`user_id, COUNT(*) AS calls,
 			COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
 			COALESCE(SUM(cost_micros), 0) AS cost_micros,
@@ -687,11 +688,11 @@ func (s *Service) AdminOverview(actor *model.User, window string) (*OverviewView
 	if err != nil {
 		return nil, err
 	}
-	overview, err := s.buildOverview(s.db.Model(&model.UsageLog{}), label, start, days)
+	overview, err := s.buildOverview(s.logQuery(), label, start, days)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.buildAdminBreakdown(s.db.Model(&model.UsageLog{}), start, overview); err != nil {
+	if err := s.buildAdminBreakdown(s.logQuery(), start, overview); err != nil {
 		return nil, err
 	}
 	if err := s.fillPlatformCounts(overview); err != nil {
@@ -748,7 +749,7 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, window string, start, endE
 			COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
 			COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
 			COALESCE(SUM(cost_micros), 0) AS cost_micros,
-			COALESCE(SUM(charged_micros), 0) AS charged_micros`, overviewBucketSQL(granularity))).
+			COALESCE(SUM(charged_micros), 0) AS charged_micros`, overviewBucketSQL(granularity, s.isClickHouseLogs()))).
 		Where("created_at >= ?", start).
 		Group("bucket").
 		Order("bucket ASC").
@@ -813,7 +814,14 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, window string, start, endE
 		})
 	}
 
-	if err := query.Session(&gorm.Session{}).
+	if s.isClickHouseLogs() {
+		if err := query.Session(&gorm.Session{}).
+			Where("created_at >= ?", start).
+			Select("uniqExact(model_name)").
+			Scan(&overview.DistinctModels).Error; err != nil {
+			return nil, err
+		}
+	} else if err := query.Session(&gorm.Session{}).
 		Where("created_at >= ?", start).
 		Distinct("model_name").
 		Count(&overview.DistinctModels).Error; err != nil {
@@ -836,15 +844,19 @@ func (s *Service) buildAdminBreakdown(query *gorm.DB, start time.Time, overview 
 		CostMicros      int64
 		ChargedMicros   int64
 	}
+	successExpr := `COUNT(*) FILTER (WHERE status = 'success')`
+	if s.isClickHouseLogs() {
+		successExpr = `countIf(status = 'success')`
+	}
 	if err := query.Session(&gorm.Session{}).
-		Select(`channel_id,
+		Select(fmt.Sprintf(`channel_id,
 			MAX(channel_name) AS channel_name,
 			MAX(channel_provider) AS channel_provider,
 			COUNT(*) AS calls,
-			COUNT(*) FILTER (WHERE status = 'success') AS success_calls,
+			%s AS success_calls,
 			COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
 			COALESCE(SUM(cost_micros), 0) AS cost_micros,
-			COALESCE(SUM(charged_micros), 0) AS charged_micros`).
+			COALESCE(SUM(charged_micros), 0) AS charged_micros`, successExpr)).
 		Where("created_at >= ? AND channel_id > 0", start).
 		Group("channel_id").
 		Order("calls DESC, channel_id ASC").

@@ -624,6 +624,50 @@ func TestLLMPlatformChannelsAndTokens(t *testing.T) {
 	require.Equal(t, owner.Username, created.Token.UserName)
 	require.Zero(t, created.Token.UnitID, "a creator without a department records no unit")
 
+	var storedCreated model.APIToken
+	require.NoError(t, e.db.First(&storedCreated, created.Token.ID).Error)
+	require.NotEmpty(t, storedCreated.KeyEncrypted, "the raw key is kept encrypted for list display")
+	require.NotContains(t, storedCreated.KeyEncrypted, created.Key)
+	require.NotEqual(t, created.Key, storedCreated.KeyEncrypted)
+	var tokenAudit model.AuditLog
+	require.NoError(t, e.db.Where("action = ? AND metadata::jsonb->>'name' = ?", "token.create", "Tenant key").First(&tokenAudit).Error)
+	require.NotContains(t, tokenAudit.Metadata, created.Key, "raw API keys must never be written to the audit log")
+
+	orgTokens, err := e.llm.ListOrgTokens(owner, orgA.ID, false)
+	require.NoError(t, err)
+	listed := false
+	for _, view := range orgTokens {
+		if view.ID == created.Token.ID {
+			require.Equal(t, created.Key, view.Key, "listing returns the original key")
+			require.Equal(t, created.Token.KeyPrefix, view.KeyPrefix)
+			listed = true
+		}
+	}
+	require.True(t, listed)
+
+	// Keys stored before encrypted key storage cannot be recovered; listing
+	// reports an empty key instead of failing.
+	legacyToken := model.APIToken{
+		OrganizationID: orgA.ID,
+		UserID:         owner.ID,
+		Name:           "Legacy key",
+		KeyHash:        "legacy-list-key-hash",
+		KeyPrefix:      "sk-legacy11",
+		Status:         model.TokenStatusActive,
+	}
+	require.NoError(t, e.db.Create(&legacyToken).Error)
+	orgTokens, err = e.llm.ListOrgTokens(owner, orgA.ID, false)
+	require.NoError(t, err)
+	legacyListed := false
+	for _, view := range orgTokens {
+		if view.ID == legacyToken.ID {
+			require.Empty(t, view.Key)
+			legacyListed = true
+		}
+	}
+	require.True(t, legacyListed)
+	require.NoError(t, e.db.Delete(&legacyToken).Error)
+
 	resolved, err := e.llm.ResolveToken(created.Key)
 	require.NoError(t, err)
 	_, _, err = e.llm.ResolveTokenModel(resolved, "legacy-org-model")
@@ -635,6 +679,16 @@ func TestLLMPlatformChannelsAndTokens(t *testing.T) {
 
 	personalToken, err := e.llm.CreateUserToken(member, service.TokenInput{Name: "Personal key"}, testMeta)
 	require.NoError(t, err)
+	personalTokens, err := e.llm.ListUserTokens(member)
+	require.NoError(t, err)
+	personalListed := false
+	for _, view := range personalTokens {
+		if view.ID == personalToken.Token.ID {
+			require.Equal(t, personalToken.Key, view.Key)
+			personalListed = true
+		}
+	}
+	require.True(t, personalListed)
 	personalResolved, err := e.llm.ResolveToken(personalToken.Key)
 	require.NoError(t, err)
 	_, _, err = e.llm.ResolveTokenModel(personalResolved, "legacy-user-model")
@@ -1893,10 +1947,19 @@ func TestOrganizationMemberViewIsIsolated(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, memberTokens, 1, "a member lists only their own keys")
 	require.Equal(t, member.ID, memberTokens[0].UserID)
+	require.Equal(t, memberKey.Key, memberTokens[0].Key)
 
 	allTokens, err := e.llm.ListOrgTokens(owner, org.ID, false)
 	require.NoError(t, err)
 	require.Len(t, allTokens, 2, "a manager lists every key")
+	for _, view := range allTokens {
+		switch view.ID {
+		case memberKey.Token.ID:
+			require.Equal(t, memberKey.Key, view.Key)
+		case otherKey.Token.ID:
+			require.Equal(t, otherKey.Key, view.Key)
+		}
+	}
 	ownTokens, err := e.llm.ListOrgTokens(owner, org.ID, true)
 	require.NoError(t, err)
 	require.Empty(t, ownTokens, "mine=1 narrows a manager to their own keys")
@@ -5025,7 +5088,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	require.NoError(t, err)
 	_, err = e.llm.AdjustUserBalance(e.platformAdmin, defaultUser.ID, service.MicrosPerCNY, "top up", testMeta)
 	require.NoError(t, err)
-	_, err = e.llm.CheckCall(defaultToken, &item, service.MicrosPerCNY, 10001)
+	_, err = e.llm.CheckCall(defaultToken, &item, service.MicrosPerCNY, 30001)
 	requireCode(t, err, "user_tpm_exceeded")
 
 	// An explicit personal user limit applies to every personal key of the

@@ -16,6 +16,17 @@ type Config struct {
 	Addr        string
 	AppEnv      string
 	DatabaseURL string
+	// LogURL selects the call-log database. Empty keeps usage_logs in
+	// PostgreSQL; a clickhouse:// URL moves logs to ClickHouse and enables the
+	// asynchronous batch writer. Billing always stays in PostgreSQL.
+	LogURL           string
+	LogFlushBatch    int
+	LogFlushInterval time.Duration
+	LogQueueSize     int
+	LogRetries       int
+	// SnowflakeNodeID distinguishes gateway instances sharing one log database.
+	// The 53-bit numeric request id reserves 4 bits for it (0-15).
+	SnowflakeNodeID uint8
 	// RedisAddr enables the member-department cache, the traffic-limit cache
 	// and the shared rate-limit counters. An empty value disables caching and
 	// every lookup falls back to PostgreSQL and the in-memory limiter.
@@ -57,6 +68,7 @@ func Load() (Config, error) {
 		AppEnv:         env("ORG_PORTAL_APP_ENV", "development"),
 		DatabaseURL:    env("ORG_PORTAL_DATABASE_URL", "postgres://jetty:jettypass@127.0.0.1:5432/org_portal?sslmode=disable"),
 		RedisAddr:      env("ORG_PORTAL_REDIS_ADDR", "127.0.0.1:6379"),
+		LogURL:         strings.TrimSpace(env("ORG_PORTAL_LOG_URL", "")),
 		AdminUsername:  strings.ToLower(strings.TrimSpace(env("ORG_PORTAL_ADMIN_USERNAME", "admin"))),
 		AdminPassword:  env("ORG_PORTAL_ADMIN_PASSWORD", "1"),
 		WebDist:        env("ORG_PORTAL_WEB_DIST", "web/dist"),
@@ -102,6 +114,25 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("ORG_PORTAL_MODEL_PROBE_INTERVAL_SECONDS must be between 10 and 3600")
 	}
 	cfg.ModelProbeInterval = time.Duration(probeSeconds) * time.Second
+	if cfg.LogFlushBatch, err = strconv.Atoi(env("ORG_PORTAL_LOG_FLUSH_BATCH", "200")); err != nil || cfg.LogFlushBatch < 1 || cfg.LogFlushBatch > 10000 {
+		return Config{}, fmt.Errorf("ORG_PORTAL_LOG_FLUSH_BATCH must be between 1 and 10000")
+	}
+	logFlushSeconds, err := strconv.Atoi(env("ORG_PORTAL_LOG_FLUSH_INTERVAL_SECONDS", "1"))
+	if err != nil || logFlushSeconds < 1 || logFlushSeconds > 60 {
+		return Config{}, fmt.Errorf("ORG_PORTAL_LOG_FLUSH_INTERVAL_SECONDS must be between 1 and 60")
+	}
+	cfg.LogFlushInterval = time.Duration(logFlushSeconds) * time.Second
+	if cfg.LogQueueSize, err = strconv.Atoi(env("ORG_PORTAL_LOG_QUEUE_SIZE", "10000")); err != nil || cfg.LogQueueSize < 100 || cfg.LogQueueSize > 1000000 {
+		return Config{}, fmt.Errorf("ORG_PORTAL_LOG_QUEUE_SIZE must be between 100 and 1000000")
+	}
+	if cfg.LogRetries, err = strconv.Atoi(env("ORG_PORTAL_LOG_RETRIES", "2")); err != nil || cfg.LogRetries < 0 || cfg.LogRetries > 5 {
+		return Config{}, fmt.Errorf("ORG_PORTAL_LOG_RETRIES must be between 0 and 5")
+	}
+	snowflakeNode, err := strconv.Atoi(env("ORG_PORTAL_SNOWFLAKE_NODE_ID", "0"))
+	if err != nil || snowflakeNode < 0 || snowflakeNode > 15 {
+		return Config{}, fmt.Errorf("ORG_PORTAL_SNOWFLAKE_NODE_ID must be between 0 and 15")
+	}
+	cfg.SnowflakeNodeID = uint8(snowflakeNode)
 
 	secret := strings.TrimSpace(os.Getenv("ORG_PORTAL_CSRF_SECRET"))
 	if secret == "" {

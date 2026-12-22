@@ -569,7 +569,7 @@ func (s *Service) byokRouteSuccessRates(userID int64, candidates []BYOKCandidate
 		Successes   int64
 	}
 	var rows []row
-	if err := s.db.Model(&model.UsageLog{}).
+	if err := s.logQuery().
 		Select("channel_name, COUNT(*) AS total, SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS successes", CallStatusSuccess).
 		Where("user_id = ? AND billing_source = ? AND channel_name IN ? AND created_at >= ?",
 			userID, BillingSourceBYOK, names, since).
@@ -793,7 +793,10 @@ func (s *Service) SettleBYOK(token *model.APIToken, plan *ChargePlan, item *mode
 	entry := s.usageLogEntry(token, plan, item, effectiveUsage, trace, CallStatusSuccess, "", BillingSourceBYOK)
 	entry.CostMicros = s.CostMicros(item, effectiveUsage)
 	entry.ChargedMicros = 0
-	return s.db.Create(&entry).Error
+	// BYOK calls are free, so there is no ledger transaction to keep in sync;
+	// a log-write failure only loses observability and never fails the call.
+	_ = s.writeUsageLog(&entry)
+	return nil
 }
 
 // applyBYOKModelPricing copies the selected relay model's pricing onto the

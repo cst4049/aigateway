@@ -394,8 +394,9 @@ func (ModelRoutingPolicy) TableName() string {
 	return "model_routing_policies"
 }
 
-// APIToken is a hashed credential for the OpenAI-compatible endpoint. Only
-// the hash and a short prefix are stored.
+// APIToken is an API credential for the OpenAI-compatible endpoint. Lookup
+// uses KeyHash. KeyEncrypted stores the raw key sealed with the deployment
+// secret so the owner can view it again from the token list.
 type APIToken struct {
 	ID int64 `json:"id" gorm:"primaryKey;autoIncrement"`
 	// OrganizationID is zero for personal keys and stores the owning
@@ -405,6 +406,7 @@ type APIToken struct {
 	Name           string     `json:"name" gorm:"size:64;not null"`
 	KeyHash        string     `json:"-" gorm:"size:64;not null;uniqueIndex"`
 	KeyPrefix      string     `json:"key_prefix" gorm:"size:16;not null"`
+	KeyEncrypted   string     `json:"-" gorm:"type:text;not null;default:''"`
 	AllowedModels  string     `json:"allowed_models" gorm:"size:2000"`
 	Status         string     `json:"status" gorm:"size:16;not null"`
 	ExpiresAt      *time.Time `json:"expires_at,omitempty"`

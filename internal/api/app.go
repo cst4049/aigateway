@@ -6,6 +6,7 @@ import (
 
 	"org-portal/internal/cache"
 	"org-portal/internal/config"
+	"org-portal/internal/logstore"
 	"org-portal/internal/service"
 	"org-portal/internal/service/common"
 
@@ -32,7 +33,16 @@ type App struct {
 	engine        *gin.Engine
 }
 
-func New(cfg config.Config, db *gorm.DB) *App {
+// New builds the HTTP application. An optional log store selects the call-log
+// backend; without it usage_logs stays in the main PostgreSQL database.
+func New(cfg config.Config, db *gorm.DB, logStores ...*logstore.Store) *App {
+	logstore.SetSnowflakeNodeID(cfg.SnowflakeNodeID)
+	var logStore *logstore.Store
+	if len(logStores) > 0 && logStores[0] != nil {
+		logStore = logStores[0]
+	} else {
+		logStore = logstore.NewPostgres(db)
+	}
 	audit := service.NewAuditService(db)
 	notify := service.NewNotificationService(db, audit, cfg.EncryptionKey)
 	settings := service.NewSettingsService(db, audit, cfg.MaxOrgsPerUser, cfg.TrialDailyLimit, cfg.ChatRPM, cfg.StoreRequestPayloads, cfg.SessionIdleTTL, cfg.SessionAbsoluteTTL, cfg.ModelProbeInterval)
@@ -40,6 +50,7 @@ func New(cfg config.Config, db *gorm.DB) *App {
 	orgs := service.NewOrgService(db, audit, settings)
 	admin := service.NewAdminService(db, audit, settings, notify)
 	llm := service.NewLLMService(db, audit, orgs, settings, cfg.EncryptionKey, cfg.ChatTimeout, cfg.USDToCNYRate)
+	llm.SetLogStore(logStore)
 	// One cache instance is shared by every service that reads or invalidates
 	// derived member departments.
 	unitCache := cache.NewMemberUnitCache(cfg.RedisAddr)

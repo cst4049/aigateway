@@ -486,6 +486,7 @@ export interface APIToken {
   user_display_name?: string
   name: string
   key_prefix: string
+  key?: string
   rpm: number
   tpm: number
   effective_rpm: number

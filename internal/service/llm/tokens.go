@@ -88,7 +88,25 @@ func (s *Service) listTokensQuery(query *gorm.DB) ([]TokenView, error) {
 	if err := query.Order("created_at DESC").Find(&tokens).Error; err != nil {
 		return nil, err
 	}
-	return s.tokenViews(tokens), nil
+	views := s.tokenViews(tokens)
+	for i := range tokens {
+		views[i].Key = s.openTokenKey(tokens[i].KeyEncrypted)
+	}
+	return views, nil
+}
+
+// openTokenKey decrypts a stored API key for list display. Rows created before
+// encrypted storage was introduced, or rows encrypted under a previous
+// deployment secret, have no recoverable raw value and yield an empty string.
+func (s *Service) openTokenKey(encrypted string) string {
+	if encrypted == "" || s.box == nil {
+		return ""
+	}
+	raw, err := s.box.Open(encrypted)
+	if err != nil {
+		return ""
+	}
+	return raw
 }
 
 // tokenViews expands stored tokens into their API shape and attaches the
@@ -417,12 +435,20 @@ func (s *Service) createToken(actor *model.User, scope string, owner int64, inpu
 		}
 	}
 	raw := tokenKeyPrefix + mustRandomToken(tokenKeyBytes)
+	if s.box == nil {
+		return nil, fmt.Errorf("token key encryption is unavailable")
+	}
+	sealedKey, err := s.box.Seal(raw)
+	if err != nil {
+		return nil, err
+	}
 	token := model.APIToken{
 		OrganizationID: organizationID,
 		UserID:         actor.ID,
 		Name:           input.Name,
 		KeyHash:        security.SHA256Hex(raw),
 		KeyPrefix:      raw[:tokenDisplayKeyPrefix],
+		KeyEncrypted:   sealedKey,
 		AllowedModels:  encodeAllowedModels(input.AllowedModels),
 		Status:         model.TokenStatusActive,
 	}

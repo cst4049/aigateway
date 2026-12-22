@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"org-portal/internal/logstore"
 	"org-portal/internal/model"
 	"org-portal/internal/service/common"
 	orgpkg "org-portal/internal/service/org"
@@ -498,19 +499,22 @@ func (s *Service) SettleCharge(token *model.APIToken, plan *ChargePlan, item *mo
 		default:
 			charged = 0
 		}
-		httpStatus := trace.HTTPStatus
-		if httpStatus == 0 {
-			httpStatus = callSuccessHTTPStatus
-		}
-		trace.HTTPStatus = httpStatus
-		log := s.usageLogEntry(token, plan, item, usage, trace, CallStatusSuccess, "", source)
-		log.CostMicros = cost
-		log.ChargedMicros = charged
-		return tx.Create(&log).Error
+		return nil
 	})
 	if err != nil {
 		return err
 	}
+	// The transaction above is the billing source of truth: wallet balances,
+	// member allowances and wallet transactions are committed before the call
+	// log is built. A failed or dropped log write never rolls back or fails
+	// the charge; the log is an observability record, not a ledger.
+	if trace.HTTPStatus == 0 {
+		trace.HTTPStatus = callSuccessHTTPStatus
+	}
+	entry := s.usageLogEntry(token, plan, item, usage, trace, CallStatusSuccess, "", source)
+	entry.CostMicros = cost
+	entry.ChargedMicros = charged
+	_ = s.writeUsageLog(&entry)
 	s.evaluateChargeAlerts(plan)
 	return nil
 }
@@ -558,7 +562,7 @@ func (s *Service) RecordFailedCall(token *model.APIToken, plan *ChargePlan, item
 		plan = s.refusedPlan(token, item)
 	}
 	entry := s.usageLogEntry(token, plan, item, ChatUsage{}, trace, CallStatusError, code, plan.Source)
-	return s.db.Create(&entry).Error
+	return s.writeUsageLog(&entry)
 }
 
 // RecordRejectedCall logs an authenticated request the gateway refused before
@@ -620,8 +624,10 @@ func (s *Service) usageLogEntry(token *model.APIToken, plan *ChargePlan, item *m
 		}
 		tpotMillis = float64(generationMillis) / float64(usage.CompletionTokens)
 	}
+	logID, requestID := logstore.LogIdentity(common.TruncateRunes(strings.TrimSpace(trace.RequestID), 64))
 	entry := model.UsageLog{
-		RequestID:         common.TruncateRunes(strings.TrimSpace(trace.RequestID), 64),
+		ID:                logID,
+		RequestID:         requestID,
 		UpstreamRequestID: common.TruncateRunes(strings.TrimSpace(trace.UpstreamRequestID), 128),
 		UserID:            usageUserID(token, plan),
 		OrganizationID:    plan.OrgID,
@@ -751,7 +757,7 @@ func (s *Service) UsagePayload(actor *model.User, usageID int64) (*UsagePayloadV
 		return nil, common.ErrForbidden
 	}
 	var entry model.UsageLog
-	if err := s.db.Select("id", "request_id").First(&entry, usageID).Error; err != nil {
+	if err := s.logs.DB().Select("id", "request_id").First(&entry, usageID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, common.ErrNotFound
 		}
@@ -807,7 +813,7 @@ func (s *Service) Wallet(userID int64) (*WalletView, error) {
 	if user.IsStaff() {
 		return nil, common.ErrAdminPersonal
 	}
-	usage, err := s.usageViews(s.db.Model(&model.UsageLog{}).Where("user_id = ? AND organization_id = 0", userID), usagePageSize, false)
+	usage, err := s.usageViews(s.logQuery().Where("user_id = ? AND organization_id = 0", userID), usagePageSize, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1059,7 +1065,7 @@ func (s *Service) OrgQuota(userID, orgID int64) (*OrgQuotaView, error) {
 			view.TotalUsedMicros += item.UsedMicros
 		}
 	}
-	usageQuery := s.db.Model(&model.UsageLog{}).Where("organization_id = ?", orgID)
+	usageQuery := s.logQuery().Where("organization_id = ?", orgID)
 	switch {
 	case canManage:
 	case unitScoped:

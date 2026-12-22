@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"org-portal/internal/logstore"
 	"org-portal/internal/model"
 	"org-portal/internal/security"
 	"org-portal/internal/service"
@@ -693,13 +694,10 @@ func bearerToken(c *gin.Context) (string, bool) {
 }
 
 // newRequestID returns the gateway request id used to correlate the call log,
-// the optional input/output payload and the X-Request-Id response header.
+// the optional input/output payload and the X-Request-Id response header. It is
+// a numeric snowflake so the same value can serve as the usage-log primary key.
 func newRequestID() string {
-	raw := make([]byte, 16)
-	if _, err := rand.Read(raw); err != nil {
-		return "req_" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	}
-	return "req_" + hex.EncodeToString(raw)
+	return logstore.NextRequestID()
 }
 
 // requestTrace captures the client metadata and channel used by one call.

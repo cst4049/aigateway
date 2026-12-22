@@ -65,7 +65,7 @@ func (s *Service) AdminOverviewRange(actor *model.User, from, to, granularity st
 	if actor == nil || !actor.IsStaff() {
 		return nil, common.ErrForbidden
 	}
-	base := s.db.Model(&model.UsageLog{})
+	base := s.logQuery()
 	dateRange, err := parseOverviewRange(from, to)
 	if err != nil {
 		return nil, err
@@ -216,15 +216,18 @@ func parseOverviewRange(from, to string) (overviewRange, error) {
 // the current UTC day so the trend chart still renders a stable axis.
 func overviewAllTimeBounds(base *gorm.DB) (time.Time, time.Time, error) {
 	var bounds struct {
+		Total int64
 		MinAt sql.NullTime
 		MaxAt sql.NullTime
 	}
 	if err := base.Session(&gorm.Session{}).
-		Select("MIN(created_at) AS min_at, MAX(created_at) AS max_at").
+		Select("COUNT(*) AS total, MIN(created_at) AS min_at, MAX(created_at) AS max_at").
 		Scan(&bounds).Error; err != nil {
 		return time.Time{}, time.Time{}, err
 	}
-	if bounds.MinAt.Valid && bounds.MaxAt.Valid {
+	// ClickHouse returns the column default (1970) for MIN over an empty table
+	// instead of NULL, so the row count decides whether bounds are real.
+	if bounds.Total > 0 && bounds.MinAt.Valid && bounds.MaxAt.Valid {
 		start := bounds.MinAt.Time.UTC()
 		endExclusive := bounds.MaxAt.Time.UTC().Add(time.Second)
 		return start, endExclusive, nil
@@ -299,7 +302,21 @@ func defaultOverviewGranularity(duration time.Duration) string {
 	}
 }
 
-func overviewBucketSQL(granularity string) string {
+func overviewBucketSQL(granularity string, clickhouse bool) string {
+	if clickhouse {
+		// ClickHouse formatDateTime formats in the column's timezone; the UTC
+		// argument pins buckets to UTC just like the PostgreSQL expression.
+		switch granularity {
+		case overviewGranularityMinute:
+			return "formatDateTime(created_at, '%Y-%m-%d %H:%i', 'UTC')"
+		case overviewGranularityHour:
+			return "formatDateTime(created_at, '%Y-%m-%d %H:00', 'UTC')"
+		case overviewGranularityMonth:
+			return "formatDateTime(created_at, '%Y-%m', 'UTC')"
+		default:
+			return "formatDateTime(created_at, '%Y-%m-%d', 'UTC')"
+		}
+	}
 	switch granularity {
 	case overviewGranularityMinute:
 		return "TO_CHAR(date_trunc('minute', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD HH24:MI')"
@@ -399,8 +416,7 @@ type adminRangeStatsRow struct {
 
 func (s *Service) adminRangeStats(start, endExclusive time.Time) (adminRangeStatsRow, error) {
 	var row adminRangeStatsRow
-	err := s.db.Model(&model.UsageLog{}).
-		Select(`COUNT(*) AS calls,
+	selectSQL := `COUNT(*) AS calls,
 			COUNT(*) FILTER (WHERE status = 'success') AS success_calls,
 			COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
 			COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
@@ -408,7 +424,20 @@ func (s *Service) adminRangeStats(start, endExclusive time.Time) (adminRangeStat
 			COUNT(DISTINCT organization_id) FILTER (WHERE organization_id > 0) AS active_org_count,
 			COUNT(DISTINCT user_id) FILTER (WHERE user_id > 0) AS active_user_count,
 			COUNT(DISTINCT channel_id) FILTER (WHERE channel_id > 0) AS active_channel_count,
-			COUNT(DISTINCT model_name) FILTER (WHERE model_name <> '') AS active_model_count`).
+			COUNT(DISTINCT model_name) FILTER (WHERE model_name <> '') AS active_model_count`
+	if s.isClickHouseLogs() {
+		selectSQL = `COUNT(*) AS calls,
+			countIf(status = 'success') AS success_calls,
+			COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+			COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+			COALESCE(SUM(charged_micros), 0) AS charged_micros,
+			uniqExactIf(organization_id, organization_id > 0) AS active_org_count,
+			uniqExactIf(user_id, user_id > 0) AS active_user_count,
+			uniqExactIf(channel_id, channel_id > 0) AS active_channel_count,
+			uniqExactIf(model_name, model_name <> '') AS active_model_count`
+	}
+	err := s.logQuery().
+		Select(selectSQL).
 		Where("created_at >= ? AND created_at < ?", start, endExclusive).
 		Scan(&row).Error
 	if err != nil {

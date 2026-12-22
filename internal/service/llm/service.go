@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"org-portal/internal/cache"
+	"org-portal/internal/logstore"
 	"org-portal/internal/model"
 	"org-portal/internal/security"
 	"org-portal/internal/service/common"
@@ -182,6 +183,7 @@ type TokenView struct {
 	UserDisplayName string     `json:"user_display_name,omitempty"`
 	Name            string     `json:"name"`
 	KeyPrefix       string     `json:"key_prefix"`
+	Key             string     `json:"key,omitempty"`
 	RPM             int        `json:"rpm"`
 	TPM             int        `json:"tpm"`
 	EffectiveRPM    int        `json:"effective_rpm"`
@@ -288,7 +290,10 @@ type ChatUsage = relaycommon.ChatUsage
 type ChatResult = relaycommon.ChatResult
 
 type Service struct {
-	db       *gorm.DB
+	db *gorm.DB
+	// logs owns the call-log table, which may live in PostgreSQL or ClickHouse.
+	// Billing tables and payloads stay on db.
+	logs     *logstore.Store
 	audit    *common.AuditService
 	orgs     *orgpkg.Service
 	settings *settingspkg.Service
@@ -347,6 +352,7 @@ func New(db *gorm.DB, audit *common.AuditService, orgs *orgpkg.Service, settings
 	}
 	s := &Service{
 		db:           db,
+		logs:         logstore.NewPostgres(db),
 		audit:        audit,
 		orgs:         orgs,
 		settings:     settings,
@@ -374,6 +380,14 @@ func New(db *gorm.DB, audit *common.AuditService, orgs *orgpkg.Service, settings
 		CheckChannelModel: func(channelID int64, item *model.Model) error { return s.AllowChannelModel(channelID, item, 0) },
 	})
 	return s
+}
+
+// SetLogStore injects the configured call-log store. Without it the service
+// keeps logging to the main PostgreSQL database.
+func (s *Service) SetLogStore(store *logstore.Store) {
+	if store != nil {
+		s.logs = store
+	}
 }
 
 // SetLimiter replaces the shared rate-limit counter store. The HTTP layer
