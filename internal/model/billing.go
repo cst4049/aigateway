@@ -64,10 +64,21 @@ type UsageLog struct {
 	ImageCount     int   `json:"image_count" gorm:"not null;default:0"`
 	DurationMillis int64 `json:"duration_millis" gorm:"not null;default:0"`
 	// LatencyMillis is the wall-clock time of the upstream call.
-	LatencyMillis int64  `json:"latency_millis" gorm:"not null;default:0"`
-	CostMicros    int64  `json:"cost_micros" gorm:"not null;default:0"`
-	ChargedMicros int64  `json:"charged_micros" gorm:"not null;default:0"`
-	BillingSource string `json:"billing_source" gorm:"size:48;not null"`
+	LatencyMillis int64 `json:"latency_millis" gorm:"not null;default:0"`
+	// TTFTMillis is the time to the first output token for streaming calls;
+	// E2EMillis is the full request wall-clock time. TPOTMillis is the average
+	// generation time per output token (E2E minus TTFT, divided by completion
+	// tokens; non-streaming calls use the full E2E time).
+	TTFTMillis int64   `json:"ttft_millis" gorm:"not null;default:0"`
+	TPOTMillis float64 `json:"tpot_millis" gorm:"not null;default:0"`
+	E2EMillis  int64   `json:"e2e_millis" gorm:"not null;default:0"`
+	// CacheHitTokens and CacheWriteTokens preserve provider prompt-cache usage
+	// (cache reads and cache creations) for observability.
+	CacheHitTokens   int    `json:"cache_hit_tokens" gorm:"not null;default:0"`
+	CacheWriteTokens int    `json:"cache_write_tokens" gorm:"not null;default:0"`
+	CostMicros       int64  `json:"cost_micros" gorm:"not null;default:0"`
+	ChargedMicros    int64  `json:"charged_micros" gorm:"not null;default:0"`
+	BillingSource    string `json:"billing_source" gorm:"size:48;not null"`
 	// HTTPStatus is the status returned to the caller and UpstreamStatus is the
 	// raw status from the model provider when it answered with a non-2xx code.
 	// Both stay zero for logs written before statuses were recorded.

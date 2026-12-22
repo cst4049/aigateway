@@ -139,9 +139,43 @@ func ChatUsageFromDTO(usage *dto.Usage) ChatUsage {
 	if sum := prompt + completion; total < sum {
 		total = min(sum, MaxTokenCount)
 	}
+	cacheHit := max(usage.PromptCacheHitTokens, usage.PromptTokensDetails.CachedTokens)
+	cacheWrite := max(
+		usage.PromptTokensDetails.CacheWriteTokens,
+		usage.PromptTokensDetails.CachedCreationTokens,
+		usage.PromptTokensDetails.CacheCreationInputTokens,
+		usage.ClaudeCacheCreation5mTokens+usage.ClaudeCacheCreation1hTokens,
+	)
+	if details := usage.InputTokensDetails; details != nil {
+		cacheHit = max(cacheHit, details.CachedTokens)
+		cacheWrite = max(cacheWrite,
+			details.CacheWriteTokens,
+			details.CachedCreationTokens,
+			details.CacheCreationInputTokens,
+		)
+	}
+	if billing := usage.BillingUsage; billing != nil {
+		if native := billing.OpenAIUsage; native != nil {
+			cacheHit = max(cacheHit, native.PromptCacheHitTokens, native.PromptTokensDetails.CachedTokens)
+			cacheWrite = max(cacheWrite,
+				native.PromptTokensDetails.CacheWriteTokens,
+				native.PromptTokensDetails.CachedCreationTokens,
+				native.PromptTokensDetails.CacheCreationInputTokens,
+			)
+		}
+		if claude := billing.ClaudeUsage; claude != nil {
+			cacheHit = max(cacheHit, claude.CacheReadInputTokens)
+			cacheWrite = max(cacheWrite, claude.GetCacheCreationTotalTokens())
+		}
+		if gemini := billing.GeminiUsageMetadata; gemini != nil {
+			cacheHit = max(cacheHit, gemini.CachedContentTokenCount)
+		}
+	}
 	return ChatUsage{
 		PromptTokens:     prompt,
 		CompletionTokens: completion,
 		TotalTokens:      total,
+		CacheHitTokens:   BoundTokens(cacheHit),
+		CacheWriteTokens: BoundTokens(cacheWrite),
 	}
 }

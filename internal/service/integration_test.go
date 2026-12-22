@@ -1998,9 +1998,9 @@ func TestTrafficControlLimits(t *testing.T) {
 
 	// Global defaults apply while neither the tenant nor the member is set.
 	require.Equal(t, 10000, e.settings.TenantDefaultRPM())
-	require.Equal(t, 100000, e.settings.TenantDefaultTPM())
-	require.Equal(t, 10000, e.settings.UserDefaultRPM())
-	require.Equal(t, 10000, e.settings.UserDefaultTPM())
+	require.Equal(t, 1000000, e.settings.TenantDefaultTPM())
+	require.Equal(t, 300, e.settings.UserDefaultRPM())
+	require.Equal(t, 30000, e.settings.UserDefaultTPM())
 
 	tenant, err := e.llm.SetTenantTraffic(e.platformAdmin, org.ID, 20000, 200000, testMeta)
 	require.NoError(t, err)
@@ -2057,9 +2057,9 @@ func TestTrafficControlLimits(t *testing.T) {
 	require.Equal(t, 40000, cappedToken.EffectiveTPM)
 
 	// Personal keys inherit the global personal default, not the tenant limit.
-	_, err = e.llm.CreateUserToken(member, service.TokenInput{Name: "Personal too fast", RPM: 10001}, testMeta)
+	_, err = e.llm.CreateUserToken(member, service.TokenInput{Name: "Personal too fast", RPM: 301}, testMeta)
 	requireCode(t, err, "token_limits_exceed_parent")
-	_, err = e.llm.CreateUserToken(member, service.TokenInput{Name: "Personal within limits", RPM: 10000, TPM: 10000}, testMeta)
+	_, err = e.llm.CreateUserToken(member, service.TokenInput{Name: "Personal within limits", RPM: 300, TPM: 30000}, testMeta)
 	require.NoError(t, err)
 
 	// Lowering a global default below an explicit child limit is refused so the
@@ -2073,7 +2073,7 @@ func TestTrafficControlLimits(t *testing.T) {
 		StoreRequestPayloads: current.StoreRequestPayloads,
 		TenantDefaultRPM:     current.TenantDefaultRPM,
 		TenantDefaultTPM:     current.TenantDefaultTPM,
-		UserDefaultRPM:       9999,
+		UserDefaultRPM:       299,
 		UserDefaultTPM:       current.UserDefaultTPM,
 	}, testMeta)
 	requireCode(t, err, "traffic_defaults_exceed_children")
@@ -2804,7 +2804,7 @@ func TestAnthropicChannelChatAndCallLog(t *testing.T) {
 		gotVersion = r.Header.Get("anthropic-version")
 		_ = json.NewDecoder(r.Body).Decode(&gotBody)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"model":"claude-test","content":[{"type":"text","text":"hello from claude"}],"usage":{"input_tokens":12,"output_tokens":7}}`)
+		_, _ = io.WriteString(w, `{"model":"claude-test","content":[{"type":"text","text":"hello from claude"}],"usage":{"input_tokens":12,"output_tokens":7,"cache_read_input_tokens":4,"cache_creation_input_tokens":2}}`)
 	}))
 	defer upstream.Close()
 
@@ -2853,7 +2853,10 @@ func TestAnthropicChannelChatAndCallLog(t *testing.T) {
 	require.Equal(t, "hi again", first["content"], "consecutive same-role turns merge")
 	require.Equal(t, "hello from claude", result.Content)
 	require.Equal(t, "claude-test", result.Model)
-	require.Equal(t, service.ChatUsage{PromptTokens: 12, CompletionTokens: 7, TotalTokens: 19}, result.Usage)
+	require.Equal(t, service.ChatUsage{
+		PromptTokens: 18, CompletionTokens: 7, TotalTokens: 25,
+		CacheHitTokens: 4, CacheWriteTokens: 2,
+	}, result.Usage)
 
 	token := &model.APIToken{ID: 9999, UserID: e.platformAdmin.ID}
 	plan, err := e.llm.PrepareCharge(token, &storedModel, 0)
@@ -2865,6 +2868,8 @@ func TestAnthropicChannelChatAndCallLog(t *testing.T) {
 		ChannelName:       "Anthropic upstream",
 		ChannelProvider:   "anthropic",
 		LatencyMillis:     123,
+		TTFTMillis:        80,
+		E2EMillis:         240,
 		HTTPStatus:        200,
 		UpstreamStatus:    200,
 		IsStream:          true,
@@ -2883,12 +2888,17 @@ func TestAnthropicChannelChatAndCallLog(t *testing.T) {
 	require.Equal(t, "Anthropic upstream", logged.ChannelName)
 	require.Equal(t, "anthropic", logged.ChannelProvider)
 	require.Equal(t, int64(123), logged.LatencyMillis)
+	require.Equal(t, int64(80), logged.TTFTMillis)
+	require.Equal(t, int64(240), logged.E2EMillis)
+	require.InDelta(t, 160.0/7, logged.TPOTMillis, 0.0001)
+	require.Equal(t, 4, logged.CacheHitTokens)
+	require.Equal(t, 2, logged.CacheWriteTokens)
 	require.Equal(t, 200, logged.HTTPStatus)
 	require.Equal(t, 200, logged.UpstreamStatus)
 	require.True(t, logged.IsStream)
 	require.Equal(t, "203.0.113.9", logged.ClientIP)
 	require.Equal(t, "integration-test/1.0", logged.UserAgent)
-	require.Equal(t, int64(26), logged.CostMicros)
+	require.Equal(t, int64(32), logged.CostMicros)
 	require.Zero(t, logged.ChargedMicros)
 
 	require.NoError(t, e.llm.RecordFailedCall(token, plan, &storedModel, service.CallTrace{
@@ -3206,7 +3216,7 @@ func TestOpenAIStreamingChatConvertsAndAggregatesUsage(t *testing.T) {
 			``,
 			`data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"stream-model","choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":"stop"}]}`,
 			``,
-			`data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"stream-model","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}`,
+			`data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"stream-model","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"prompt_tokens_details":{"cached_tokens":3,"cache_write_tokens":1}}}`,
 			``,
 			`data: [DONE]`,
 			``,
@@ -3250,7 +3260,11 @@ func TestOpenAIStreamingChatConvertsAndAggregatesUsage(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, true, streamOptions["include_usage"])
 	require.Equal(t, "Hello", result.Content)
-	require.Equal(t, service.ChatUsage{PromptTokens: 5, CompletionTokens: 2, TotalTokens: 7}, result.Usage)
+	require.Equal(t, service.ChatUsage{
+		PromptTokens: 5, CompletionTokens: 2, TotalTokens: 7,
+		CacheHitTokens: 3, CacheWriteTokens: 1,
+	}, result.Usage)
+	require.False(t, result.FirstTokenAt.IsZero(), "streaming records when the first token arrived")
 	require.Equal(t, http.StatusOK, result.UpstreamStatus)
 
 	chunks := collectStreamChunks(t, emitted)
@@ -3264,6 +3278,83 @@ func TestOpenAIStreamingChatConvertsAndAggregatesUsage(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, usageChunks, "the upstream usage chunk is forwarded exactly once")
+}
+
+// Streaming call logs record TTFT from the first output token, end-to-end
+// duration, TPOT and prompt-cache usage without counting role-only frames.
+func TestTokenStreamCallLogRecordsPerformanceAndCacheMetrics(t *testing.T) {
+	e := setupEnv(t)
+	user := e.register(t, "metrics_caller")
+	tokenView, err := e.llm.CreateUserToken(user, service.TokenInput{Name: "Metrics key"}, testMeta)
+	require.NoError(t, err)
+	_, err = e.llm.AdjustUserBalance(e.platformAdmin, user.ID, 10*service.MicrosPerCNY, "metrics top-up", testMeta)
+	require.NoError(t, err)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, ok := w.(http.Flusher)
+		require.True(t, ok)
+		write := func(lines ...string) {
+			for _, line := range lines {
+				_, _ = io.WriteString(w, line+"\n")
+				flusher.Flush()
+			}
+		}
+		// The role-only frame arrives immediately and must not stop the TTFT clock.
+		write(`data: {"id":"chatcmpl-metrics","object":"chat.completion.chunk","created":1,"model":"metrics-model","choices":[{"index":0,"delta":{"role":"assistant"}}]}`, ``)
+		time.Sleep(40 * time.Millisecond)
+		write(`data: {"id":"chatcmpl-metrics","object":"chat.completion.chunk","created":1,"model":"metrics-model","choices":[{"index":0,"delta":{"content":"Hel"}}]}`, ``)
+		time.Sleep(20 * time.Millisecond)
+		write(
+			`data: {"id":"chatcmpl-metrics","object":"chat.completion.chunk","created":1,"model":"metrics-model","choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":"stop"}]}`,
+			``,
+			`data: {"id":"chatcmpl-metrics","object":"chat.completion.chunk","created":1,"model":"metrics-model","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14,"prompt_tokens_details":{"cached_tokens":6,"cache_write_tokens":2}}}`,
+			``,
+			`data: [DONE]`,
+			``,
+		)
+	}))
+	defer upstream.Close()
+
+	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
+		Name: "Metrics upstream", Provider: "openai", BaseURL: upstream.URL + "/v1", APIKey: "sk-metrics", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	created, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
+		Name: "metrics-model", DisplayName: "Metrics Model",
+		InputPrice: 1, OutputPrice: 2, Currency: "CNY", Status: "active",
+	}, testMeta)
+	require.NoError(t, err)
+	linkModels(t, e, channel, created.ID)
+
+	cfg := e.config
+	cfg.EncryptionKey = []byte("test-secret")
+	cfg.CSRFSecret = []byte("test-csrf-secret")
+	cfg.ChatTimeout = 10 * time.Second
+	cfg.ChatRPM = 30
+	cfg.USDToCNYRate = 7.2
+	handler := portalapi.New(cfg, e.db).Handler()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", strings.NewReader(
+		`{"model":"metrics-model","stream":true,"messages":[{"role":"user","content":"hello"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+tokenView.Key)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "Hel")
+
+	var entry model.UsageLog
+	require.NoError(t, e.db.Where("user_id = ?", user.ID).Order("id DESC").First(&entry).Error)
+	require.Equal(t, service.CallStatusSuccess, entry.Status)
+	assert.True(t, entry.IsStream)
+	assert.GreaterOrEqual(t, entry.TTFTMillis, int64(30), "TTFT waits for the first content token")
+	assert.GreaterOrEqual(t, entry.E2EMillis, entry.TTFTMillis)
+	assert.GreaterOrEqual(t, entry.E2EMillis-entry.TTFTMillis, int64(10))
+	assert.Positive(t, entry.TPOTMillis)
+	assert.Equal(t, 6, entry.CacheHitTokens)
+	assert.Equal(t, 2, entry.CacheWriteTokens)
+	assert.Equal(t, 10, entry.PromptTokens)
+	assert.Equal(t, 4, entry.CompletionTokens)
 }
 
 // ChatCandidatesStream is the trial streaming path: it accepts a nil token for

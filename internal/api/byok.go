@@ -208,6 +208,7 @@ func byokTrace(c *gin.Context, channel *model.Channel, route *model.BYOKRoute, r
 	trace.RoutingAttempts = attempts
 	applyBYOKRouteTrace(&trace, route)
 	trace.LatencyMillis = time.Since(begin).Milliseconds()
+	trace.E2EMillis = trace.LatencyMillis
 	return trace
 }
 
@@ -275,6 +276,7 @@ func (a *App) runBYOKChat(c *gin.Context, token *model.APIToken, match *service.
 			*payloadErr = err
 		}
 		trace := byokErrorTrace(c, nil, route, requestID, modelName, false, attempts, begin, err)
+		applyCallTiming(&trace, begin, result)
 		_ = a.llm.RecordFailedCall(token, plan, item, trace, serviceErrorCode(err, "upstream_error"))
 		failCall(c, err)
 		return
@@ -283,6 +285,7 @@ func (a *App) runBYOKChat(c *gin.Context, token *model.APIToken, match *service.
 	trace.HTTPStatus = http.StatusOK
 	trace.UpstreamStatus = result.UpstreamStatus
 	trace.UpstreamRequestID = result.UpstreamRequestID
+	applyCallTiming(&trace, begin, result)
 	if settleErr := a.llm.SettleBYOK(token, plan, item, byokModel, result.Usage, trace); settleErr != nil {
 		*payloadErr = settleErr
 		failCall(c, settleErr)
@@ -326,6 +329,7 @@ func (a *App) runBYOKFallback(c *gin.Context, token *model.APIToken, match *serv
 	if platformResult != nil && platformResult.UpstreamRequestID != "" {
 		trace.UpstreamRequestID = platformResult.UpstreamRequestID
 	}
+	applyCallTiming(&trace, begin, platformResult)
 	if routeErr != nil {
 		_ = a.llm.RecordFailedCall(token, fallbackPlan, usedItem, trace, serviceErrorCode(routeErr, "upstream_error"))
 		failCall(c, routeErr)
@@ -369,6 +373,7 @@ func (a *App) runBYOKStream(c *gin.Context, token *model.APIToken, match *servic
 		trace.HTTPStatus = http.StatusOK
 		trace.UpstreamStatus = result.UpstreamStatus
 		trace.UpstreamRequestID = result.UpstreamRequestID
+		applyCallTiming(&trace, begin, result)
 		if settleErr := a.llm.SettleBYOK(token, plan, item, byokModel, result.Usage, trace); settleErr != nil {
 			if stream.started {
 				_ = emitErrorEvent(emit, settleErr)
@@ -398,6 +403,7 @@ func (a *App) runBYOKStream(c *gin.Context, token *model.APIToken, match *servic
 	if result != nil && result.UpstreamRequestID != "" {
 		trace.UpstreamRequestID = result.UpstreamRequestID
 	}
+	applyCallTiming(&trace, begin, result)
 	if result != nil && !result.Usage.Empty() {
 		trace.HTTPStatus = http.StatusOK
 		trace.UpstreamStatus = result.UpstreamStatus
@@ -450,6 +456,7 @@ func (a *App) runBYOKFallbackStream(c *gin.Context, token *model.APIToken, match
 	if platformResult != nil && platformResult.UpstreamRequestID != "" {
 		trace.UpstreamRequestID = platformResult.UpstreamRequestID
 	}
+	applyCallTiming(&trace, begin, platformResult)
 	if routeErr != nil {
 		payloadErr := routeErr
 		if platformResult != nil && !platformResult.Usage.Empty() {

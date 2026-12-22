@@ -1,6 +1,10 @@
 package relaycommon
 
-import "github.com/QuantumNous/new-api/relaykit/dto"
+import (
+	"time"
+
+	"github.com/QuantumNous/new-api/relaykit/dto"
+)
 
 // ChatUsage is the billable usage of one text or image call, in the fixed-point
 // shape billing consumes.
@@ -10,6 +14,8 @@ type ChatUsage struct {
 	TotalTokens      int   `json:"total_tokens"`
 	ImageCount       int   `json:"image_count"`
 	DurationMillis   int64 `json:"duration_millis"`
+	CacheHitTokens   int   `json:"cache_hit_tokens"`
+	CacheWriteTokens int   `json:"cache_write_tokens"`
 }
 
 // Empty reports whether a usage record carries no measurable work.
@@ -32,6 +38,9 @@ type ChatResult struct {
 	UpstreamStatus int `json:"-"`
 	// UpstreamRequestID is the provider's request id when it sends one.
 	UpstreamRequestID string `json:"-"`
+	// FirstTokenAt is when the first non-empty output token arrived while
+	// streaming. It is zero for non-streaming calls.
+	FirstTokenAt time.Time `json:"-"`
 }
 
 // ChatStreamEmitter receives one complete OpenAI chat.completion.chunk payload

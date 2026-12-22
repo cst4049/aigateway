@@ -87,9 +87,9 @@ const (
 	MaxTrafficTPM = 1_000_000_000
 
 	defaultTenantRPM = 10000
-	defaultTenantTPM = 100000
-	defaultUserRPM   = 10000
-	defaultUserTPM   = 10000
+	defaultTenantTPM = 1000000
+	defaultUserRPM   = 300
+	defaultUserTPM   = 30000
 
 	defaultChannelMonitorMinutes = 1
 	defaultSystemMonitorMinutes  = 5

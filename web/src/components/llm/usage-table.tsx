@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import { formatDateTime, formatMicrosExact } from '@/lib/format'
+import { formatDateTime, formatMicrosExact, formatNumber } from '@/lib/format'
 import type { UsageEntry } from '@/lib/types'
 import { Badge, Button, EmptyState } from '@/components/ui'
 
@@ -101,8 +101,12 @@ export function UsageTable(props: {
             {props.showDepartment ? <th className="px-5 py-3 font-medium">{t('Department')}</th> : null}
             <th className="px-5 py-3 font-medium">{t('Status')}</th>
             <th className="px-5 py-3 font-medium">{t('Usage')}</th>
+            <th className="px-5 py-3 font-medium">{t('Cache')}</th>
             <th className="px-5 py-3 font-medium">{t('Channel')}</th>
             <th className="px-5 py-3 font-medium">{t('Latency')}</th>
+            <th className="px-5 py-3 font-medium">{t('TTFT')}</th>
+            <th className="px-5 py-3 font-medium">{t('TPOT')}</th>
+            <th className="px-5 py-3 font-medium">{t('E2E')}</th>
             <th className="px-5 py-3 font-medium">{t('Cost')}</th>
             <th className="px-5 py-3 font-medium">{t('Charged')}</th>
             <th className="px-5 py-3 font-medium">{t('Source')}</th>
@@ -151,12 +155,35 @@ export function UsageTable(props: {
               {props.showDepartment ? <DepartmentCell entry={entry} /> : null}
               <StatusCell entry={entry} t={t} />
               <td className="px-5 py-3 text-xs text-muted-foreground">{usageLabel(entry, t)}</td>
+              <td className="px-5 py-3 text-xs tabular-nums text-muted-foreground">
+                {entry.cache_hit_tokens > 0 || entry.cache_write_tokens > 0 ? (
+                  <>
+                    {entry.cache_hit_tokens > 0 ? (
+                      <p>{t('{{count}} hit', { count: formatNumber(entry.cache_hit_tokens, i18n.language) })}</p>
+                    ) : null}
+                    {entry.cache_write_tokens > 0 ? (
+                      <p className={entry.cache_hit_tokens > 0 ? 'mt-1' : ''}>
+                        {t('{{count}} write', { count: formatNumber(entry.cache_write_tokens, i18n.language) })}
+                      </p>
+                    ) : null}
+                  </>
+                ) : '—'}
+              </td>
               <td className="px-5 py-3 text-xs">
                 <p>{entry.channel_name || (entry.channel_id > 0 ? `#${entry.channel_id}` : '—')}</p>
                 {entry.channel_provider ? <p className="mt-1 text-muted-foreground">{entry.channel_provider}</p> : null}
               </td>
               <td className="px-5 py-3 text-xs tabular-nums text-muted-foreground">
                 {entry.latency_millis > 0 ? t('{{seconds}} seconds', { seconds: (entry.latency_millis / 1000).toFixed(2) }) : '—'}
+              </td>
+              <td className="px-5 py-3 text-xs tabular-nums text-muted-foreground">
+                {entry.ttft_millis > 0 ? t('{{millis}} ms', { millis: entry.ttft_millis }) : '—'}
+              </td>
+              <td className="px-5 py-3 text-xs tabular-nums text-muted-foreground">
+                {entry.tpot_millis > 0 ? t('{{millis}} ms', { millis: entry.tpot_millis.toFixed(1) }) : '—'}
+              </td>
+              <td className="px-5 py-3 text-xs tabular-nums text-muted-foreground">
+                {entry.e2e_millis > 0 ? t('{{seconds}} seconds', { seconds: (entry.e2e_millis / 1000).toFixed(2) }) : '—'}
               </td>
               <td className="px-5 py-3 tabular-nums">{formatMicrosExact(entry.cost_micros, i18n.language)}</td>
               <td className="px-5 py-3 tabular-nums">{formatMicrosExact(entry.charged_micros, i18n.language)}</td>

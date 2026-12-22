@@ -58,11 +58,16 @@ type CallTrace struct {
 	ChannelName       string
 	ChannelProvider   string
 	LatencyMillis     int64
-	HTTPStatus        int
-	UpstreamStatus    int
-	IsStream          bool
-	ClientIP          string
-	UserAgent         string
+	// TTFTMillis is the time to first output token for streaming calls and
+	// E2EMillis is the full request wall-clock time. Both stay zero when the
+	// caller does not measure them.
+	TTFTMillis     int64
+	E2EMillis      int64
+	HTTPStatus     int
+	UpstreamStatus int
+	IsStream       bool
+	ClientIP       string
+	UserAgent      string
 	// RequestedModel is the smart route alias the caller asked for. It is empty
 	// for a direct model call.
 	RequestedModel string
@@ -99,6 +104,11 @@ type UsageView struct {
 	ImageCount        int       `json:"image_count"`
 	DurationMillis    int64     `json:"duration_millis"`
 	LatencyMillis     int64     `json:"latency_millis"`
+	TTFTMillis        int64     `json:"ttft_millis"`
+	TPOTMillis        float64   `json:"tpot_millis"`
+	E2EMillis         int64     `json:"e2e_millis"`
+	CacheHitTokens    int       `json:"cache_hit_tokens"`
+	CacheWriteTokens  int       `json:"cache_write_tokens"`
 	CostMicros        int64     `json:"cost_micros"`
 	ChargedMicros     int64     `json:"charged_micros"`
 	BillingSource     string    `json:"billing_source"`
@@ -597,6 +607,19 @@ func (s *Service) usageLogEntry(token *model.APIToken, plan *ChargePlan, item *m
 			}
 		}
 	}
+	e2eMillis := max(trace.E2EMillis, trace.LatencyMillis, int64(0))
+	ttftMillis := max(trace.TTFTMillis, int64(0))
+	if ttftMillis > e2eMillis {
+		ttftMillis = e2eMillis
+	}
+	tpotMillis := 0.0
+	if usage.CompletionTokens > 0 && e2eMillis > 0 {
+		generationMillis := e2eMillis
+		if ttftMillis > 0 {
+			generationMillis = max(e2eMillis-ttftMillis, int64(0))
+		}
+		tpotMillis = float64(generationMillis) / float64(usage.CompletionTokens)
+	}
 	entry := model.UsageLog{
 		RequestID:         common.TruncateRunes(strings.TrimSpace(trace.RequestID), 64),
 		UpstreamRequestID: common.TruncateRunes(strings.TrimSpace(trace.UpstreamRequestID), 128),
@@ -621,6 +644,11 @@ func (s *Service) usageLogEntry(token *model.APIToken, plan *ChargePlan, item *m
 		ImageCount:        usage.ImageCount,
 		DurationMillis:    usage.DurationMillis,
 		LatencyMillis:     trace.LatencyMillis,
+		TTFTMillis:        ttftMillis,
+		TPOTMillis:        tpotMillis,
+		E2EMillis:         e2eMillis,
+		CacheHitTokens:    usage.CacheHitTokens,
+		CacheWriteTokens:  usage.CacheWriteTokens,
 		BillingSource:     source,
 		Status:            status,
 		ErrorCode:         common.TruncateRunes(code, 64),
@@ -942,6 +970,11 @@ func (s *Service) usageViews(query *gorm.DB, limit int, withPayload bool) ([]Usa
 			ImageCount:        log.ImageCount,
 			DurationMillis:    log.DurationMillis,
 			LatencyMillis:     log.LatencyMillis,
+			TTFTMillis:        log.TTFTMillis,
+			TPOTMillis:        log.TPOTMillis,
+			E2EMillis:         log.E2EMillis,
+			CacheHitTokens:    log.CacheHitTokens,
+			CacheWriteTokens:  log.CacheWriteTokens,
 			CostMicros:        log.CostMicros,
 			ChargedMicros:     log.ChargedMicros,
 			BillingSource:     log.BillingSource,

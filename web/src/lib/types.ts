@@ -650,6 +650,11 @@ export interface UsageEntry {
   image_count: number
   duration_millis: number
   latency_millis: number
+  ttft_millis: number
+  tpot_millis: number
+  e2e_millis: number
+  cache_hit_tokens: number
+  cache_write_tokens: number
   cost_micros: number
   charged_micros: number
   billing_source: string

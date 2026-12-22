@@ -217,6 +217,7 @@ func (s *Service) relayStream(ctx context.Context, channel *model.Channel, item 
 	var billable strings.Builder
 	emitted := false
 	sawUsageChunk := false
+	var firstTokenAt time.Time
 	var streamErr error
 	scanner := bufio.NewScanner(response.Body)
 	scanner.Buffer(make([]byte, 64<<10), maxStreamLineBytes)
@@ -246,6 +247,9 @@ func (s *Service) relayStream(ctx context.Context, channel *model.Channel, item 
 				continue
 			}
 			normalizeStreamChunk(out, item.Name, streamID, created)
+			if firstTokenAt.IsZero() && streamChunkHasOutput(out) {
+				firstTokenAt = time.Now()
+			}
 			collectStreamText(out, &content, &billable)
 			// An OpenAI-compatible upstream that honours include_usage sends
 			// its own final usage chunk; do not repeat it below.
@@ -284,6 +288,9 @@ func (s *Service) relayStream(ctx context.Context, channel *model.Channel, item 
 				continue
 			}
 			normalizeStreamChunk(out, item.Name, streamID, created)
+			if firstTokenAt.IsZero() && streamChunkHasOutput(out) {
+				firstTokenAt = time.Now()
+			}
 			collectStreamText(out, &content, &billable)
 			payload, err := json.Marshal(out)
 			if err != nil {
@@ -327,6 +334,7 @@ func (s *Service) relayStream(ctx context.Context, channel *model.Channel, item 
 		Usage:             usage,
 		UpstreamStatus:    response.StatusCode,
 		UpstreamRequestID: upstreamRequestID,
+		FirstTokenAt:      firstTokenAt,
 	}, streamErr
 }
 
@@ -453,6 +461,22 @@ func firstChoiceContent(response *dto.OpenAITextResponse) string {
 	return ""
 }
 
+// streamChunkHasOutput reports whether a chunk carries generated output, as
+// opposed to an empty role/finish/usage frame. It defines the stopwatch point
+// for TTFT.
+func streamChunkHasOutput(chunk *dto.ChatCompletionsStreamResponse) bool {
+	if chunk == nil {
+		return false
+	}
+	for index := range chunk.Choices {
+		delta := &chunk.Choices[index].Delta
+		if delta.GetContentString() != "" || delta.GetReasoningContent() != "" || len(delta.ToolCalls) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // collectStreamText records visible content for ChatResult and all generated
 // text, including tool-call arguments, for the billing fallback.
 func collectStreamText(chunk *dto.ChatCompletionsStreamResponse, content, billable *strings.Builder) {
@@ -487,17 +511,20 @@ func estimateRequestUsage(req *dto.GeneralOpenAIRequest, response *dto.OpenAITex
 }
 
 func streamUsagePayload(id string, created int64, modelName string, usage relaycommon.ChatUsage) ([]byte, error) {
+	usagePayload := &dto.Usage{
+		PromptTokens:     usage.PromptTokens,
+		CompletionTokens: usage.CompletionTokens,
+		TotalTokens:      usage.TotalTokens,
+	}
+	usagePayload.PromptTokensDetails.CachedTokens = usage.CacheHitTokens
+	usagePayload.PromptTokensDetails.CacheWriteTokens = usage.CacheWriteTokens
 	chunk := dto.ChatCompletionsStreamResponse{
 		Id:      id,
 		Object:  "chat.completion.chunk",
 		Created: created,
 		Model:   modelName,
 		Choices: []dto.ChatCompletionsStreamResponseChoice{},
-		Usage: &dto.Usage{
-			PromptTokens:     usage.PromptTokens,
-			CompletionTokens: usage.CompletionTokens,
-			TotalTokens:      usage.TotalTokens,
-		},
+		Usage:   usagePayload,
 	}
 	return json.Marshal(chunk)
 }

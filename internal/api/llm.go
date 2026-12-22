@@ -415,6 +415,7 @@ func (a *App) handleTokenChat(c *gin.Context) {
 	if err != nil {
 		payloadErr = err
 		trace.LatencyMillis = time.Since(begin).Milliseconds()
+		applyCallTiming(&trace, begin, nil)
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
 		_ = a.llm.RecordFailedCall(token, nil, primary, trace, serviceErrorCode(err, "insufficient_quota"))
 		failOpenAI(c, err)
@@ -423,7 +424,7 @@ func (a *App) handleTokenChat(c *gin.Context) {
 	start := time.Now()
 	if stream {
 		streamOwnsPayload = true
-		a.serveChatStream(c, token, plan, items, routeName, &req, raw, requestID, start)
+		a.serveChatStream(c, token, plan, items, routeName, &req, raw, requestID, begin, start)
 		return
 	}
 	result, item, channel, attempts, err := a.llm.ChatRoute(c.Request.Context(), token, items, &req)
@@ -434,6 +435,7 @@ func (a *App) handleTokenChat(c *gin.Context) {
 	trace.RequestedModel = routeName
 	trace.RoutingAttempts = attempts
 	trace.LatencyMillis = latency
+	applyCallTiming(&trace, begin, result)
 	trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadGateway)
 	trace.UpstreamStatus = serviceUpstreamStatus(err)
 	trace.UpstreamRequestID = serviceUpstreamRequestID(err)
@@ -571,6 +573,7 @@ func (a *App) handleTokenImage(c *gin.Context) {
 	if err != nil {
 		payloadErr = err
 		trace.LatencyMillis = time.Since(begin).Milliseconds()
+		applyCallTiming(&trace, begin, nil)
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
 		_ = a.llm.RecordFailedCall(token, nil, primary, trace, serviceErrorCode(err, "insufficient_quota"))
 		failOpenAI(c, err)
@@ -585,6 +588,7 @@ func (a *App) handleTokenImage(c *gin.Context) {
 	trace.RequestedModel = routeName
 	trace.RoutingAttempts = attempts
 	trace.LatencyMillis = time.Since(start).Milliseconds()
+	applyCallTiming(&trace, begin, nil)
 	trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadGateway)
 	trace.UpstreamStatus = serviceUpstreamStatus(err)
 	trace.UpstreamRequestID = serviceUpstreamRequestID(err)
@@ -609,7 +613,7 @@ func (a *App) handleTokenImage(c *gin.Context) {
 // serveChatStream forwards upstream SSE frames to the client and settles the
 // charge once the stream ends. It never writes a JSON body, because response
 // headers are committed by the first event.
-func (a *App) serveChatStream(c *gin.Context, token *model.APIToken, plan *service.ChargePlan, items []model.Model, routeName string, req *dto.GeneralOpenAIRequest, raw []byte, requestID string, start time.Time) {
+func (a *App) serveChatStream(c *gin.Context, token *model.APIToken, plan *service.ChargePlan, items []model.Model, routeName string, req *dto.GeneralOpenAIRequest, raw []byte, requestID string, begin, start time.Time) {
 	var payloadResult *service.ChatResult
 	var payloadErr error
 	defer func() {
@@ -623,18 +627,19 @@ func (a *App) serveChatStream(c *gin.Context, token *model.APIToken, plan *servi
 	if item == nil {
 		item = &items[0]
 	}
-	payloadErr = a.finishChatStream(c, token, plan, item, channel, routeName, attempts, stream, requestID, start, result, err, failOpenAI)
+	payloadErr = a.finishChatStream(c, token, plan, item, channel, routeName, attempts, stream, requestID, begin, start, result, err, failOpenAI)
 }
 
 // finishChatStream records and settles a platform stream, then finishes the
 // response. Tokens already produced by the provider are billed even when the
 // downstream connection broke or the upstream stream failed midway.
-func (a *App) finishChatStream(c *gin.Context, token *model.APIToken, plan *service.ChargePlan, item *model.Model, channel *model.Channel, routeName string, attempts int, stream *eventStream, requestID string, start time.Time, result *service.ChatResult, err error, failCall func(*gin.Context, error)) error {
+func (a *App) finishChatStream(c *gin.Context, token *model.APIToken, plan *service.ChargePlan, item *model.Model, channel *model.Channel, routeName string, attempts int, stream *eventStream, requestID string, begin, start time.Time, result *service.ChatResult, err error, failCall func(*gin.Context, error)) error {
 	emit := stream.emit
 	trace := requestTrace(c, requestID, channel, true)
 	trace.RequestedModel = routeName
 	trace.RoutingAttempts = attempts
 	trace.LatencyMillis = time.Since(start).Milliseconds()
+	applyCallTiming(&trace, begin, result)
 	trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadGateway)
 	trace.UpstreamStatus = serviceUpstreamStatus(err)
 	trace.UpstreamRequestID = serviceUpstreamRequestID(err)
@@ -714,6 +719,23 @@ func requestTrace(c *gin.Context, requestID string, channel *model.Channel, stre
 		trace.ChannelProvider = channel.Provider
 	}
 	return trace
+}
+
+// applyCallTiming fills the end-to-end duration and, when the relay observed
+// a first streamed token, TTFT relative to the request's begin time.
+func applyCallTiming(trace *service.CallTrace, begin time.Time, result *service.ChatResult) {
+	if trace == nil {
+		return
+	}
+	elapsed := max(time.Since(begin).Milliseconds(), int64(0))
+	trace.E2EMillis = max(trace.E2EMillis, elapsed, trace.LatencyMillis)
+	if result != nil && !result.FirstTokenAt.IsZero() {
+		ttft := max(result.FirstTokenAt.Sub(begin).Milliseconds(), int64(0))
+		if trace.E2EMillis > 0 && ttft > trace.E2EMillis {
+			ttft = trace.E2EMillis
+		}
+		trace.TTFTMillis = ttft
+	}
 }
 
 // payloadOutput renders the stored response body. Non-streaming responses keep
@@ -1696,6 +1718,7 @@ func (a *App) serveTrialImage(c *gin.Context, resolve func(*trialImageRequest) (
 	if err != nil {
 		payloadErr = err
 		trace.LatencyMillis = time.Since(begin).Milliseconds()
+		applyCallTiming(&trace, begin, nil)
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
 		_ = a.llm.RecordFailedCall(token, nil, item, trace, serviceErrorCode(err, "insufficient_quota"))
 		fail(c, err)
@@ -1712,6 +1735,7 @@ func (a *App) serveTrialImage(c *gin.Context, resolve func(*trialImageRequest) (
 	trace.RequestedModel = item.Name
 	trace.RoutingAttempts = attempts
 	trace.LatencyMillis = time.Since(start).Milliseconds()
+	applyCallTiming(&trace, begin, nil)
 	trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadGateway)
 	trace.UpstreamStatus = serviceUpstreamStatus(err)
 	trace.UpstreamRequestID = serviceUpstreamRequestID(err)
@@ -1842,6 +1866,7 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 	if err != nil {
 		payloadErr = err
 		trace.LatencyMillis = time.Since(begin).Milliseconds()
+		applyCallTiming(&trace, begin, nil)
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
 		_ = a.llm.RecordFailedCall(token, nil, primary, trace, serviceErrorCode(err, "insufficient_quota"))
 		fail(c, err)
@@ -1849,7 +1874,7 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 	}
 	start := time.Now()
 	if stream {
-		a.serveTrialChatStream(c, token, plan, items, primary, routeName, &req, requestID, start, &payloadResult, &payloadErr)
+		a.serveTrialChatStream(c, token, plan, items, primary, routeName, &req, requestID, begin, start, &payloadResult, &payloadErr)
 		return
 	}
 	var result *service.ChatResult
@@ -1866,6 +1891,7 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 	trace.RequestedModel = routeName
 	trace.RoutingAttempts = attempts
 	trace.LatencyMillis = time.Since(start).Milliseconds()
+	applyCallTiming(&trace, begin, result)
 	trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadGateway)
 	trace.UpstreamStatus = serviceUpstreamStatus(err)
 	trace.UpstreamRequestID = serviceUpstreamRequestID(err)
@@ -1890,14 +1916,14 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 // serveTrialChatStream relays a console trial conversation as SSE and settles
 // the charge once the stream ends. Tokens produced before a client disconnect
 // or upstream failure are still billed, matching the data-plane stream path.
-func (a *App) serveTrialChatStream(c *gin.Context, token *model.APIToken, plan *service.ChargePlan, items []model.Model, primary *model.Model, routeName string, req *trialChatRequest, requestID string, start time.Time, payloadResult **service.ChatResult, payloadErr *error) {
+func (a *App) serveTrialChatStream(c *gin.Context, token *model.APIToken, plan *service.ChargePlan, items []model.Model, primary *model.Model, routeName string, req *trialChatRequest, requestID string, begin, start time.Time, payloadResult **service.ChatResult, payloadErr *error) {
 	stream := &eventStream{c: c}
 	result, served, usedChannel, attempts, err := a.llm.ChatCandidatesStream(c.Request.Context(), token, items, req.Messages, req.MaxTokens, req.ChatOptions, stream.emit)
 	if served == nil {
 		served = primary
 	}
 	*payloadResult = result
-	*payloadErr = a.finishChatStream(c, token, plan, served, usedChannel, routeName, attempts, stream, requestID, start, result, err, fail)
+	*payloadErr = a.finishChatStream(c, token, plan, served, usedChannel, routeName, attempts, stream, requestID, begin, start, result, err, fail)
 }
 
 // --- Organization quota and member allowances ----------------------------
