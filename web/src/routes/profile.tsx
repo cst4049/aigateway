@@ -274,14 +274,13 @@ function BalanceAlertCard() {
     queryFn: () => api<AlertRule[]>('/me/alert-rules'),
   })
   const [threshold, setThreshold] = useState('')
-  const [enabled, setEnabled] = useState(true)
   const [error, setError] = useState('')
+  const balanceRule = rules.data?.find((item) => item.metric === 'balance')
 
   useEffect(() => {
     if (!rules.data) return
     const rule = rules.data.find((item) => item.metric === 'balance')
     setThreshold(rule ? String(rule.threshold_micros / MICROS_PER_CNY) : '')
-    setEnabled(rule?.enabled ?? true)
   }, [rules.data])
 
   const save = useMutation({
@@ -293,11 +292,11 @@ function BalanceAlertCard() {
           organization_id: 0,
           metric: 'balance',
           threshold_micros: thresholdMicros,
-          enabled,
+          enabled: true,
         },
       }),
     onSuccess: () => {
-      notifySuccess(t('Alert rule saved'))
+      notifySuccess(t('Balance alert saved'))
       void queryClient.invalidateQueries({ queryKey: queryKeys.alertRules })
       void queryClient.invalidateQueries({ queryKey: ['me', 'alerts'] })
       void queryClient.invalidateQueries({ queryKey: queryKeys.alertUnread })
@@ -309,6 +308,16 @@ function BalanceAlertCard() {
       }
       notifyError(saveError)
     },
+  })
+
+  const remove = useMutation({
+    mutationFn: (ruleId: number) => api<{ ok: boolean }>(`/me/alert-rules/${ruleId}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      notifySuccess(t('Balance alert cleared'))
+      setThreshold('')
+      void queryClient.invalidateQueries({ queryKey: queryKeys.alertRules })
+    },
+    onError: (removeError) => notifyError(removeError),
   })
 
   return (
@@ -330,6 +339,11 @@ function BalanceAlertCard() {
             className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end"
             onSubmit={(event) => {
               event.preventDefault()
+              if (!threshold.trim()) {
+                setError('')
+                if (balanceRule) remove.mutate(balanceRule.id)
+                return
+              }
               const amount = Number(threshold)
               if (!Number.isFinite(amount) || amount <= 0) {
                 setError(t('Choose an amount greater than zero'))
@@ -343,7 +357,7 @@ function BalanceAlertCard() {
             <Field
               label={t('Threshold (CNY)')}
               htmlFor="profile-balance-threshold"
-              hint={t('The alert fires once when the value drops below the threshold and re-arms after it recovers.')}
+              hint={t('The alert fires once when the value drops below the threshold and re-arms after it recovers. Leave empty and save to turn it off.')}
               error={error || undefined}
             >
               <Input
@@ -356,18 +370,9 @@ function BalanceAlertCard() {
                 onChange={(event) => setThreshold(event.target.value)}
               />
             </Field>
-            <div className="flex flex-wrap items-center gap-3 pb-1">
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  className="size-4 rounded border"
-                  checked={enabled}
-                  onChange={(event) => setEnabled(event.target.checked)}
-                />
-                {t('Rule enabled')}
-              </label>
-              <Button type="submit" loading={save.isPending}>
-                {t('Save rule')}
+            <div className="flex items-center gap-3 pb-1">
+              <Button type="submit" loading={save.isPending || remove.isPending}>
+                {t('Save')}
               </Button>
             </div>
           </form>

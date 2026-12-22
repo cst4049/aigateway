@@ -58,7 +58,7 @@ export function NotificationsPage(props: { initialTab?: NotificationTab }) {
         id={`notifications-panel-${activeTab}`}
         aria-labelledby={tabs.length > 1 ? `notifications-tab-${activeTab}` : undefined}
       >
-        {activeTab === 'personal' ? <AlertsPage embedded /> : <SystemAnnouncementsPage embedded />}
+        {activeTab === 'personal' ? <AlertsPage /> : <SystemAnnouncementsPage embedded />}
       </div>
     </div>
   )
