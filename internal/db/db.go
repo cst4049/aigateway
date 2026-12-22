@@ -147,13 +147,11 @@ func Migrate(gdb *gorm.DB) error {
 		&model.BYOKModel{},
 		&model.BYOKSetting{},
 		&model.BYOKSettingTarget{},
-		&model.BYOKMapping{},
 		&model.TrafficOrg{},
 		&model.TrafficUser{},
 		&model.TrafficToken{},
 		&model.ModelProbe{},
 		&model.SystemMetric{},
-		&model.QuotaAllocation{},
 		&model.UsageLog{},
 		&model.UsagePayload{},
 		&model.WalletTransaction{},
@@ -182,10 +180,7 @@ func Migrate(gdb *gorm.DB) error {
 	if err := migrateTrafficTables(gdb); err != nil {
 		return err
 	}
-	if err := migrateRetiredTokenColumns(gdb); err != nil {
-		return err
-	}
-	if err := migrateRetiredUsageColumns(gdb); err != nil {
+	if err := migrateRetiredSchema(gdb); err != nil {
 		return err
 	}
 	if err := migrateUnitCodes(gdb); err != nil {
@@ -382,33 +377,68 @@ func migrateLegacyMemberTraffic(tx *gorm.DB) error {
 	return nil
 }
 
-// migrateRetiredTokenColumns drops columns retired from api_tokens: the
-// per-key usage counters, the explicit scope (ownership now follows
-// organization_id), the unused free and billing-user fields, and the
-// department snapshot (the department is derived from the creator's current
-// membership). Existing databases keep the columns until this runs; fresh
-// databases skip it.
-func migrateRetiredTokenColumns(gdb *gorm.DB) error {
-	if err := gdb.Exec(`ALTER TABLE api_tokens
-		DROP COLUMN IF EXISTS scope,
-		DROP COLUMN IF EXISTS free,
-		DROP COLUMN IF EXISTS billing_user_id,
-		DROP COLUMN IF EXISTS last_used_at,
-		DROP COLUMN IF EXISTS daily_used_date,
-		DROP COLUMN IF EXISTS daily_used_count,
-		DROP COLUMN IF EXISTS unit_id,
-		DROP COLUMN IF EXISTS unit_code`).Error; err != nil {
-		return fmt.Errorf("drop retired token columns: %w", err)
+// migrateRetiredSchema removes tables and columns left behind by retired
+// features. Legacy trial tokens are revoked before their column is removed so
+// an old trial key cannot become usable as a regular token. Every statement is
+// idempotent, so fresh databases and restarts are no-ops.
+func migrateRetiredSchema(gdb *gorm.DB) error {
+	legacyTrialColumns, err := tableColumns(gdb, "api_tokens", "trial")
+	if err != nil {
+		return fmt.Errorf("inspect legacy trial token column: %w", err)
 	}
-	return nil
-}
-
-// migrateRetiredUsageColumns drops the removed caller_user_id column from
-// usage_logs; personal usage is attributed by user_id.
-func migrateRetiredUsageColumns(gdb *gorm.DB) error {
-	if err := gdb.Exec(`ALTER TABLE usage_logs
-		DROP COLUMN IF EXISTS caller_user_id`).Error; err != nil {
-		return fmt.Errorf("drop retired usage columns: %w", err)
+	if legacyTrialColumns > 0 {
+		if err := gdb.Exec(`UPDATE api_tokens SET status = 'revoked'
+			WHERE trial = TRUE AND status <> 'revoked'`).Error; err != nil {
+			return fmt.Errorf("revoke legacy trial tokens: %w", err)
+		}
+	}
+	statements := []string{
+		`DROP TABLE IF EXISTS mfa_challenges`,
+		`DROP TABLE IF EXISTS byok_mappings`,
+		`DROP TABLE IF EXISTS quota_allocations`,
+		`DELETE FROM system_settings WHERE key = 'default_model_routing_strategy'`,
+		`ALTER TABLE api_tokens
+			DROP COLUMN IF EXISTS scope,
+			DROP COLUMN IF EXISTS free,
+			DROP COLUMN IF EXISTS billing_user_id,
+			DROP COLUMN IF EXISTS last_used_at,
+			DROP COLUMN IF EXISTS daily_used_date,
+			DROP COLUMN IF EXISTS daily_used_count,
+			DROP COLUMN IF EXISTS unit_id,
+			DROP COLUMN IF EXISTS unit_code,
+			DROP COLUMN IF EXISTS trial,
+			DROP COLUMN IF EXISTS routing_strategy`,
+		`ALTER TABLE usage_logs
+			DROP COLUMN IF EXISTS caller_user_id`,
+		`ALTER TABLE channels
+			DROP COLUMN IF EXISTS trial_enabled,
+			DROP COLUMN IF EXISTS trial_rpm,
+			DROP COLUMN IF EXISTS priority,
+			DROP COLUMN IF EXISTS weight,
+			DROP COLUMN IF EXISTS purchase_discount,
+			DROP COLUMN IF EXISTS sale_multiplier`,
+		`ALTER TABLE models
+			DROP COLUMN IF EXISTS visibility,
+			DROP COLUMN IF EXISTS trial_enabled`,
+		`ALTER TABLE users
+			DROP COLUMN IF EXISTS mfa_enabled,
+			DROP COLUMN IF EXISTS mfa_secret,
+			DROP COLUMN IF EXISTS mfa_recovery_hashes,
+			DROP COLUMN IF EXISTS mfa_last_used_step`,
+		`ALTER TABLE announcements
+			DROP COLUMN IF EXISTS category,
+			DROP COLUMN IF EXISTS starts_at,
+			DROP COLUMN IF EXISTS expires_at,
+			DROP COLUMN IF EXISTS pinned_until`,
+		`ALTER TABLE audit_logs
+			DROP COLUMN IF EXISTS target_type,
+			DROP COLUMN IF EXISTS target_id,
+			DROP COLUMN IF EXISTS module`,
+	}
+	for _, statement := range statements {
+		if err := gdb.Exec(statement).Error; err != nil {
+			return fmt.Errorf("drop retired schema: %w", err)
+		}
 	}
 	return nil
 }
@@ -625,6 +655,13 @@ func migrateLegacyBYOK(gdb *gorm.DB) error {
 // the organization wallet because departments no longer hold quota. Every
 // active allocation is then closed so the upgrade is idempotent.
 func migrateMemberQuotas(gdb *gorm.DB) error {
+	hasAllocations, err := tableExists(gdb, "quota_allocations")
+	if err != nil {
+		return fmt.Errorf("inspect legacy quota allocations: %w", err)
+	}
+	if !hasAllocations {
+		return nil
+	}
 	return gdb.Transaction(func(tx *gorm.DB) error {
 		statements := []string{
 			`WITH totals AS (

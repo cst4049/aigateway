@@ -372,7 +372,7 @@ func (s *Service) createChannel(actor *model.User, scope string, owner int64, in
 	}); err != nil {
 		return nil, err
 	}
-	s.audit.Record(actor, s.orgPtr(scope, owner), "channel.create", "channel", common.Itoa(channel.ID), map[string]any{
+	s.audit.Record(actor, s.orgPtr(scope, owner), "channel.create", map[string]any{
 		"name": channel.Name, "provider": channel.Provider, "protocol": channel.Protocol, "scope": channel.Scope, "model_ids": selectionModelIDs(selected),
 	}, meta)
 	for _, item := range selected {
@@ -486,7 +486,7 @@ func (s *Service) updateChannel(actor *model.User, scope string, owner, channelI
 		if linksProvided {
 			auditModelIDs = selectionModelIDs(selected)
 		}
-		s.audit.Record(actor, s.orgPtr(scope, owner), "channel.update", "channel", common.Itoa(channel.ID), map[string]any{
+		s.audit.Record(actor, s.orgPtr(scope, owner), "channel.update", map[string]any{
 			"name": channel.Name, "protocol": channel.Protocol, "status": channel.Status, "model_ids": auditModelIDs,
 		}, meta)
 		return nil
@@ -540,7 +540,7 @@ func (s *Service) deleteChannel(actor *model.User, scope string, owner, channelI
 		if err := tx.Delete(&channel).Error; err != nil {
 			return err
 		}
-		s.audit.Record(actor, s.orgPtr(scope, owner), "channel.delete", "channel", common.Itoa(channel.ID), map[string]any{"name": channel.Name}, meta)
+		s.audit.Record(actor, s.orgPtr(scope, owner), "channel.delete", map[string]any{"name": channel.Name}, meta)
 		return nil
 	})
 	if err != nil {

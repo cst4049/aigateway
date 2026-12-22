@@ -240,7 +240,7 @@ func (s *Service) UpdateMenuPermissions(actor *model.User, input map[string][]st
 	s.mu.Lock()
 	s.menus = menus
 	s.mu.Unlock()
-	s.audit.Record(actor, nil, "permissions.update", "permissions", "global", map[string]any{"roles": menus}, meta)
+	s.audit.Record(actor, nil, "permissions.update", map[string]any{"roles": menus}, meta)
 	return cloneRoleMenus(menus), nil
 }
 

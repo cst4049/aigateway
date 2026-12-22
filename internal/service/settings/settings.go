@@ -46,10 +46,6 @@ const (
 	settingAlertChannelLatencyMS          = "alert_channel_latency_ms"
 	settingAlertDiskUsagePercent          = "alert_disk_usage_percent"
 	settingAlertMemoryUsagePercent        = "alert_memory_usage_percent"
-	// settingDefaultModelRoutingStrategy is no longer editable. It is kept so
-	// stored rows from before the routing policy rework are ignored quietly
-	// instead of failing the numeric parser.
-	settingDefaultModelRoutingStrategy = "default_model_routing_strategy"
 
 	// Login security settings. Session lifetimes are stored in minutes and
 	// hours so administrators can tune them without a restart; both are
@@ -391,10 +387,6 @@ func (s *Service) apply(key, value string, roleMenuVersion int) {
 			return
 		}
 		s.values.TrialRequireLogin = parsed
-		return
-	case settingDefaultModelRoutingStrategy:
-		// Retained so databases written before the routing policy rework keep
-		// loading; automatic routing is now the fixed fallback.
 		return
 	case settingPasswordRequireLetter, settingPasswordRequireDigit, settingPasswordRequireSymbol,
 		settingPasswordAllowChinese, settingRegistrationEmailEnabled, settingCaptchaRequired:
@@ -785,7 +777,7 @@ func (s *Service) Update(actor *model.User, input SettingsInput, meta common.Req
 	}
 	view := s.values
 	s.mu.Unlock()
-	s.audit.Record(actor, nil, "settings.update", "settings", "global", map[string]any{
+	s.audit.Record(actor, nil, "settings.update", map[string]any{
 		"default_max_orgs":                   view.DefaultMaxOrgs,
 		"trial_daily_limit":                  view.TrialDailyLimit,
 		"trial_rpm":                          view.TrialRPM,
@@ -844,7 +836,7 @@ func (s *Service) UpdateSecurity(actor *model.User, input SecurityInput, meta co
 	s.mu.Lock()
 	s.security = view
 	s.mu.Unlock()
-	s.audit.Record(actor, nil, "settings.security_update", "settings", "login_security", map[string]any{
+	s.audit.Record(actor, nil, "settings.security_update", map[string]any{
 		"session_idle_minutes":   view.SessionIdleMinutes,
 		"session_absolute_hours": view.SessionAbsoluteHours,
 		"captcha_required":       view.CaptchaRequired,
@@ -894,7 +886,7 @@ func (s *Service) UpdatePassword(actor *model.User, input PasswordInput, meta co
 	s.mu.Lock()
 	s.password = view
 	s.mu.Unlock()
-	s.audit.Record(actor, nil, "settings.password_update", "settings", "password_policy", map[string]any{
+	s.audit.Record(actor, nil, "settings.password_update", map[string]any{
 		"min_length":     view.MinLength,
 		"require_letter": view.RequireLetter,
 		"require_digit":  view.RequireDigit,
@@ -920,7 +912,7 @@ func (s *Service) UpdateRegistration(actor *model.User, input RegistrationInput,
 	s.mu.Lock()
 	s.register = view
 	s.mu.Unlock()
-	s.audit.Record(actor, nil, "settings.registration_update", "settings", "registration", map[string]any{
+	s.audit.Record(actor, nil, "settings.registration_update", map[string]any{
 		"email_self_registration": view.EmailSelfRegistration,
 	}, meta)
 	return &view, nil
@@ -977,7 +969,7 @@ func (s *Service) UpdateBranding(actor *model.User, input BrandingInput, meta co
 	s.mu.Lock()
 	s.branding = view
 	s.mu.Unlock()
-	s.audit.Record(actor, nil, "branding.update", "branding", "global", map[string]any{
+	s.audit.Record(actor, nil, "branding.update", map[string]any{
 		"platform_name_zh": view.PlatformNameZh,
 		"platform_name_en": view.PlatformNameEn,
 		"has_logo":         view.LogoURL != "",

@@ -154,7 +154,7 @@ func (s *Service) Register(username, displayName, email, password string, meta c
 		}
 		return nil, err
 	}
-	s.audit.Record(&user, nil, "auth.register", "user", uuidShort(user.ID), map[string]any{"username": user.Username}, meta)
+	s.audit.Record(&user, nil, "auth.register", map[string]any{"username": user.Username}, meta)
 	return &user, nil
 }
 
@@ -211,7 +211,7 @@ func (s *Service) RequestRegistrationCode(email string, meta common.RequestMeta)
 		s.db.Model(&row).Update("used_at", now)
 		return common.ErrNotificationSendFailed
 	}
-	s.audit.Record(nil, nil, "auth.registration_code", "email", "", map[string]any{"success": true}, meta)
+	s.audit.Record(nil, nil, "auth.registration_code", map[string]any{"success": true}, meta)
 	return nil
 }
 
@@ -354,16 +354,16 @@ func (s *Service) Login(username, password string, meta common.RequestMeta) (*mo
 	err := s.db.Where("username = ?", username).First(&user).Error
 	if err != nil {
 		security.VerifyDummy(password)
-		s.audit.Record(nil, nil, "auth.login_failed", "user", "", map[string]any{"username": username}, meta)
+		s.audit.Record(nil, nil, "auth.login_failed", map[string]any{"username": username}, meta)
 		return nil, common.ErrInvalidCredentials
 	}
 	ok, verifyErr := security.VerifyPassword(user.PasswordHash, password)
 	if verifyErr != nil || !ok {
-		s.audit.Record(&user, nil, "auth.login_failed", "user", uuidShort(user.ID), nil, meta)
+		s.audit.Record(&user, nil, "auth.login_failed", nil, meta)
 		return nil, common.ErrInvalidCredentials
 	}
 	if user.Status != model.UserStatusActive {
-		s.audit.Record(&user, nil, "auth.login_failed", "user", uuidShort(user.ID), map[string]any{"reason": "disabled"}, meta)
+		s.audit.Record(&user, nil, "auth.login_failed", map[string]any{"reason": "disabled"}, meta)
 		return nil, common.NewError(403, "user_disabled", "This account has been disabled")
 	}
 	now := time.Now()
@@ -371,7 +371,7 @@ func (s *Service) Login(username, password string, meta common.RequestMeta) (*mo
 		return nil, err
 	}
 	user.LastLoginAt = &now
-	s.audit.Record(&user, nil, "auth.login", "user", uuidShort(user.ID), map[string]any{"method": "password"}, meta)
+	s.audit.Record(&user, nil, "auth.login", map[string]any{"method": "password"}, meta)
 	return &user, nil
 }
 
@@ -448,7 +448,7 @@ func (s *Service) Logout(sessionID string, actor *model.User, meta common.Reques
 	if err := s.db.Model(&model.Session{}).Where("id = ?", sessionID).Update("revoked_at", now).Error; err != nil {
 		return err
 	}
-	s.audit.Record(actor, nil, "auth.logout", "session", sessionID, nil, meta)
+	s.audit.Record(actor, nil, "auth.logout", nil, meta)
 	return nil
 }
 
@@ -489,7 +489,7 @@ func (s *Service) ChangePassword(user *model.User, currentPassword, newPassword 
 	if err != nil {
 		return nil, "", nil, err
 	}
-	s.audit.Record(user, nil, "auth.password_change", "user", uuidShort(user.ID), nil, meta)
+	s.audit.Record(user, nil, "auth.password_change", nil, meta)
 	return user, raw, session, nil
 }
 
@@ -516,7 +516,7 @@ func (s *Service) UpdateProfile(user *model.User, displayName, email string, met
 	}
 	user.DisplayName = displayName
 	user.Email = emailValue
-	s.audit.Record(user, nil, "user.update_profile", "user", uuidShort(user.ID), nil, meta)
+	s.audit.Record(user, nil, "user.update_profile", nil, meta)
 	return user, nil
 }
 
@@ -554,7 +554,7 @@ func (s *Service) RevokeSession(userID int64, sessionID, currentID string, meta 
 	if err := s.db.Model(&session).Update("revoked_at", now).Error; err != nil {
 		return err
 	}
-	s.audit.Record(nil, nil, "auth.session_revoke", "session", sessionID, map[string]any{"current": sessionID == currentID, "user_id": userID}, meta)
+	s.audit.Record(nil, nil, "auth.session_revoke", map[string]any{"current": sessionID == currentID, "user_id": userID}, meta)
 	return nil
 }
 
@@ -565,7 +565,7 @@ func (s *Service) RevokeOtherSessions(userID int64, currentID string, meta commo
 		Update("revoked_at", now).Error; err != nil {
 		return err
 	}
-	s.audit.Record(nil, nil, "auth.sessions_revoke_others", "user", uuidShort(userID), nil, meta)
+	s.audit.Record(nil, nil, "auth.sessions_revoke_others", nil, meta)
 	return nil
 }
 

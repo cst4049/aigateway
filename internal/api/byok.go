@@ -199,6 +199,34 @@ func byokShouldFallback(match *service.BYOKMatch, err error, attempts int) bool 
 	return common.IsRetryableUpstreamError(err) || errors.Is(err, common.ErrRateLimited)
 }
 
+// byokTrace builds the call trace for one BYOK attempt. A non-nil route marks
+// the relay that answered or was tried last; a non-nil channel is the platform
+// channel used by a fallback call.
+func byokTrace(c *gin.Context, channel *model.Channel, route *model.BYOKRoute, requestID, modelName string, stream bool, attempts int, begin time.Time) service.CallTrace {
+	trace := requestTrace(c, requestID, channel, stream)
+	trace.RequestedModel = modelName
+	trace.RoutingAttempts = attempts
+	applyBYOKRouteTrace(&trace, route)
+	trace.LatencyMillis = time.Since(begin).Milliseconds()
+	return trace
+}
+
+func byokSuccessTrace(c *gin.Context, requestID, modelName string, stream bool, attempts int, begin time.Time, result *service.ChatResult) service.CallTrace {
+	trace := byokTrace(c, nil, nil, requestID, modelName, stream, attempts, begin)
+	trace.HTTPStatus = http.StatusOK
+	trace.UpstreamStatus = result.UpstreamStatus
+	trace.UpstreamRequestID = result.UpstreamRequestID
+	return trace
+}
+
+func byokErrorTrace(c *gin.Context, channel *model.Channel, route *model.BYOKRoute, requestID, modelName string, stream bool, attempts int, begin time.Time, err error) service.CallTrace {
+	trace := byokTrace(c, channel, route, requestID, modelName, stream, attempts, begin)
+	trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadGateway)
+	trace.UpstreamStatus = serviceUpstreamStatus(err)
+	trace.UpstreamRequestID = serviceUpstreamRequestID(err)
+	return trace
+}
+
 // handleTokenBYOKChat runs the personal BYOK branch of /v1/chat/completions.
 // Successful BYOK calls record the configured reference cost in the call log
 // with a zero platform charge, bypassing platform balance checks and traffic
@@ -211,9 +239,7 @@ func (a *App) handleTokenBYOKChat(c *gin.Context, token *model.APIToken, match *
 	plan, err := a.llm.CheckBYOKCall(token, promptTokens)
 	if err != nil {
 		*payloadErr = err
-		trace := requestTrace(c, requestID, nil, stream)
-		trace.RequestedModel = modelName
-		trace.LatencyMillis = time.Since(begin).Milliseconds()
+		trace := byokErrorTrace(c, nil, nil, requestID, modelName, stream, 0, begin, err)
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
 		_ = a.llm.RecordFailedCall(token, byokPlan(token), item, trace, serviceErrorCode(err, "insufficient_quota"))
 		failOpenAI(c, err)
@@ -224,7 +250,15 @@ func (a *App) handleTokenBYOKChat(c *gin.Context, token *model.APIToken, match *
 		a.serveBYOKChatStream(c, token, match, modelName, req, raw, requestID, begin, plan, promptTokens)
 		return
 	}
+	writeResult := func(c *gin.Context, result *service.ChatResult) {
+		c.JSON(http.StatusOK, result.Response)
+	}
+	a.runBYOKChat(c, token, match, modelName, req, plan, promptTokens, requestID, begin, writeResult, failOpenAI, payloadResult, payloadErr)
+}
 
+// runBYOKChat executes a non-streaming BYOK call and its platform fallback.
+func (a *App) runBYOKChat(c *gin.Context, token *model.APIToken, match *service.BYOKMatch, modelName string, req *dto.GeneralOpenAIRequest, plan *service.ChargePlan, promptTokens int, requestID string, begin time.Time, writeResult func(*gin.Context, *service.ChatResult), failCall func(*gin.Context, error), payloadResult **service.ChatResult, payloadErr *error) {
+	item := a.llm.BYOKLogItem(token, modelName)
 	result, route, byokModel, attempts, err := a.llm.ChatBYOK(c.Request.Context(), token, match, modelName, req, plan, promptTokens)
 	if err == nil && (result == nil || result.Response == nil) {
 		err = service.ErrUpstream
@@ -233,244 +267,134 @@ func (a *App) handleTokenBYOKChat(c *gin.Context, token *model.APIToken, match *
 	*payloadErr = err
 	if err != nil {
 		if byokShouldFallback(match, err, attempts) {
-			fallbackItem, resolveErr := a.llm.ResolveBYOKFallback(token, match.FallbackModelID)
-			if resolveErr == nil {
-				estimate := a.llm.EstimateCostMicrosForRequest(fallbackItem, req)
-				fallbackPlan, prepErr := a.llm.CheckCall(token, fallbackItem, estimate, promptTokens)
-				if prepErr != nil {
-					*payloadErr = prepErr
-					trace := requestTrace(c, requestID, nil, false)
-					trace.RequestedModel = modelName
-					trace.RoutingAttempts = attempts
-					trace.LatencyMillis = time.Since(begin).Milliseconds()
-					trace.HTTPStatus = serviceErrorStatus(prepErr, http.StatusBadRequest)
-					_ = a.llm.RecordFailedCall(token, nil, fallbackItem, trace, serviceErrorCode(prepErr, "insufficient_quota"))
-					failOpenAI(c, prepErr)
-					return
-				}
-				platformResult, platformItem, channel, platformAttempts, routeErr := a.llm.ChatRoute(c.Request.Context(), token, []model.Model{*fallbackItem}, req)
-				if routeErr == nil && (platformResult == nil || platformResult.Response == nil) {
-					routeErr = service.ErrUpstream
-				}
-				*payloadResult = platformResult
-				*payloadErr = routeErr
-				usedItem := fallbackItem
-				if platformItem != nil {
-					usedItem = platformItem
-				}
-				trace := requestTrace(c, requestID, channel, false)
-				trace.RequestedModel = modelName
-				trace.RoutingAttempts = attempts + platformAttempts
-				trace.LatencyMillis = time.Since(begin).Milliseconds()
-				trace.HTTPStatus = serviceErrorStatus(routeErr, http.StatusBadGateway)
-				trace.UpstreamStatus = serviceUpstreamStatus(routeErr)
-				trace.UpstreamRequestID = serviceUpstreamRequestID(routeErr)
-				if routeErr != nil {
-					_ = a.llm.RecordFailedCall(token, fallbackPlan, usedItem, trace, serviceErrorCode(routeErr, "upstream_error"))
-					failOpenAI(c, routeErr)
-					return
-				}
-				trace.HTTPStatus = http.StatusOK
-				trace.UpstreamStatus = platformResult.UpstreamStatus
-				trace.UpstreamRequestID = platformResult.UpstreamRequestID
-				if settleErr := a.llm.SettleCharge(token, fallbackPlan, usedItem, platformResult.Usage, trace); settleErr != nil {
-					*payloadErr = settleErr
-					failOpenAI(c, settleErr)
-					return
-				}
-				c.JSON(http.StatusOK, platformResult.Response)
+			handled, resolveErr := a.runBYOKFallback(c, token, match, modelName, req, promptTokens, attempts, requestID, begin, writeResult, failCall, payloadResult, payloadErr)
+			if handled {
 				return
 			}
 			err = resolveErr
 			*payloadErr = err
 		}
-		trace := requestTrace(c, requestID, nil, false)
-		trace.RequestedModel = modelName
-		trace.RoutingAttempts = attempts
-		applyBYOKRouteTrace(&trace, route)
-		trace.LatencyMillis = time.Since(begin).Milliseconds()
-		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadGateway)
-		trace.UpstreamStatus = serviceUpstreamStatus(err)
-		trace.UpstreamRequestID = serviceUpstreamRequestID(err)
+		trace := byokErrorTrace(c, nil, route, requestID, modelName, false, attempts, begin, err)
 		_ = a.llm.RecordFailedCall(token, plan, item, trace, serviceErrorCode(err, "upstream_error"))
-		failOpenAI(c, err)
+		failCall(c, err)
 		return
 	}
-
-	trace := requestTrace(c, requestID, nil, false)
-	trace.RequestedModel = modelName
-	trace.RoutingAttempts = attempts
-	applyBYOKRouteTrace(&trace, route)
-	trace.LatencyMillis = time.Since(begin).Milliseconds()
+	trace := byokTrace(c, nil, route, requestID, modelName, false, attempts, begin)
 	trace.HTTPStatus = http.StatusOK
 	trace.UpstreamStatus = result.UpstreamStatus
 	trace.UpstreamRequestID = result.UpstreamRequestID
 	if settleErr := a.llm.SettleBYOK(token, plan, item, byokModel, result.Usage, trace); settleErr != nil {
 		*payloadErr = settleErr
-		failOpenAI(c, settleErr)
+		failCall(c, settleErr)
 		return
 	}
-	c.JSON(http.StatusOK, result.Response)
+	writeResult(c, result)
+}
+
+// runBYOKFallback runs the mapped platform model after a BYOK failure. It
+// reports whether the fallback was handled; false means the fallback target
+// itself is unavailable, so the caller records the original BYOK failure.
+func (a *App) runBYOKFallback(c *gin.Context, token *model.APIToken, match *service.BYOKMatch, modelName string, req *dto.GeneralOpenAIRequest, promptTokens, byokAttempts int, requestID string, begin time.Time, writeResult func(*gin.Context, *service.ChatResult), failCall func(*gin.Context, error), payloadResult **service.ChatResult, payloadErr *error) (bool, error) {
+	fallbackItem, resolveErr := a.llm.ResolveBYOKFallback(token, match.FallbackModelID)
+	if resolveErr != nil {
+		return false, resolveErr
+	}
+	estimate := a.llm.EstimateCostMicrosForRequest(fallbackItem, req)
+	fallbackPlan, prepErr := a.llm.CheckCall(token, fallbackItem, estimate, promptTokens)
+	if prepErr != nil {
+		*payloadErr = prepErr
+		trace := byokErrorTrace(c, nil, nil, requestID, modelName, false, byokAttempts, begin, prepErr)
+		trace.HTTPStatus = serviceErrorStatus(prepErr, http.StatusBadRequest)
+		_ = a.llm.RecordFailedCall(token, nil, fallbackItem, trace, serviceErrorCode(prepErr, "insufficient_quota"))
+		failCall(c, prepErr)
+		return true, nil
+	}
+	platformResult, platformItem, channel, platformAttempts, routeErr := a.llm.ChatRoute(c.Request.Context(), token, []model.Model{*fallbackItem}, req)
+	if routeErr == nil && (platformResult == nil || platformResult.Response == nil) {
+		routeErr = service.ErrUpstream
+	}
+	*payloadResult = platformResult
+	*payloadErr = routeErr
+	usedItem := fallbackItem
+	if platformItem != nil {
+		usedItem = platformItem
+	}
+	trace := byokTrace(c, channel, nil, requestID, modelName, false, byokAttempts+platformAttempts, begin)
+	trace.HTTPStatus = serviceErrorStatus(routeErr, http.StatusBadGateway)
+	trace.UpstreamStatus = serviceUpstreamStatus(routeErr)
+	trace.UpstreamRequestID = serviceUpstreamRequestID(routeErr)
+	if platformResult != nil && platformResult.UpstreamRequestID != "" {
+		trace.UpstreamRequestID = platformResult.UpstreamRequestID
+	}
+	if routeErr != nil {
+		_ = a.llm.RecordFailedCall(token, fallbackPlan, usedItem, trace, serviceErrorCode(routeErr, "upstream_error"))
+		failCall(c, routeErr)
+		return true, nil
+	}
+	trace.HTTPStatus = http.StatusOK
+	trace.UpstreamStatus = platformResult.UpstreamStatus
+	trace.UpstreamRequestID = platformResult.UpstreamRequestID
+	if settleErr := a.llm.SettleCharge(token, fallbackPlan, usedItem, platformResult.Usage, trace); settleErr != nil {
+		*payloadErr = settleErr
+		failCall(c, settleErr)
+		return true, nil
+	}
+	writeResult(c, platformResult)
+	return true, nil
 }
 
 // serveBYOKChatStream streams a BYOK answer and handles the platform fallback.
+// This wrapper owns request payload storage for the token endpoint.
+func (a *App) serveBYOKChatStream(c *gin.Context, token *model.APIToken, match *service.BYOKMatch, modelName string, req *dto.GeneralOpenAIRequest, raw []byte, requestID string, begin time.Time, plan *service.ChargePlan, promptTokens int) {
+	result, err := a.runBYOKStream(c, token, match, modelName, req, plan, promptTokens, requestID, begin, failOpenAI)
+	if a.settings.StoreRequestPayloads() {
+		a.saveUsagePayload(requestID, string(raw), payloadOutput(result, err, true), true)
+	}
+}
+
+// runBYOKStream executes a streaming BYOK call and its platform fallback.
 // Once an SSE chunk has been written the stream is committed and no fallback
 // is attempted.
-func (a *App) serveBYOKChatStream(c *gin.Context, token *model.APIToken, match *service.BYOKMatch, modelName string, req *dto.GeneralOpenAIRequest, raw []byte, requestID string, begin time.Time, plan *service.ChargePlan, promptTokens int) {
-	var payloadResult *service.ChatResult
-	var payloadErr error
-	defer func() {
-		if !a.settings.StoreRequestPayloads() {
-			return
-		}
-		a.saveUsagePayload(requestID, string(raw), payloadOutput(payloadResult, payloadErr, true), true)
-	}()
-	started := false
-	ensureHeaders := func() {
-		if started {
-			return
-		}
-		started = true
-		c.Header("Content-Type", "text/event-stream")
-		c.Header("Cache-Control", "no-cache")
-		c.Header("Connection", "keep-alive")
-		c.Header("X-Accel-Buffering", "no")
-		c.Status(http.StatusOK)
-	}
-	writeRaw := func(data []byte) error {
-		ensureHeaders()
-		if _, err := c.Writer.Write(data); err != nil {
-			return err
-		}
-		return nil
-	}
-	emit := func(payload []byte) error {
-		if err := writeRaw(append([]byte("data: "), payload...)); err != nil {
-			return err
-		}
-		if err := writeRaw([]byte("\n\n")); err != nil {
-			return err
-		}
-		c.Writer.Flush()
-		return nil
-	}
-
+func (a *App) runBYOKStream(c *gin.Context, token *model.APIToken, match *service.BYOKMatch, modelName string, req *dto.GeneralOpenAIRequest, plan *service.ChargePlan, promptTokens int, requestID string, begin time.Time, failCall func(*gin.Context, error)) (*service.ChatResult, error) {
+	stream := &eventStream{c: c}
+	emit := stream.emit
 	item := a.llm.BYOKLogItem(token, modelName)
-	result, route, byokModel, byokAttempts, err := a.llm.ChatBYOKStream(c.Request.Context(), token, match, modelName, req, emit, plan, promptTokens)
+	result, route, byokModel, attempts, err := a.llm.ChatBYOKStream(c.Request.Context(), token, match, modelName, req, emit, plan, promptTokens)
 	if err == nil && result == nil {
 		err = service.ErrUpstream
 	}
-	payloadResult = result
-	payloadErr = err
+	payloadErr := err
 	if err == nil {
-		trace := requestTrace(c, requestID, nil, true)
-		trace.RequestedModel = modelName
-		trace.RoutingAttempts = byokAttempts
-		applyBYOKRouteTrace(&trace, route)
-		trace.LatencyMillis = time.Since(begin).Milliseconds()
+		trace := byokTrace(c, nil, route, requestID, modelName, true, attempts, begin)
 		trace.HTTPStatus = http.StatusOK
 		trace.UpstreamStatus = result.UpstreamStatus
 		trace.UpstreamRequestID = result.UpstreamRequestID
 		if settleErr := a.llm.SettleBYOK(token, plan, item, byokModel, result.Usage, trace); settleErr != nil {
-			payloadErr = settleErr
-			if started {
+			if stream.started {
 				_ = emitErrorEvent(emit, settleErr)
 				_ = emitDone(c, emit)
-				return
+			} else {
+				failCall(c, settleErr)
 			}
-			failOpenAI(c, settleErr)
-			return
+			return result, settleErr
 		}
 		_ = emitDone(c, emit)
-		return
+		return result, nil
 	}
 
-	canFallback := byokShouldFallback(match, err, byokAttempts) &&
-		!started &&
+	canFallback := byokShouldFallback(match, err, attempts) &&
+		!stream.started &&
 		(result == nil || result.Usage.Empty())
 	if canFallback {
-		fallbackItem, resolveErr := a.llm.ResolveBYOKFallback(token, match.FallbackModelID)
-		if resolveErr == nil {
-			estimate := a.llm.EstimateCostMicrosForRequest(fallbackItem, req)
-			fallbackPlan, prepErr := a.llm.CheckCall(token, fallbackItem, estimate, promptTokens)
-			if prepErr != nil {
-				payloadErr = prepErr
-				trace := requestTrace(c, requestID, nil, true)
-				trace.RequestedModel = modelName
-				trace.RoutingAttempts = byokAttempts
-				trace.LatencyMillis = time.Since(begin).Milliseconds()
-				trace.HTTPStatus = serviceErrorStatus(prepErr, http.StatusBadRequest)
-				_ = a.llm.RecordFailedCall(token, nil, fallbackItem, trace, serviceErrorCode(prepErr, "insufficient_quota"))
-				failOpenAI(c, prepErr)
-				return
-			}
-			platformResult, platformItem, channel, platformAttempts, routeErr := a.llm.ChatRouteStream(c.Request.Context(), token, []model.Model{*fallbackItem}, req, emit)
-			if routeErr == nil && platformResult == nil {
-				routeErr = service.ErrUpstream
-			}
-			payloadResult = platformResult
-			payloadErr = routeErr
-			usedItem := fallbackItem
-			if platformItem != nil {
-				usedItem = platformItem
-			}
-			trace := requestTrace(c, requestID, channel, true)
-			trace.RequestedModel = modelName
-			trace.RoutingAttempts = byokAttempts + platformAttempts
-			trace.LatencyMillis = time.Since(begin).Milliseconds()
-			trace.HTTPStatus = serviceErrorStatus(routeErr, http.StatusBadGateway)
-			trace.UpstreamStatus = serviceUpstreamStatus(routeErr)
-			trace.UpstreamRequestID = serviceUpstreamRequestID(routeErr)
-			if platformResult != nil && platformResult.UpstreamRequestID != "" {
-				trace.UpstreamRequestID = platformResult.UpstreamRequestID
-			}
-			if routeErr != nil {
-				if platformResult != nil && !platformResult.Usage.Empty() {
-					trace.HTTPStatus = http.StatusOK
-					trace.UpstreamStatus = platformResult.UpstreamStatus
-					if settleErr := a.llm.SettleCharge(token, fallbackPlan, usedItem, platformResult.Usage, trace); settleErr != nil {
-						payloadErr = settleErr
-						_ = a.llm.RecordFailedCall(token, fallbackPlan, usedItem, trace, serviceErrorCode(settleErr, "settle_failed"))
-					}
-				} else {
-					_ = a.llm.RecordFailedCall(token, fallbackPlan, usedItem, trace, serviceErrorCode(routeErr, "upstream_error"))
-				}
-				if started {
-					_ = emitErrorEvent(emit, routeErr)
-					_ = emitDone(c, emit)
-					return
-				}
-				failOpenAI(c, routeErr)
-				return
-			}
-			trace.HTTPStatus = http.StatusOK
-			trace.UpstreamStatus = platformResult.UpstreamStatus
-			trace.UpstreamRequestID = platformResult.UpstreamRequestID
-			if settleErr := a.llm.SettleCharge(token, fallbackPlan, usedItem, platformResult.Usage, trace); settleErr != nil {
-				payloadErr = settleErr
-				if started {
-					_ = emitErrorEvent(emit, settleErr)
-					_ = emitDone(c, emit)
-					return
-				}
-				failOpenAI(c, settleErr)
-				return
-			}
-			_ = emitDone(c, emit)
-			return
+		handled, fallbackResult, fallbackErr := a.runBYOKFallbackStream(c, token, match, modelName, req, promptTokens, attempts, requestID, begin, stream, emit, failCall, result)
+		if handled {
+			return fallbackResult, fallbackErr
 		}
-		err = resolveErr
+		err = fallbackErr
 		payloadErr = err
 	}
 
-	trace := requestTrace(c, requestID, nil, true)
-	trace.RequestedModel = modelName
-	trace.RoutingAttempts = byokAttempts
-	applyBYOKRouteTrace(&trace, route)
-	trace.LatencyMillis = time.Since(begin).Milliseconds()
-	trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadGateway)
-	trace.UpstreamStatus = serviceUpstreamStatus(err)
-	trace.UpstreamRequestID = serviceUpstreamRequestID(err)
+	trace := byokErrorTrace(c, nil, route, requestID, modelName, true, attempts, begin, err)
 	if result != nil && result.UpstreamRequestID != "" {
 		trace.UpstreamRequestID = result.UpstreamRequestID
 	}
@@ -484,12 +408,82 @@ func (a *App) serveBYOKChatStream(c *gin.Context, token *model.APIToken, match *
 	} else {
 		_ = a.llm.RecordFailedCall(token, plan, item, trace, serviceErrorCode(err, "upstream_error"))
 	}
-	if started {
+	if stream.started {
 		_ = emitErrorEvent(emit, err)
 		_ = emitDone(c, emit)
-		return
+	} else {
+		failCall(c, err)
 	}
-	failOpenAI(c, err)
+	return result, payloadErr
+}
+
+// runBYOKFallbackStream streams the mapped platform model after a BYOK
+// failure. It returns the result and error the caller should store for the
+// request payload. A false handled flag means the fallback target is
+// unavailable.
+func (a *App) runBYOKFallbackStream(c *gin.Context, token *model.APIToken, match *service.BYOKMatch, modelName string, req *dto.GeneralOpenAIRequest, promptTokens, byokAttempts int, requestID string, begin time.Time, stream *eventStream, emit func([]byte) error, failCall func(*gin.Context, error), current *service.ChatResult) (bool, *service.ChatResult, error) {
+	fallbackItem, resolveErr := a.llm.ResolveBYOKFallback(token, match.FallbackModelID)
+	if resolveErr != nil {
+		return false, current, resolveErr
+	}
+	estimate := a.llm.EstimateCostMicrosForRequest(fallbackItem, req)
+	fallbackPlan, prepErr := a.llm.CheckCall(token, fallbackItem, estimate, promptTokens)
+	if prepErr != nil {
+		trace := byokErrorTrace(c, nil, nil, requestID, modelName, true, byokAttempts, begin, prepErr)
+		trace.HTTPStatus = serviceErrorStatus(prepErr, http.StatusBadRequest)
+		_ = a.llm.RecordFailedCall(token, nil, fallbackItem, trace, serviceErrorCode(prepErr, "insufficient_quota"))
+		failCall(c, prepErr)
+		return true, current, prepErr
+	}
+	platformResult, platformItem, channel, platformAttempts, routeErr := a.llm.ChatRouteStream(c.Request.Context(), token, []model.Model{*fallbackItem}, req, emit)
+	if routeErr == nil && platformResult == nil {
+		routeErr = service.ErrUpstream
+	}
+	usedItem := fallbackItem
+	if platformItem != nil {
+		usedItem = platformItem
+	}
+	trace := byokTrace(c, channel, nil, requestID, modelName, true, byokAttempts+platformAttempts, begin)
+	trace.HTTPStatus = serviceErrorStatus(routeErr, http.StatusBadGateway)
+	trace.UpstreamStatus = serviceUpstreamStatus(routeErr)
+	trace.UpstreamRequestID = serviceUpstreamRequestID(routeErr)
+	if platformResult != nil && platformResult.UpstreamRequestID != "" {
+		trace.UpstreamRequestID = platformResult.UpstreamRequestID
+	}
+	if routeErr != nil {
+		payloadErr := routeErr
+		if platformResult != nil && !platformResult.Usage.Empty() {
+			trace.HTTPStatus = http.StatusOK
+			trace.UpstreamStatus = platformResult.UpstreamStatus
+			if settleErr := a.llm.SettleCharge(token, fallbackPlan, usedItem, platformResult.Usage, trace); settleErr != nil {
+				payloadErr = settleErr
+				_ = a.llm.RecordFailedCall(token, fallbackPlan, usedItem, trace, serviceErrorCode(settleErr, "settle_failed"))
+			}
+		} else {
+			_ = a.llm.RecordFailedCall(token, fallbackPlan, usedItem, trace, serviceErrorCode(routeErr, "upstream_error"))
+		}
+		if stream.started {
+			_ = emitErrorEvent(emit, routeErr)
+			_ = emitDone(c, emit)
+		} else {
+			failCall(c, routeErr)
+		}
+		return true, platformResult, payloadErr
+	}
+	trace.HTTPStatus = http.StatusOK
+	trace.UpstreamStatus = platformResult.UpstreamStatus
+	trace.UpstreamRequestID = platformResult.UpstreamRequestID
+	if settleErr := a.llm.SettleCharge(token, fallbackPlan, usedItem, platformResult.Usage, trace); settleErr != nil {
+		if stream.started {
+			_ = emitErrorEvent(emit, settleErr)
+			_ = emitDone(c, emit)
+		} else {
+			failCall(c, settleErr)
+		}
+		return true, platformResult, settleErr
+	}
+	_ = emitDone(c, emit)
+	return true, platformResult, nil
 }
 
 // tryTrialBYOK routes a console trial call through the selected token's
@@ -499,8 +493,7 @@ func (a *App) tryTrialBYOK(c *gin.Context, token *model.APIToken, modelName stri
 	match, err := a.llm.MatchBYOK(token, modelName)
 	if err != nil {
 		*payloadErr = err
-		trace := requestTrace(c, requestID, nil, stream)
-		trace.RequestedModel = modelName
+		trace := byokErrorTrace(c, nil, nil, requestID, modelName, stream, 0, begin, err)
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusNotFound)
 		_ = a.llm.RecordRejectedTrace(token, modelName, serviceErrorCode(err, "model_not_found"), trace)
 		fail(c, err)
@@ -522,9 +515,7 @@ func (a *App) serveTrialBYOKChat(c *gin.Context, token *model.APIToken, match *s
 	req, buildErr := a.llm.TrialChatRequest(item, trialReq.Messages, trialReq.MaxTokens, trialReq.ChatOptions, stream)
 	if buildErr != nil {
 		*payloadErr = buildErr
-		trace := requestTrace(c, requestID, nil, stream)
-		trace.RequestedModel = modelName
-		trace.LatencyMillis = time.Since(begin).Milliseconds()
+		trace := byokErrorTrace(c, nil, nil, requestID, modelName, stream, 0, begin, buildErr)
 		trace.HTTPStatus = serviceErrorStatus(buildErr, http.StatusBadRequest)
 		_ = a.llm.RecordRejectedTrace(token, modelName, serviceErrorCode(buildErr, "invalid_request"), trace)
 		fail(c, buildErr)
@@ -534,9 +525,7 @@ func (a *App) serveTrialBYOKChat(c *gin.Context, token *model.APIToken, match *s
 	plan, err := a.llm.CheckBYOKCall(token, promptTokens)
 	if err != nil {
 		*payloadErr = err
-		trace := requestTrace(c, requestID, nil, stream)
-		trace.RequestedModel = modelName
-		trace.LatencyMillis = time.Since(begin).Milliseconds()
+		trace := byokErrorTrace(c, nil, nil, requestID, modelName, stream, 0, begin, err)
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
 		_ = a.llm.RecordFailedCall(token, byokPlan(token), item, trace, serviceErrorCode(err, "insufficient_quota"))
 		fail(c, err)
@@ -546,240 +535,19 @@ func (a *App) serveTrialBYOKChat(c *gin.Context, token *model.APIToken, match *s
 		a.serveTrialBYOKChatStream(c, token, match, modelName, req, requestID, begin, plan, promptTokens, payloadResult, payloadErr)
 		return
 	}
-
-	result, route, byokModel, attempts, err := a.llm.ChatBYOK(c.Request.Context(), token, match, modelName, req, plan, promptTokens)
-	if err == nil && (result == nil || result.Response == nil) {
-		err = service.ErrUpstream
+	writeResult := func(c *gin.Context, result *service.ChatResult) {
+		respond(c, http.StatusOK, result)
 	}
-	*payloadResult = result
-	*payloadErr = err
-	if err != nil {
-		if byokShouldFallback(match, err, attempts) {
-			fallbackItem, resolveErr := a.llm.ResolveBYOKFallback(token, match.FallbackModelID)
-			if resolveErr == nil {
-				estimate := a.llm.EstimateCostMicrosForRequest(fallbackItem, req)
-				fallbackPlan, prepErr := a.llm.CheckCall(token, fallbackItem, estimate, promptTokens)
-				if prepErr != nil {
-					*payloadErr = prepErr
-					trace := requestTrace(c, requestID, nil, false)
-					trace.RequestedModel = modelName
-					trace.RoutingAttempts = attempts
-					trace.LatencyMillis = time.Since(begin).Milliseconds()
-					trace.HTTPStatus = serviceErrorStatus(prepErr, http.StatusBadRequest)
-					_ = a.llm.RecordFailedCall(token, nil, fallbackItem, trace, serviceErrorCode(prepErr, "insufficient_quota"))
-					fail(c, prepErr)
-					return
-				}
-				platformResult, platformItem, channel, platformAttempts, routeErr := a.llm.ChatRoute(c.Request.Context(), token, []model.Model{*fallbackItem}, req)
-				if routeErr == nil && (platformResult == nil || platformResult.Response == nil) {
-					routeErr = service.ErrUpstream
-				}
-				*payloadResult = platformResult
-				*payloadErr = routeErr
-				usedItem := fallbackItem
-				if platformItem != nil {
-					usedItem = platformItem
-				}
-				trace := requestTrace(c, requestID, channel, false)
-				trace.RequestedModel = modelName
-				trace.RoutingAttempts = attempts + platformAttempts
-				trace.LatencyMillis = time.Since(begin).Milliseconds()
-				trace.HTTPStatus = serviceErrorStatus(routeErr, http.StatusBadGateway)
-				trace.UpstreamStatus = serviceUpstreamStatus(routeErr)
-				trace.UpstreamRequestID = serviceUpstreamRequestID(routeErr)
-				if platformResult != nil && platformResult.UpstreamRequestID != "" {
-					trace.UpstreamRequestID = platformResult.UpstreamRequestID
-				}
-				if routeErr != nil {
-					_ = a.llm.RecordFailedCall(token, fallbackPlan, usedItem, trace, serviceErrorCode(routeErr, "upstream_error"))
-					fail(c, routeErr)
-					return
-				}
-				trace.HTTPStatus = http.StatusOK
-				trace.UpstreamStatus = platformResult.UpstreamStatus
-				trace.UpstreamRequestID = platformResult.UpstreamRequestID
-				if settleErr := a.llm.SettleCharge(token, fallbackPlan, usedItem, platformResult.Usage, trace); settleErr != nil {
-					*payloadErr = settleErr
-					fail(c, settleErr)
-					return
-				}
-				respond(c, http.StatusOK, platformResult)
-				return
-			}
-			err = resolveErr
-			*payloadErr = err
-		}
-		trace := requestTrace(c, requestID, nil, false)
-		trace.RequestedModel = modelName
-		trace.RoutingAttempts = attempts
-		applyBYOKRouteTrace(&trace, route)
-		trace.LatencyMillis = time.Since(begin).Milliseconds()
-		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadGateway)
-		trace.UpstreamStatus = serviceUpstreamStatus(err)
-		trace.UpstreamRequestID = serviceUpstreamRequestID(err)
-		_ = a.llm.RecordFailedCall(token, plan, item, trace, serviceErrorCode(err, "upstream_error"))
-		fail(c, err)
-		return
-	}
-
-	trace := requestTrace(c, requestID, nil, false)
-	trace.RequestedModel = modelName
-	trace.RoutingAttempts = attempts
-	applyBYOKRouteTrace(&trace, route)
-	trace.LatencyMillis = time.Since(begin).Milliseconds()
-	trace.HTTPStatus = http.StatusOK
-	trace.UpstreamStatus = result.UpstreamStatus
-	trace.UpstreamRequestID = result.UpstreamRequestID
-	if settleErr := a.llm.SettleBYOK(token, plan, item, byokModel, result.Usage, trace); settleErr != nil {
-		*payloadErr = settleErr
-		fail(c, settleErr)
-		return
-	}
-	respond(c, http.StatusOK, result)
+	a.runBYOKChat(c, token, match, modelName, req, plan, promptTokens, requestID, begin, writeResult, fail, payloadResult, payloadErr)
 }
 
 // serveTrialBYOKChatStream streams a trial BYOK answer as SSE and handles the
 // platform fallback before the stream commits. The outer trial handler owns
 // payload storage for both branches.
 func (a *App) serveTrialBYOKChatStream(c *gin.Context, token *model.APIToken, match *service.BYOKMatch, modelName string, req *dto.GeneralOpenAIRequest, requestID string, begin time.Time, plan *service.ChargePlan, promptTokens int, payloadResult **service.ChatResult, payloadErr *error) {
-	stream := &eventStream{c: c}
-	emit := stream.emit
-
-	item := a.llm.BYOKLogItem(token, modelName)
-	result, route, byokModel, byokAttempts, err := a.llm.ChatBYOKStream(c.Request.Context(), token, match, modelName, req, emit, plan, promptTokens)
-	if err == nil && result == nil {
-		err = service.ErrUpstream
-	}
+	result, err := a.runBYOKStream(c, token, match, modelName, req, plan, promptTokens, requestID, begin, fail)
 	*payloadResult = result
 	*payloadErr = err
-	if err == nil {
-		trace := requestTrace(c, requestID, nil, true)
-		trace.RequestedModel = modelName
-		trace.RoutingAttempts = byokAttempts
-		applyBYOKRouteTrace(&trace, route)
-		trace.LatencyMillis = time.Since(begin).Milliseconds()
-		trace.HTTPStatus = http.StatusOK
-		trace.UpstreamStatus = result.UpstreamStatus
-		trace.UpstreamRequestID = result.UpstreamRequestID
-		if settleErr := a.llm.SettleBYOK(token, plan, item, byokModel, result.Usage, trace); settleErr != nil {
-			*payloadErr = settleErr
-			if stream.started {
-				_ = emitErrorEvent(emit, settleErr)
-				_ = emitDone(c, emit)
-			} else {
-				fail(c, settleErr)
-			}
-			return
-		}
-		_ = emitDone(c, emit)
-		return
-	}
-
-	canFallback := byokShouldFallback(match, err, byokAttempts) &&
-		!stream.started &&
-		(result == nil || result.Usage.Empty())
-	if canFallback {
-		fallbackItem, resolveErr := a.llm.ResolveBYOKFallback(token, match.FallbackModelID)
-		if resolveErr == nil {
-			estimate := a.llm.EstimateCostMicrosForRequest(fallbackItem, req)
-			fallbackPlan, prepErr := a.llm.CheckCall(token, fallbackItem, estimate, promptTokens)
-			if prepErr != nil {
-				*payloadErr = prepErr
-				trace := requestTrace(c, requestID, nil, true)
-				trace.RequestedModel = modelName
-				trace.RoutingAttempts = byokAttempts
-				trace.LatencyMillis = time.Since(begin).Milliseconds()
-				trace.HTTPStatus = serviceErrorStatus(prepErr, http.StatusBadRequest)
-				_ = a.llm.RecordFailedCall(token, nil, fallbackItem, trace, serviceErrorCode(prepErr, "insufficient_quota"))
-				fail(c, prepErr)
-				return
-			}
-			platformResult, platformItem, channel, platformAttempts, routeErr := a.llm.ChatRouteStream(c.Request.Context(), token, []model.Model{*fallbackItem}, req, emit)
-			if routeErr == nil && platformResult == nil {
-				routeErr = service.ErrUpstream
-			}
-			*payloadResult = platformResult
-			*payloadErr = routeErr
-			usedItem := fallbackItem
-			if platformItem != nil {
-				usedItem = platformItem
-			}
-			trace := requestTrace(c, requestID, channel, true)
-			trace.RequestedModel = modelName
-			trace.RoutingAttempts = byokAttempts + platformAttempts
-			trace.LatencyMillis = time.Since(begin).Milliseconds()
-			trace.HTTPStatus = serviceErrorStatus(routeErr, http.StatusBadGateway)
-			trace.UpstreamStatus = serviceUpstreamStatus(routeErr)
-			trace.UpstreamRequestID = serviceUpstreamRequestID(routeErr)
-			if platformResult != nil && platformResult.UpstreamRequestID != "" {
-				trace.UpstreamRequestID = platformResult.UpstreamRequestID
-			}
-			if routeErr != nil {
-				if platformResult != nil && !platformResult.Usage.Empty() {
-					trace.HTTPStatus = http.StatusOK
-					trace.UpstreamStatus = platformResult.UpstreamStatus
-					if settleErr := a.llm.SettleCharge(token, fallbackPlan, usedItem, platformResult.Usage, trace); settleErr != nil {
-						*payloadErr = settleErr
-						_ = a.llm.RecordFailedCall(token, fallbackPlan, usedItem, trace, serviceErrorCode(settleErr, "settle_failed"))
-					}
-				} else {
-					_ = a.llm.RecordFailedCall(token, fallbackPlan, usedItem, trace, serviceErrorCode(routeErr, "upstream_error"))
-				}
-				if stream.started {
-					_ = emitErrorEvent(emit, routeErr)
-					_ = emitDone(c, emit)
-				} else {
-					fail(c, routeErr)
-				}
-				return
-			}
-			trace.HTTPStatus = http.StatusOK
-			trace.UpstreamStatus = platformResult.UpstreamStatus
-			trace.UpstreamRequestID = platformResult.UpstreamRequestID
-			if settleErr := a.llm.SettleCharge(token, fallbackPlan, usedItem, platformResult.Usage, trace); settleErr != nil {
-				*payloadErr = settleErr
-				if stream.started {
-					_ = emitErrorEvent(emit, settleErr)
-					_ = emitDone(c, emit)
-				} else {
-					fail(c, settleErr)
-				}
-				return
-			}
-			_ = emitDone(c, emit)
-			return
-		}
-		err = resolveErr
-		*payloadErr = err
-	}
-
-	trace := requestTrace(c, requestID, nil, true)
-	trace.RequestedModel = modelName
-	trace.RoutingAttempts = byokAttempts
-	applyBYOKRouteTrace(&trace, route)
-	trace.LatencyMillis = time.Since(begin).Milliseconds()
-	trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadGateway)
-	trace.UpstreamStatus = serviceUpstreamStatus(err)
-	trace.UpstreamRequestID = serviceUpstreamRequestID(err)
-	if result != nil && result.UpstreamRequestID != "" {
-		trace.UpstreamRequestID = result.UpstreamRequestID
-	}
-	if result != nil && !result.Usage.Empty() {
-		trace.HTTPStatus = http.StatusOK
-		trace.UpstreamStatus = result.UpstreamStatus
-		if settleErr := a.llm.SettleBYOK(token, plan, item, byokModel, result.Usage, trace); settleErr != nil {
-			*payloadErr = settleErr
-			_ = a.llm.RecordFailedCall(token, plan, item, trace, serviceErrorCode(settleErr, "settle_failed"))
-		}
-	} else {
-		_ = a.llm.RecordFailedCall(token, plan, item, trace, serviceErrorCode(err, "upstream_error"))
-	}
-	if stream.started {
-		_ = emitErrorEvent(emit, err)
-		_ = emitDone(c, emit)
-		return
-	}
-	fail(c, err)
 }
 
 func byokPlan(token *model.APIToken) *service.ChargePlan {

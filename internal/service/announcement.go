@@ -177,7 +177,7 @@ func (s *AnnouncementService) Create(actor *model.User, input AnnouncementInput,
 	if err := s.db.Create(item).Error; err != nil {
 		return nil, err
 	}
-	s.audit.Record(actor, nil, "announcement.create", "announcement", common.Itoa(item.ID), map[string]any{
+	s.audit.Record(actor, nil, "announcement.create", map[string]any{
 		"title": item.Title, "status": item.Status,
 	}, meta)
 	return item, nil
@@ -214,7 +214,7 @@ func (s *AnnouncementService) Update(actor *model.User, id int64, input Announce
 	if err := s.db.Save(&item).Error; err != nil {
 		return nil, err
 	}
-	s.audit.Record(actor, nil, "announcement.update", "announcement", common.Itoa(item.ID), map[string]any{
+	s.audit.Record(actor, nil, "announcement.update", map[string]any{
 		"title": item.Title, "status": item.Status,
 	}, meta)
 	return &item, nil
@@ -254,7 +254,7 @@ func (s *AnnouncementService) SetStatus(actor *model.User, id int64, status stri
 	if err := s.db.Save(&item).Error; err != nil {
 		return nil, err
 	}
-	s.audit.Record(actor, nil, "announcement.status", "announcement", common.Itoa(item.ID), map[string]any{
+	s.audit.Record(actor, nil, "announcement.status", map[string]any{
 		"title": item.Title, "status": item.Status,
 	}, meta)
 	return &item, nil
@@ -278,7 +278,7 @@ func (s *AnnouncementService) SetPinned(actor *model.User, id int64, pinned bool
 		return nil, err
 	}
 	item.Pinned = pinned
-	s.audit.Record(actor, nil, "announcement.pin", "announcement", common.Itoa(item.ID), map[string]any{
+	s.audit.Record(actor, nil, "announcement.pin", map[string]any{
 		"title": item.Title, "pinned": pinned,
 	}, meta)
 	return &item, nil
@@ -298,7 +298,7 @@ func (s *AnnouncementService) Delete(actor *model.User, id int64, meta common.Re
 	if err := s.db.Delete(&item).Error; err != nil {
 		return err
 	}
-	s.audit.Record(actor, nil, "announcement.delete", "announcement", common.Itoa(id), map[string]any{
+	s.audit.Record(actor, nil, "announcement.delete", map[string]any{
 		"title": item.Title,
 	}, meta)
 	return nil

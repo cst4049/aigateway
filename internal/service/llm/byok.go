@@ -154,7 +154,7 @@ func (s *Service) GetBYOK(actor *model.User) (*BYOKView, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.buildBYOKView(s.db, userID)
+	return buildBYOKView(s.db, userID)
 }
 
 // UpdateBYOKSettings updates the caller's single BYOK scheduling record: the
@@ -229,7 +229,7 @@ func (s *Service) UpdateBYOKSettings(actor *model.User, input BYOKSettingsInput,
 	if targetCount >= 0 {
 		audit["targets"] = targetCount
 	}
-	s.audit.Record(actor, nil, "byok.settings_update", "byok", common.Itoa(userID), audit, meta)
+	s.audit.Record(actor, nil, "byok.settings_update", audit, meta)
 	return s.GetBYOK(actor)
 }
 
@@ -287,7 +287,7 @@ func (s *Service) CreateBYOKRoute(actor *model.User, input BYOKRouteInput, meta 
 	if err != nil {
 		return nil, err
 	}
-	s.audit.Record(actor, nil, "byok.create", "byok", common.Itoa(created.ID), map[string]any{
+	s.audit.Record(actor, nil, "byok.create", map[string]any{
 		"name": created.Name, "provider": created.Provider, "enabled": created.Enabled,
 		"models": byokModelAudit(normalized.Models),
 	}, meta)
@@ -352,7 +352,7 @@ func (s *Service) UpdateBYOKRoute(actor *model.User, routeID int64, input BYOKRo
 	if err != nil {
 		return nil, err
 	}
-	s.audit.Record(actor, nil, "byok.update", "byok", common.Itoa(routeID), map[string]any{
+	s.audit.Record(actor, nil, "byok.update", map[string]any{
 		"name": normalized.Name, "provider": normalized.Provider, "enabled": *normalized.Enabled,
 		"models": byokModelAudit(normalized.Models),
 	}, meta)
@@ -372,7 +372,7 @@ func (s *Service) SetBYOKRouteEnabled(actor *model.User, routeID int64, enabled 
 	if result.RowsAffected == 0 {
 		return nil, common.ErrNotFound
 	}
-	s.audit.Record(actor, nil, "byok.status", "byok", common.Itoa(routeID), map[string]any{"enabled": enabled}, meta)
+	s.audit.Record(actor, nil, "byok.status", map[string]any{"enabled": enabled}, meta)
 	return loadBYOKRouteView(s.db, userID, routeID)
 }
 
@@ -401,7 +401,7 @@ func (s *Service) DeleteBYOKRoute(actor *model.User, routeID int64, meta common.
 	if err != nil {
 		return err
 	}
-	s.audit.Record(actor, nil, "byok.delete", "byok", common.Itoa(routeID), nil, meta)
+	s.audit.Record(actor, nil, "byok.delete", nil, meta)
 	return nil
 }
 
@@ -987,32 +987,24 @@ func normalizeBYOKModels(raw []BYOKModelInput) ([]BYOKModelInput, error) {
 }
 
 // normalizeBYOKPricing applies the platform model billing rules to one BYOK
-// model row: tokens, images or seconds, prices bounded to the shared maximum
-// and currency limited to CNY or USD. An omitted mode defaults to tokens and an
-// omitted currency defaults to CNY.
+// model row. An omitted mode defaults to tokens and an omitted currency
+// defaults to CNY.
 func normalizeBYOKPricing(entry BYOKModelInput) (BYOKModelInput, error) {
-	entry.BillingMode = strings.ToLower(strings.TrimSpace(entry.BillingMode))
-	if entry.BillingMode == "" {
-		entry.BillingMode = model.BillingModeToken
+	pricing, err := normalizeModelPricing(modelPricing{
+		BillingMode: entry.BillingMode,
+		InputPrice:  entry.InputPrice,
+		OutputPrice: entry.OutputPrice,
+		UnitPrice:   entry.UnitPrice,
+		Currency:    entry.Currency,
+	}, model.BillingModeToken)
+	if err != nil {
+		return entry, err
 	}
-	switch entry.BillingMode {
-	case model.BillingModeToken, model.BillingModeImage, model.BillingModeDuration:
-	default:
-		return entry, common.NewFieldError(400, "invalid_billing_mode", "Choose a supported billing mode", map[string]string{"billing_mode": "Choose tokens, images or seconds"})
-	}
-	if entry.InputPrice < 0 || entry.InputPrice > maxModelPrice || entry.OutputPrice < 0 || entry.OutputPrice > maxModelPrice {
-		return entry, common.NewFieldError(400, "invalid_price", "Price must be between 0 and 10000000", map[string]string{"input_price": "Use a price between 0 and 10000000"})
-	}
-	if entry.UnitPrice < 0 || entry.UnitPrice > maxModelPrice {
-		return entry, common.NewFieldError(400, "invalid_unit_price", "Unit price must be between 0 and 10000000", map[string]string{"unit_price": "Use a price between 0 and 10000000"})
-	}
-	entry.Currency = strings.ToUpper(strings.TrimSpace(entry.Currency))
-	if entry.Currency == "" {
-		entry.Currency = "CNY"
-	}
-	if entry.Currency != "CNY" && entry.Currency != "USD" {
-		return entry, common.NewFieldError(400, "invalid_currency", "Currency must be CNY or USD", map[string]string{"currency": "Choose CNY or USD"})
-	}
+	entry.BillingMode = pricing.BillingMode
+	entry.InputPrice = pricing.InputPrice
+	entry.OutputPrice = pricing.OutputPrice
+	entry.UnitPrice = pricing.UnitPrice
+	entry.Currency = pricing.Currency
 	return entry, nil
 }
 
@@ -1144,7 +1136,7 @@ func byokModelAudit(models []BYOKModelInput) []map[string]any {
 	return out
 }
 
-func (s *Service) buildBYOKView(db *gorm.DB, userID int64) (*BYOKView, error) {
+func buildBYOKView(db *gorm.DB, userID int64) (*BYOKView, error) {
 	setting, err := loadBYOKSetting(db, userID)
 	if err != nil {
 		return nil, err
@@ -1250,8 +1242,7 @@ func (s *Service) buildBYOKView(db *gorm.DB, userID int64) (*BYOKView, error) {
 }
 
 func loadBYOKRouteView(db *gorm.DB, userID, routeID int64) (*BYOKRouteView, error) {
-	s := &Service{db: db}
-	view, err := s.buildBYOKView(db, userID)
+	view, err := buildBYOKView(db, userID)
 	if err != nil {
 		return nil, err
 	}

@@ -187,7 +187,7 @@ func (s *Service) UpdateModelScheduling(actor *model.User, modelID int64, input 
 			}
 		}
 		payload := map[string]any{"model_id": item.ID, "strategy": strategy, "enabled": strategy != "" && enabled, "channels": len(channels)}
-		s.audit.Record(actor, nil, "scheduling.update", "model", common.Itoa(item.ID), payload, meta)
+		s.audit.Record(actor, nil, "scheduling.update", payload, meta)
 		return nil
 	}); err != nil {
 		return nil, err
@@ -222,7 +222,7 @@ func (s *Service) DeleteModelScheduling(actor *model.User, modelID int64, meta c
 			Updates(map[string]any{"scheduled": true, "priority": 0, "weight": 100}).Error; err != nil {
 			return err
 		}
-		s.audit.Record(actor, nil, "scheduling.delete", "model", common.Itoa(item.ID), map[string]any{"model_id": item.ID}, meta)
+		s.audit.Record(actor, nil, "scheduling.delete", map[string]any{"model_id": item.ID}, meta)
 		return nil
 	}); err != nil {
 		return nil, err

@@ -174,14 +174,12 @@ func (s *Service) recharge(actor *model.User, ownerType string, ownerID int64, i
 		return 0, err
 	}
 	action := "recharge.user"
-	entity := "user"
 	var auditOrgID *int64
 	if ownerType == model.WalletOwnerOrg {
 		action = "recharge.org"
-		entity = "organization"
 		auditOrgID = &ownerID
 	}
-	s.audit.Record(actor, auditOrgID, action, entity, common.Itoa(ownerID), map[string]any{
+	s.audit.Record(actor, auditOrgID, action, map[string]any{
 		"amount_micros": input.AmountMicros, "balance_micros": balance,
 		"has_voucher": voucher != nil,
 	}, meta)

@@ -6,6 +6,7 @@ import { api } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { announcementDismissRuleLabelKey, announcementState } from '@/lib/announcements'
 import { notifyError, notifySuccess } from '@/lib/notify'
+import { capitalize } from '@/lib/utils'
 import type { Announcement, AnnouncementDismissRule, AnnouncementStatus } from '@/lib/types'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, Textarea } from '@/components/ui'
 
@@ -399,6 +400,3 @@ export function AdminAnnouncementsPage() {
   )
 }
 
-function capitalize(value: string): string {
-  return value ? value[0].toUpperCase() + value.slice(1) : value
-}

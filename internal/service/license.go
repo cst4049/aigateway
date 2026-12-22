@@ -474,7 +474,7 @@ func (s *LicenseService) Import(actor *model.User, document string, meta common.
 	}
 	s.mu.Unlock()
 	_ = s.putSetting(settingLicenseLastSeen, now.Format(time.RFC3339Nano))
-	s.audit.Record(actor, nil, "license.import", "license", payload.LicenseID, map[string]any{
+	s.audit.Record(actor, nil, "license.import", map[string]any{
 		"customer":   payload.Customer,
 		"platform":   payload.PlatformCode,
 		"expires_at": payload.ExpiresAt.Format(time.RFC3339),
@@ -556,7 +556,7 @@ func (s *LicenseService) Issue(actor *model.User, input LicenseIssueInput, meta 
 	}
 	s.mu.Unlock()
 	_ = s.putSetting(settingLicenseLastSeen, now.Format(time.RFC3339Nano))
-	s.audit.Record(actor, nil, "license.issue", "license", licenseID, map[string]any{
+	s.audit.Record(actor, nil, "license.issue", map[string]any{
 		"customer":   customer,
 		"platform":   platformCode,
 		"expires_at": payload.ExpiresAt.Format(time.RFC3339),

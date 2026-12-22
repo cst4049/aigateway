@@ -232,7 +232,7 @@ func (s *Service) CostMicros(item *model.Model, usage ChatUsage) int64 {
 	var value float64
 	switch item.BillingMode {
 	case model.BillingModeImage:
-		count := minInt64(int64(maxInt(usage.ImageCount, 0)), maxBilledUnits)
+		count := min(int64(max(usage.ImageCount, 0)), maxBilledUnits)
 		value = float64(count) * item.UnitPrice * float64(MicrosPerCNY)
 	case model.BillingModeDuration:
 		millis := usage.DurationMillis
@@ -244,8 +244,8 @@ func (s *Service) CostMicros(item *model.Model, usage ChatUsage) int64 {
 		}
 		value = float64(millis) / 1000 * item.UnitPrice * float64(MicrosPerCNY)
 	default:
-		prompt := float64(maxInt(usage.PromptTokens, 0))
-		completion := float64(maxInt(usage.CompletionTokens, 0))
+		prompt := float64(max(usage.PromptTokens, 0))
+		completion := float64(max(usage.CompletionTokens, 0))
 		value = prompt*item.InputPrice + completion*item.OutputPrice
 	}
 	value *= rate
@@ -448,7 +448,7 @@ func (s *Service) SettleCharge(token *model.APIToken, plan *ChargePlan, item *mo
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, plan.UserID).Error; err != nil {
 				return err
 			}
-			charged = minInt64(cost, user.BalanceMicros)
+			charged = min(cost, user.BalanceMicros)
 			if charged > 0 {
 				if err := tx.Model(&model.User{}).Where("id = ?", user.ID).
 					Update("balance_micros", gorm.Expr("balance_micros - ?", charged)).Error; err != nil {
@@ -466,7 +466,7 @@ func (s *Service) SettleCharge(token *model.APIToken, plan *ChargePlan, item *mo
 				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&member, plan.Member.ID).Error; err != nil {
 					return err
 				}
-				taken := minInt64(minInt64(cost, member.RemainingMicros()), org.BalanceMicros)
+				taken := min(cost, member.RemainingMicros(), org.BalanceMicros)
 				if taken > 0 {
 					// Assigning the allowance moved no money, so settlement
 					// debits the wallet and records the member's consumption.
@@ -1009,7 +1009,7 @@ func (s *Service) OrgQuota(userID, orgID int64) (*OrgQuotaView, error) {
 		}
 		view.QuotaCapMicros = org.QuotaCapMicros
 		view.AllocatedMicros = allocated
-		view.UnallocatedMicros = maxInt64(org.QuotaCapMicros-allocated, 0)
+		view.UnallocatedMicros = max(org.QuotaCapMicros-allocated, 0)
 		var totalUsed int64
 		if err := s.db.Model(&model.OrganizationMember{}).
 			Where("organization_id = ? AND status = ?", orgID, model.MemberStatusActive).
@@ -1117,7 +1117,7 @@ func (s *Service) memberQuotaViews(orgID, onlyUserID int64, unitIDs []int64) ([]
 			UsedMicros:  item.UsedMicros,
 			Note:        item.QuotaNote,
 		}
-		view.RemainingMicros = maxInt64(view.QuotaMicros-view.UsedMicros, 0)
+		view.RemainingMicros = max(view.QuotaMicros-view.UsedMicros, 0)
 		if item.UnitCode != nil {
 			view.UnitCode = *item.UnitCode
 		}
@@ -1209,7 +1209,7 @@ func (s *Service) SetMemberQuota(actor *model.User, orgID, targetUserID int64, i
 	if err != nil {
 		return nil, err
 	}
-	s.audit.Record(actor, &orgID, "quota.member_set", "user", common.Itoa(targetUserID), map[string]any{
+	s.audit.Record(actor, &orgID, "quota.member_set", map[string]any{
 		"quota_micros": input.QuotaMicros,
 	}, meta)
 	if s.alerts != nil {
@@ -1270,13 +1270,13 @@ func (s *Service) SetOrgQuotaSettings(actor *model.User, orgID int64, input OrgQ
 		view.QuotaCapMicros = input.QuotaCapMicros
 		view.QuotaResetMonthly = input.QuotaResetMonthly
 		view.AllocatedMicros = allocated
-		view.UnallocatedMicros = maxInt64(input.QuotaCapMicros-allocated, 0)
+		view.UnallocatedMicros = max(input.QuotaCapMicros-allocated, 0)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	s.audit.Record(actor, &orgID, "org.quota_settings", "organization", common.Itoa(orgID), map[string]any{
+	s.audit.Record(actor, &orgID, "org.quota_settings", map[string]any{
 		"quota_cap_micros": input.QuotaCapMicros, "quota_reset_monthly": input.QuotaResetMonthly,
 	}, meta)
 	if s.alerts != nil {
@@ -1330,7 +1330,7 @@ func (s *Service) AdjustUserBalance(actor *model.User, userID, amountMicros int6
 	if err != nil {
 		return 0, err
 	}
-	s.audit.Record(actor, nil, "admin.user_balance_adjust", "user", common.Itoa(userID), map[string]any{
+	s.audit.Record(actor, nil, "admin.user_balance_adjust", map[string]any{
 		"amount_micros": amountMicros, "balance_micros": balance,
 	}, meta)
 	if s.alerts != nil {
@@ -1396,7 +1396,7 @@ func (s *Service) AdjustOrgBalance(actor *model.User, orgID, amountMicros int64,
 	if err != nil {
 		return 0, err
 	}
-	s.audit.Record(actor, &orgID, "admin.org_balance_adjust", "organization", common.Itoa(orgID), map[string]any{
+	s.audit.Record(actor, &orgID, "admin.org_balance_adjust", map[string]any{
 		"amount_micros": amountMicros, "balance_micros": balance,
 	}, meta)
 	if s.alerts != nil {
@@ -1413,31 +1413,5 @@ func validateAdjustment(amount int64) error {
 }
 
 func truncateNote(note string) string {
-	note = strings.TrimSpace(note)
-	runes := []rune(note)
-	if len(runes) > 200 {
-		return string(runes[:200])
-	}
-	return note
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-func minInt64(a, b int64) int64 {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-func maxInt64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
+	return common.TruncateRunes(strings.TrimSpace(note), 200)
 }

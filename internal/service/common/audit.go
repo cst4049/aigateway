@@ -17,12 +17,10 @@ func NewAuditService(db *gorm.DB) *AuditService {
 	return &AuditService{db: db}
 }
 
-func (s *AuditService) Record(actor *model.User, organizationID *int64, action, targetType, targetID string, metadata map[string]any, meta RequestMeta) {
+func (s *AuditService) Record(actor *model.User, organizationID *int64, action string, metadata map[string]any, meta RequestMeta) {
 	entry := model.AuditLog{
 		OrganizationID: organizationID,
 		Action:         action,
-		TargetType:     targetType,
-		TargetID:       targetID,
 		IP:             meta.IP,
 		UserAgent:      TruncateBytes(meta.UserAgent, 512),
 		Metadata:       "{}",

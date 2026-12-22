@@ -10,39 +10,7 @@ const (
 	WalletKindAdjustment = "adjustment"
 	WalletKindAllocation = "allocation"
 	WalletKindReclaim    = "reclaim"
-
-	AllocationStatusActive    = "active"
-	AllocationStatusReclaimed = "reclaimed"
 )
-
-// QuotaAllocation reserves part of an organization's paid balance for a
-// department or a single member. UsedMicros is consumed before the
-// organization balance.
-type QuotaAllocation struct {
-	ID             int64     `json:"id" gorm:"primaryKey;autoIncrement"`
-	OrganizationID int64     `json:"organization_id" gorm:"not null;index"`
-	UnitID         *int64    `json:"unit_id,omitempty" gorm:"index"`
-	UserID         *int64    `json:"user_id,omitempty" gorm:"index"`
-	AmountMicros   int64     `json:"amount_micros" gorm:"not null;default:0"`
-	UsedMicros     int64     `json:"used_micros" gorm:"not null;default:0"`
-	Status         string    `json:"status" gorm:"size:16;not null;default:'active';index"`
-	Note           string    `json:"note" gorm:"size:200"`
-	CreatedBy      int64     `json:"created_by" gorm:"not null"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
-}
-
-func (QuotaAllocation) TableName() string {
-	return "quota_allocations"
-}
-
-func (a *QuotaAllocation) RemainingMicros() int64 {
-	remaining := a.AmountMicros - a.UsedMicros
-	if remaining < 0 {
-		return 0
-	}
-	return remaining
-}
 
 // UsageLog records one proxied call. CostMicros is the price of the call;
 // ChargedMicros is what could actually be debited without going negative.

@@ -425,7 +425,7 @@ func (s *Service) SetUserTraffic(actor *model.User, userID int64, rpm, tpm int, 
 	}
 	s.limitCache.InvalidateUser(0, userID)
 	effectiveRPM, effectiveTPM := s.resolvePersonalLimits(rpm, tpm)
-	s.audit.Record(actor, nil, "traffic.user_set", "user", common.Itoa(userID), map[string]any{
+	s.audit.Record(actor, nil, "traffic.user_set", map[string]any{
 		"rpm": rpm, "tpm": tpm, "effective_rpm": effectiveRPM, "effective_tpm": effectiveTPM,
 	}, meta)
 	return &UserTrafficView{
@@ -484,7 +484,7 @@ func (s *Service) SetTenantTraffic(actor *model.User, orgID int64, rpm, tpm int,
 		return nil, err
 	}
 	s.limitCache.InvalidateOrg(orgID)
-	s.audit.Record(actor, &orgID, "traffic.tenant_set", "organization", common.Itoa(orgID), map[string]any{
+	s.audit.Record(actor, &orgID, "traffic.tenant_set", map[string]any{
 		"rpm": rpm, "tpm": tpm, "effective_rpm": effectiveRPM, "effective_tpm": effectiveTPM,
 	}, meta)
 	var memberCount int64
@@ -641,7 +641,7 @@ func (s *Service) SetMemberTraffic(actor *model.User, orgID, targetUserID int64,
 		return nil, err
 	}
 	s.limitCache.InvalidateUser(orgID, targetUserID)
-	s.audit.Record(actor, &orgID, "traffic.member_set", "user", common.Itoa(targetUserID), map[string]any{
+	s.audit.Record(actor, &orgID, "traffic.member_set", map[string]any{
 		"rpm": rpm, "tpm": tpm,
 	}, meta)
 	views, err := s.memberTrafficViews(orgID, targetUserID, orgRPM, orgTPM, false)

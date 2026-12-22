@@ -218,7 +218,7 @@ func (s *Service) UpdateOrg(actor *model.User, orgID int64, name, description st
 	if err != nil {
 		return nil, err
 	}
-	s.audit.Record(actor, &org.ID, "org.update", "organization", common.Itoa(org.ID), map[string]any{"name": name}, meta)
+	s.audit.Record(actor, &org.ID, "org.update", map[string]any{"name": name}, meta)
 	return s.buildView(s.db, org, member)
 }
 
@@ -313,7 +313,7 @@ func (s *Service) SetMemberRole(actor *model.User, orgID, targetUserID int64, ro
 		if err := tx.Model(target).Update("role", role).Error; err != nil {
 			return err
 		}
-		s.audit.Record(actor, &orgID, "org.member_role", "user", common.Itoa(targetUserID), map[string]any{"role": role}, meta)
+		s.audit.Record(actor, &orgID, "org.member_role", map[string]any{"role": role}, meta)
 		return nil
 	})
 }
@@ -345,7 +345,7 @@ func (s *Service) SetMemberUnit(actor *model.User, orgID, targetUserID int64, un
 		if err := tx.Model(target).Update("unit_id", unitID).Error; err != nil {
 			return err
 		}
-		s.audit.Record(actor, &orgID, "org.member_unit", "user", common.Itoa(targetUserID), map[string]any{"unit_id": unitID}, meta)
+		s.audit.Record(actor, &orgID, "org.member_unit", map[string]any{"unit_id": unitID}, meta)
 		return nil
 	})
 	if err != nil {
@@ -394,7 +394,7 @@ func (s *Service) RemoveMember(actor *model.User, orgID, targetUserID int64, met
 		}).Error; err != nil {
 			return err
 		}
-		s.audit.Record(actor, &orgID, "org.member_remove", "user", common.Itoa(targetUserID), details, meta)
+		s.audit.Record(actor, &orgID, "org.member_remove", details, meta)
 		return nil
 	})
 	if err != nil {
@@ -437,7 +437,7 @@ func (s *Service) Leave(actor *model.User, orgID int64, meta common.RequestMeta)
 		}).Error; err != nil {
 			return err
 		}
-		s.audit.Record(actor, &orgID, "org.member_leave", "user", common.Itoa(actor.ID), details, meta)
+		s.audit.Record(actor, &orgID, "org.member_leave", details, meta)
 		return nil
 	})
 	if err != nil {
@@ -487,7 +487,7 @@ func (s *Service) TransferOwner(actor *model.User, orgID, newOwnerUserID int64, 
 		}).Error; err != nil {
 			return err
 		}
-		s.audit.Record(actor, &orgID, "org.transfer_owner", "user", common.Itoa(newOwnerUserID), nil, meta)
+		s.audit.Record(actor, &orgID, "org.transfer_owner", nil, meta)
 		return nil
 	})
 }
@@ -597,7 +597,7 @@ func (s *Service) CreateUnit(actor *model.User, orgID, parentID int64, name stri
 	if err != nil {
 		return nil, err
 	}
-	s.audit.Record(actor, &org.ID, "org.unit_create", "unit", common.Itoa(unit.ID), map[string]any{"path": unit.Path}, meta)
+	s.audit.Record(actor, &org.ID, "org.unit_create", map[string]any{"path": unit.Path}, meta)
 	return &UnitView{ID: unit.ID, ParentID: unit.ParentID, Code: unit.Code, Name: unit.Name, Path: unit.Path, Depth: unit.Depth, CreatedAt: unit.CreatedAt}, nil
 }
 
@@ -683,7 +683,7 @@ func (s *Service) RenameUnit(actor *model.User, orgID, unitID int64, name string
 		Pluck("user_id", &affectedUserIDs).Error; err == nil {
 		s.unitCache.InvalidateMembers(orgID, affectedUserIDs)
 	}
-	s.audit.Record(actor, &orgID, "org.unit_rename", "unit", common.Itoa(unitID), map[string]any{"path": updated.Path}, meta)
+	s.audit.Record(actor, &orgID, "org.unit_rename", map[string]any{"path": updated.Path}, meta)
 	return &UnitView{ID: updated.ID, ParentID: updated.ParentID, Code: updated.Code, Name: updated.Name, Path: updated.Path, Depth: updated.Depth, CreatedAt: updated.CreatedAt}, nil
 }
 
@@ -740,7 +740,7 @@ func (s *Service) DeleteUnit(actor *model.User, orgID, unitID int64, meta common
 		if err := tx.Delete(&model.OrganizationUnit{}, unitID).Error; err != nil {
 			return err
 		}
-		s.audit.Record(actor, &orgID, "org.unit_delete", "unit", common.Itoa(unitID), map[string]any{"path": unit.Path}, meta)
+		s.audit.Record(actor, &orgID, "org.unit_delete", map[string]any{"path": unit.Path}, meta)
 		return nil
 	})
 	if err != nil {
@@ -792,7 +792,7 @@ func (s *Service) CreateInvite(actor *model.User, orgID int64, unitID *int64, ma
 	if err := s.db.Create(&invite).Error; err != nil {
 		return nil, "", err
 	}
-	s.audit.Record(actor, &orgID, "org.invite_create", "invite", common.Itoa(invite.ID), map[string]any{"max_uses": maxUses}, meta)
+	s.audit.Record(actor, &orgID, "org.invite_create", map[string]any{"max_uses": maxUses}, meta)
 	return &InviteView{
 		ID:         invite.ID,
 		CodePrefix: invite.CodePrefix,
@@ -857,7 +857,7 @@ func (s *Service) RevokeInvite(actor *model.User, orgID, inviteID int64, meta co
 	if result.RowsAffected == 0 {
 		return common.ErrNotFound
 	}
-	s.audit.Record(actor, &orgID, "org.invite_revoke", "invite", common.Itoa(inviteID), nil, meta)
+	s.audit.Record(actor, &orgID, "org.invite_revoke", nil, meta)
 	return nil
 }
 
@@ -965,7 +965,7 @@ func (s *Service) JoinByCode(user *model.User, code string, meta common.RequestM
 		return nil, err
 	}
 	s.unitCache.InvalidateMember(result.OrganizationID, user.ID)
-	s.audit.Record(user, &result.OrganizationID, "org.join", "organization", common.Itoa(result.OrganizationID), nil, meta)
+	s.audit.Record(user, &result.OrganizationID, "org.join", nil, meta)
 	return &result, nil
 }
 

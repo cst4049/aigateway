@@ -107,19 +107,3 @@ type BYOKSettingTarget struct {
 func (BYOKSettingTarget) TableName() string {
 	return "byok_setting_targets"
 }
-
-// BYOKMapping is retained for migrating the previous schema's user-level
-// fallback map into BYOKModel.FallbackModelID; new code does not write it.
-type BYOKMapping struct {
-	ID              int64     `json:"id" gorm:"primaryKey;autoIncrement"`
-	UserID          int64     `json:"user_id" gorm:"not null;index;uniqueIndex:idx_byok_mapping_user_model,priority:1"`
-	ModelName       string    `json:"model_name" gorm:"size:128;not null"`
-	ModelKey        string    `json:"-" gorm:"size:128;not null;uniqueIndex:idx_byok_mapping_user_model,priority:2"`
-	FallbackModelID int64     `json:"fallback_model_id" gorm:"not null"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
-}
-
-func (BYOKMapping) TableName() string {
-	return "byok_mappings"
-}

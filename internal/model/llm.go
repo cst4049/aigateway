@@ -245,12 +245,7 @@ type Channel struct {
 	APIKeySuffix    string `json:"api_key_suffix" gorm:"size:8;not null"`
 	Status          string `json:"status" gorm:"size:16;not null"`
 	// ProbeEnabled excludes a channel from health measurement.
-	ProbeEnabled bool `json:"probe_enabled" gorm:"not null;default:true"`
-	// TrialEnabled and TrialRPM are legacy columns scheduled for removal.
-	// Application code must never read or write them; they stay here only until
-	// the database migration drops the NOT NULL columns.
-	TrialEnabled bool      `json:"-" gorm:"not null"`
-	TrialRPM     int       `json:"-" gorm:"not null"`
+	ProbeEnabled bool      `json:"probe_enabled" gorm:"not null;default:true"`
 	CreatedBy    int64     `json:"created_by" gorm:"not null"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
@@ -296,19 +291,12 @@ type Model struct {
 	// RPM and TPM are the model's default upstream request and token limits.
 	// A channel-model link may override them; zero means no model-specific
 	// provider limit.
-	RPM int `json:"rpm" gorm:"not null;default:0"`
-	TPM int `json:"tpm" gorm:"not null;default:0"`
-	// Visibility is retained only so existing databases keep the column.
-	// Catalog access is now decided by scope alone.
-	Visibility string `json:"-" gorm:"size:16;not null"`
-	Status     string `json:"status" gorm:"size:16;not null"`
-	// TrialEnabled is a legacy column scheduled for removal. Application code
-	// must never read or write it; it stays here only until the database
-	// migration drops the NOT NULL column.
-	TrialEnabled bool      `json:"-" gorm:"not null"`
-	CreatedBy    int64     `json:"created_by" gorm:"not null"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	RPM       int       `json:"rpm" gorm:"not null;default:0"`
+	TPM       int       `json:"tpm" gorm:"not null;default:0"`
+	Status    string    `json:"status" gorm:"size:16;not null"`
+	CreatedBy int64     `json:"created_by" gorm:"not null"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func (Model) TableName() string {
@@ -412,20 +400,16 @@ type APIToken struct {
 	ID int64 `json:"id" gorm:"primaryKey;autoIncrement"`
 	// OrganizationID is zero for personal keys and stores the owning
 	// organization for organization keys.
-	OrganizationID int64  `json:"organization_id" gorm:"not null;default:0;index"`
-	UserID         int64  `json:"user_id" gorm:"not null;index"`
-	Name           string `json:"name" gorm:"size:64;not null"`
-	KeyHash        string `json:"-" gorm:"size:64;not null;uniqueIndex"`
-	KeyPrefix      string `json:"key_prefix" gorm:"size:16;not null"`
-	// Trial is retained only so existing databases keep their column and legacy
-	// trial keys stay rejected. Trial limits now come from the operations
-	// settings, so no token carries it.
-	Trial         bool       `json:"-" gorm:"not null;default:false"`
-	AllowedModels string     `json:"allowed_models" gorm:"size:2000"`
-	Status        string     `json:"status" gorm:"size:16;not null"`
-	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	OrganizationID int64      `json:"organization_id" gorm:"not null;default:0;index"`
+	UserID         int64      `json:"user_id" gorm:"not null;index"`
+	Name           string     `json:"name" gorm:"size:64;not null"`
+	KeyHash        string     `json:"-" gorm:"size:64;not null;uniqueIndex"`
+	KeyPrefix      string     `json:"key_prefix" gorm:"size:16;not null"`
+	AllowedModels  string     `json:"allowed_models" gorm:"size:2000"`
+	Status         string     `json:"status" gorm:"size:16;not null"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 func (APIToken) TableName() string {

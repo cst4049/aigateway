@@ -8,7 +8,7 @@ import { errorText } from '@/i18n'
 import { formatBytes, formatDateTime } from '@/lib/format'
 import { channelProviderOption } from '@/lib/channel-providers'
 import type { HealthStatus, HealthWindow, SystemMetricSample, SystemMonitor, SystemResources } from '@/lib/types'
-import { Badge, Button, Card, CardBody, CardHeader, EmptyState, PageHeader, Select, Spinner, statusTone } from '@/components/ui'
+import { Badge, Button, Card, CardBody, CardHeader, EmptyState, Select, Spinner, statusTone } from '@/components/ui'
 import {
   HEALTH_STATUS_META,
   HEALTH_WINDOWS,
@@ -18,19 +18,6 @@ import {
   HealthStatusBadge,
   HealthTrendCharts,
 } from '@/components/llm/health-view'
-
-export function AdminMonitorPage() {
-  const { t } = useTranslation()
-  return (
-    <div>
-      <PageHeader
-        title={t('System monitoring')}
-        description={t('Probe results for every channel and model, including success rate and latency trends.')}
-      />
-      <AdminMonitorPanel />
-    </div>
-  )
-}
 
 // AdminMonitorPanel is embedded in the combined Monitoring & alerts page.
 export function AdminMonitorPanel() {

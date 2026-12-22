@@ -104,7 +104,7 @@ func (s *Service) createModel(actor *model.User, scope string, owner int64, inpu
 	if err := s.db.Create(&item).Error; err != nil {
 		return nil, err
 	}
-	s.audit.Record(actor, s.orgPtr(scope, owner), "model.create", "model", common.Itoa(item.ID), map[string]any{
+	s.audit.Record(actor, s.orgPtr(scope, owner), "model.create", map[string]any{
 		"name": item.Name, "series_id": item.SeriesID, "scope": item.Scope, "billing_mode": item.BillingMode,
 	}, meta)
 	s.NotifyModelChanged(item.ID)
@@ -189,7 +189,7 @@ func (s *Service) updateModel(actor *model.User, scope string, owner, modelID in
 		item.TPM = input.TPM
 		item.Status = input.Status
 		updated = item
-		s.audit.Record(actor, s.orgPtr(scope, owner), "model.update", "model", common.Itoa(item.ID), map[string]any{
+		s.audit.Record(actor, s.orgPtr(scope, owner), "model.update", map[string]any{
 			"name": item.Name, "status": item.Status, "billing_mode": item.BillingMode,
 		}, meta)
 		return nil
@@ -239,7 +239,7 @@ func (s *Service) deleteModel(actor *model.User, scope string, owner, modelID in
 	}); err != nil {
 		return err
 	}
-	s.audit.Record(actor, s.orgPtr(scope, owner), "model.delete", "model", common.Itoa(item.ID), map[string]any{"name": item.Name}, meta)
+	s.audit.Record(actor, s.orgPtr(scope, owner), "model.delete", map[string]any{"name": item.Name}, meta)
 	return nil
 }
 
@@ -317,15 +317,21 @@ func normalizeModelInput(input ModelInput) (ModelInput, error) {
 	if input.Type < model.ModelTypeText || input.Type > model.ModelTypeOther {
 		return input, common.NewFieldError(400, "invalid_model_type", "Choose a supported model type", map[string]string{"type": "Choose a supported model type"})
 	}
-	input.BillingMode = strings.ToLower(strings.TrimSpace(input.BillingMode))
-	if input.BillingMode == "" {
-		input.BillingMode = defaultBillingMode(input.Type)
+	pricing, err := normalizeModelPricing(modelPricing{
+		BillingMode: input.BillingMode,
+		InputPrice:  input.InputPrice,
+		OutputPrice: input.OutputPrice,
+		UnitPrice:   input.UnitPrice,
+		Currency:    input.Currency,
+	}, defaultBillingMode(input.Type))
+	if err != nil {
+		return input, err
 	}
-	switch input.BillingMode {
-	case model.BillingModeToken, model.BillingModeImage, model.BillingModeDuration:
-	default:
-		return input, common.NewFieldError(400, "invalid_billing_mode", "Choose a supported billing mode", map[string]string{"billing_mode": "Choose tokens, images or seconds"})
-	}
+	input.BillingMode = pricing.BillingMode
+	input.InputPrice = pricing.InputPrice
+	input.OutputPrice = pricing.OutputPrice
+	input.UnitPrice = pricing.UnitPrice
+	input.Currency = pricing.Currency
 	if input.SeriesID < 0 {
 		return input, common.NewFieldError(400, "invalid_series", "The model series is invalid", map[string]string{"series_id": "Choose an existing model series"})
 	}
@@ -344,19 +350,6 @@ func normalizeModelInput(input ModelInput) (ModelInput, error) {
 	input.Description = strings.TrimSpace(input.Description)
 	if len([]rune(input.Description)) > maxModelDescriptionLen {
 		return input, common.NewFieldError(400, "description_too_long", "Description is too long", map[string]string{"description": "Use at most 500 characters"})
-	}
-	if input.InputPrice < 0 || input.InputPrice > maxModelPrice || input.OutputPrice < 0 || input.OutputPrice > maxModelPrice {
-		return input, common.NewFieldError(400, "invalid_price", "Price must be between 0 and 10000000", map[string]string{"input_price": "Use a price between 0 and 10000000"})
-	}
-	if input.UnitPrice < 0 || input.UnitPrice > maxModelPrice {
-		return input, common.NewFieldError(400, "invalid_unit_price", "Unit price must be between 0 and 10000000", map[string]string{"unit_price": "Use a price between 0 and 10000000"})
-	}
-	input.Currency = strings.ToUpper(strings.TrimSpace(input.Currency))
-	if input.Currency == "" {
-		input.Currency = "CNY"
-	}
-	if input.Currency != "CNY" && input.Currency != "USD" {
-		return input, common.NewFieldError(400, "invalid_currency", "Currency must be CNY or USD", map[string]string{"currency": "Choose CNY or USD"})
 	}
 	if input.ContextLength < 0 || input.ContextLength > maxModelTokens || input.MaxOutput < 0 || input.MaxOutput > maxModelTokens {
 		return input, common.NewFieldError(400, "invalid_context", "Context length is out of range", map[string]string{"context_length": "Use 0-10000000"})
@@ -401,6 +394,43 @@ func modelView(item *model.Model, seriesName string, channels []ModelChannelView
 		CreatedAt:      item.CreatedAt,
 		UpdatedAt:      item.UpdatedAt,
 	}
+}
+
+type modelPricing struct {
+	BillingMode string
+	InputPrice  float64
+	OutputPrice float64
+	UnitPrice   float64
+	Currency    string
+}
+
+// normalizeModelPricing applies the billing rules shared by platform models
+// and BYOK model rows: mode defaults to defaultMode, prices stay within the
+// shared bound and currency is limited to CNY or USD.
+func normalizeModelPricing(pricing modelPricing, defaultMode string) (modelPricing, error) {
+	pricing.BillingMode = strings.ToLower(strings.TrimSpace(pricing.BillingMode))
+	if pricing.BillingMode == "" {
+		pricing.BillingMode = defaultMode
+	}
+	switch pricing.BillingMode {
+	case model.BillingModeToken, model.BillingModeImage, model.BillingModeDuration:
+	default:
+		return pricing, common.NewFieldError(400, "invalid_billing_mode", "Choose a supported billing mode", map[string]string{"billing_mode": "Choose tokens, images or seconds"})
+	}
+	if pricing.InputPrice < 0 || pricing.InputPrice > maxModelPrice || pricing.OutputPrice < 0 || pricing.OutputPrice > maxModelPrice {
+		return pricing, common.NewFieldError(400, "invalid_price", "Price must be between 0 and 10000000", map[string]string{"input_price": "Use a price between 0 and 10000000"})
+	}
+	if pricing.UnitPrice < 0 || pricing.UnitPrice > maxModelPrice {
+		return pricing, common.NewFieldError(400, "invalid_unit_price", "Unit price must be between 0 and 10000000", map[string]string{"unit_price": "Use a price between 0 and 10000000"})
+	}
+	pricing.Currency = strings.ToUpper(strings.TrimSpace(pricing.Currency))
+	if pricing.Currency == "" {
+		pricing.Currency = "CNY"
+	}
+	if pricing.Currency != "CNY" && pricing.Currency != "USD" {
+		return pricing, common.NewFieldError(400, "invalid_currency", "Currency must be CNY or USD", map[string]string{"currency": "Choose CNY or USD"})
+	}
+	return pricing, nil
 }
 
 // defaultBillingMode picks the natural unit for a model family. Text models

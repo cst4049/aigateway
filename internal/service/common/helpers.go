@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 )
 
@@ -92,11 +91,6 @@ func upstreamStatusRetryable(status int) bool {
 	default:
 		return false
 	}
-}
-
-// Itoa formats a resource ID for storage and audit targets.
-func Itoa(id int64) string {
-	return strconv.FormatInt(id, 10)
 }
 
 // EscapeLike escapes the LIKE wildcards in user-supplied search text so the

@@ -504,7 +504,7 @@ func (s *Service) CreateSmartRoute(actor *model.User, input SmartRouteInput, met
 	}); err != nil {
 		return nil, err
 	}
-	s.audit.Record(actor, nil, "smart_route.create", "smart_route", common.Itoa(route.ID), map[string]any{
+	s.audit.Record(actor, nil, "smart_route.create", map[string]any{
 		"name": route.Name, "strategy": route.Strategy, "targets": len(input.Targets),
 	}, meta)
 	views, err := s.smartRouteViews([]model.SmartRoute{route})
@@ -556,7 +556,7 @@ func (s *Service) UpdateSmartRoute(actor *model.User, routeID int64, input Smart
 		route.Description = input.Description
 		route.Strategy = input.Strategy
 		route.Status = input.Status
-		s.audit.Record(actor, nil, "smart_route.update", "smart_route", common.Itoa(route.ID), map[string]any{
+		s.audit.Record(actor, nil, "smart_route.update", map[string]any{
 			"name": route.Name, "strategy": route.Strategy, "targets": len(input.Targets),
 		}, meta)
 		return nil
@@ -592,7 +592,7 @@ func (s *Service) DeleteSmartRoute(actor *model.User, routeID int64, meta common
 	}); err != nil {
 		return err
 	}
-	s.audit.Record(actor, nil, "smart_route.delete", "smart_route", common.Itoa(route.ID), map[string]any{"name": route.Name}, meta)
+	s.audit.Record(actor, nil, "smart_route.delete", map[string]any{"name": route.Name}, meta)
 	return nil
 }
 

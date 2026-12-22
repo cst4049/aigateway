@@ -148,7 +148,7 @@ func (s *AdminService) CreateUser(actor *model.User, username, displayName, emai
 	if err != nil {
 		return nil, err
 	}
-	s.audit.Record(actor, nil, "admin.user_create", "user", common.Itoa(user.ID), map[string]any{
+	s.audit.Record(actor, nil, "admin.user_create", map[string]any{
 		"username": user.Username,
 		"role":     user.Role,
 	}, meta)
@@ -251,7 +251,7 @@ func (s *AdminService) SetUserStatus(actor *model.User, userID int64, status int
 				return err
 			}
 		}
-		s.audit.Record(actor, nil, "admin.user_status", "user", common.Itoa(userID), map[string]any{"status": status}, meta)
+		s.audit.Record(actor, nil, "admin.user_status", map[string]any{"status": status}, meta)
 		return nil
 	})
 }
@@ -303,7 +303,7 @@ func (s *AdminService) SetUserRole(actor *model.User, userID int64, role string,
 		}).Error; err != nil {
 			return err
 		}
-		s.audit.Record(actor, nil, "admin.user_role", "user", common.Itoa(userID), map[string]any{"role": role}, meta)
+		s.audit.Record(actor, nil, "admin.user_role", map[string]any{"role": role}, meta)
 		return nil
 	})
 }
@@ -376,7 +376,7 @@ func (s *AdminService) ResetPassword(actor *model.User, userID int64, meta commo
 			emailSent = true
 		}
 	}
-	s.audit.Record(actor, nil, "admin.user_reset_password", "user", common.Itoa(userID), map[string]any{"email_sent": emailSent}, meta)
+	s.audit.Record(actor, nil, "admin.user_reset_password", map[string]any{"email_sent": emailSent}, meta)
 	return temporary, emailSent, nil
 }
 
@@ -519,7 +519,7 @@ func (s *AdminService) CreateOrganization(actor *model.User, name, description s
 	if err != nil {
 		return nil, err
 	}
-	s.audit.Record(actor, &org.ID, "admin.org_create", "organization", common.Itoa(org.ID), map[string]any{"owner_user_id": ownerUserID}, meta)
+	s.audit.Record(actor, &org.ID, "admin.org_create", map[string]any{"owner_user_id": ownerUserID}, meta)
 	return &AdminOrgView{
 		OrgView: OrgView{
 			ID:          org.ID,
@@ -552,7 +552,7 @@ func (s *AdminService) SetOrganizationStatus(actor *model.User, orgID int64, sta
 	if result.RowsAffected == 0 {
 		return common.ErrNotFound
 	}
-	s.audit.Record(actor, &orgID, "admin.org_status", "organization", common.Itoa(orgID), map[string]any{"status": status}, meta)
+	s.audit.Record(actor, &orgID, "admin.org_status", map[string]any{"status": status}, meta)
 	return nil
 }
 
@@ -640,7 +640,7 @@ func (s *AdminService) AddMember(actor *model.User, orgID, userID int64, role st
 				return err
 			}
 		}
-		s.audit.Record(actor, &orgID, "admin.member_add", "user", common.Itoa(userID), map[string]any{"role": role}, meta)
+		s.audit.Record(actor, &orgID, "admin.member_add", map[string]any{"role": role}, meta)
 		return nil
 	})
 	if err != nil {
@@ -687,7 +687,7 @@ func (s *AdminService) TransferOwner(actor *model.User, orgID, newOwnerUserID in
 		if err := tx.Model(&org).Update("owner_user_id", newOwnerUserID).Error; err != nil {
 			return err
 		}
-		s.audit.Record(actor, &orgID, "admin.org_transfer_owner", "user", common.Itoa(newOwnerUserID), nil, meta)
+		s.audit.Record(actor, &orgID, "admin.org_transfer_owner", nil, meta)
 		return nil
 	})
 }

@@ -338,13 +338,8 @@ func imagePayloadOutput(result *service.ImageResult, err error) string {
 func (a *App) handleTokenChat(c *gin.Context) {
 	requestID := newRequestID()
 	c.Header("X-Request-Id", requestID)
-	authorization := strings.TrimSpace(c.GetHeader("Authorization"))
-	if len(authorization) < 7 || !strings.EqualFold(authorization[:6], "bearer") || authorization[6] != ' ' {
-		failOpenAI(c, service.ErrInvalidToken)
-		return
-	}
-	tokenValue := strings.TrimSpace(authorization[7:])
-	if tokenValue == "" {
+	tokenValue, ok := bearerToken(c)
+	if !ok {
 		failOpenAI(c, service.ErrInvalidToken)
 		return
 	}
@@ -474,13 +469,8 @@ func (a *App) handleTokenChat(c *gin.Context) {
 func (a *App) handleTokenImage(c *gin.Context) {
 	requestID := newRequestID()
 	c.Header("X-Request-Id", requestID)
-	authorization := strings.TrimSpace(c.GetHeader("Authorization"))
-	if len(authorization) < 7 || !strings.EqualFold(authorization[:6], "bearer") || authorization[6] != ' ' {
-		failOpenAI(c, service.ErrInvalidToken)
-		return
-	}
-	tokenValue := strings.TrimSpace(authorization[7:])
-	if tokenValue == "" {
+	tokenValue, ok := bearerToken(c)
+	if !ok {
 		failOpenAI(c, service.ErrInvalidToken)
 		return
 	}
@@ -623,52 +613,28 @@ func (a *App) serveChatStream(c *gin.Context, token *model.APIToken, plan *servi
 	var payloadResult *service.ChatResult
 	var payloadErr error
 	defer func() {
-		if !a.settings.StoreRequestPayloads() {
-			return
+		if a.settings.StoreRequestPayloads() {
+			a.saveUsagePayload(requestID, string(raw), payloadOutput(payloadResult, payloadErr, true), true)
 		}
-		a.saveUsagePayload(requestID, string(raw), payloadOutput(payloadResult, payloadErr, true), true)
 	}()
-	started := false
-	ensureHeaders := func() {
-		if started {
-			return
-		}
-		started = true
-		c.Header("Content-Type", "text/event-stream")
-		c.Header("Cache-Control", "no-cache")
-		c.Header("Connection", "keep-alive")
-		c.Header("X-Accel-Buffering", "no")
-		c.Status(http.StatusOK)
-	}
-	writeRaw := func(data []byte) error {
-		ensureHeaders()
-		if _, err := c.Writer.Write(data); err != nil {
-			return err
-		}
-		return nil
-	}
-	emit := func(payload []byte) error {
-		if err := writeRaw(append([]byte("data: "), payload...)); err != nil {
-			return err
-		}
-		if err := writeRaw([]byte("\n\n")); err != nil {
-			return err
-		}
-		c.Writer.Flush()
-		return nil
-	}
-
-	result, item, channel, attempts, err := a.llm.ChatRouteStream(c.Request.Context(), token, items, req, emit)
+	stream := &eventStream{c: c}
+	result, item, channel, attempts, err := a.llm.ChatRouteStream(c.Request.Context(), token, items, req, stream.emit)
 	payloadResult = result
-	payloadErr = err
 	if item == nil {
 		item = &items[0]
 	}
-	latency := time.Since(start).Milliseconds()
+	payloadErr = a.finishChatStream(c, token, plan, item, channel, routeName, attempts, stream, requestID, start, result, err, failOpenAI)
+}
+
+// finishChatStream records and settles a platform stream, then finishes the
+// response. Tokens already produced by the provider are billed even when the
+// downstream connection broke or the upstream stream failed midway.
+func (a *App) finishChatStream(c *gin.Context, token *model.APIToken, plan *service.ChargePlan, item *model.Model, channel *model.Channel, routeName string, attempts int, stream *eventStream, requestID string, start time.Time, result *service.ChatResult, err error, failCall func(*gin.Context, error)) error {
+	emit := stream.emit
 	trace := requestTrace(c, requestID, channel, true)
 	trace.RequestedModel = routeName
 	trace.RoutingAttempts = attempts
-	trace.LatencyMillis = latency
+	trace.LatencyMillis = time.Since(start).Milliseconds()
 	trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadGateway)
 	trace.UpstreamStatus = serviceUpstreamStatus(err)
 	trace.UpstreamRequestID = serviceUpstreamRequestID(err)
@@ -676,8 +642,7 @@ func (a *App) serveChatStream(c *gin.Context, token *model.APIToken, plan *servi
 		trace.UpstreamRequestID = result.UpstreamRequestID
 	}
 	if err != nil {
-		// Tokens already produced by the provider are billed even when the
-		// downstream connection broke or the upstream stream failed midway.
+		payloadErr := err
 		if result != nil && !result.Usage.Empty() {
 			trace.HTTPStatus = http.StatusOK
 			trace.UpstreamStatus = result.UpstreamStatus
@@ -688,27 +653,38 @@ func (a *App) serveChatStream(c *gin.Context, token *model.APIToken, plan *servi
 		} else {
 			_ = a.llm.RecordFailedCall(token, plan, item, trace, serviceErrorCode(err, "upstream_error"))
 		}
-		if started {
+		if stream.started {
 			_ = emitErrorEvent(emit, err)
 			_ = emitDone(c, emit)
-			return
+		} else {
+			failCall(c, err)
 		}
-		failOpenAI(c, err)
-		return
+		return payloadErr
 	}
 	trace.HTTPStatus = http.StatusOK
 	trace.UpstreamStatus = result.UpstreamStatus
-	if err := a.llm.SettleCharge(token, plan, item, result.Usage, trace); err != nil {
-		payloadErr = err
-		if started {
-			_ = emitErrorEvent(emit, err)
+	if settleErr := a.llm.SettleCharge(token, plan, item, result.Usage, trace); settleErr != nil {
+		if stream.started {
+			_ = emitErrorEvent(emit, settleErr)
 			_ = emitDone(c, emit)
-			return
+		} else {
+			failCall(c, settleErr)
 		}
-		failOpenAI(c, err)
-		return
+		return settleErr
 	}
 	_ = emitDone(c, emit)
+	return nil
+}
+
+// bearerToken extracts the value after the "Bearer " scheme. An absent or
+// malformed Authorization header is rejected the same way as an invalid key.
+func bearerToken(c *gin.Context) (string, bool) {
+	authorization := strings.TrimSpace(c.GetHeader("Authorization"))
+	if len(authorization) < 7 || !strings.EqualFold(authorization[:6], "bearer") || authorization[6] != ' ' {
+		return "", false
+	}
+	value := strings.TrimSpace(authorization[7:])
+	return value, value != ""
 }
 
 // newRequestID returns the gateway request id used to correlate the call log,
@@ -1916,55 +1892,12 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 // or upstream failure are still billed, matching the data-plane stream path.
 func (a *App) serveTrialChatStream(c *gin.Context, token *model.APIToken, plan *service.ChargePlan, items []model.Model, primary *model.Model, routeName string, req *trialChatRequest, requestID string, start time.Time, payloadResult **service.ChatResult, payloadErr *error) {
 	stream := &eventStream{c: c}
-	emit := stream.emit
-	result, served, usedChannel, attempts, err := a.llm.ChatCandidatesStream(c.Request.Context(), token, items, req.Messages, req.MaxTokens, req.ChatOptions, emit)
+	result, served, usedChannel, attempts, err := a.llm.ChatCandidatesStream(c.Request.Context(), token, items, req.Messages, req.MaxTokens, req.ChatOptions, stream.emit)
 	if served == nil {
 		served = primary
 	}
 	*payloadResult = result
-	*payloadErr = err
-	trace := requestTrace(c, requestID, usedChannel, true)
-	trace.RequestedModel = routeName
-	trace.RoutingAttempts = attempts
-	trace.LatencyMillis = time.Since(start).Milliseconds()
-	trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadGateway)
-	trace.UpstreamStatus = serviceUpstreamStatus(err)
-	trace.UpstreamRequestID = serviceUpstreamRequestID(err)
-	if result != nil && result.UpstreamRequestID != "" {
-		trace.UpstreamRequestID = result.UpstreamRequestID
-	}
-	if err != nil {
-		if result != nil && !result.Usage.Empty() {
-			trace.HTTPStatus = http.StatusOK
-			trace.UpstreamStatus = result.UpstreamStatus
-			if settleErr := a.llm.SettleCharge(token, plan, served, result.Usage, trace); settleErr != nil {
-				*payloadErr = settleErr
-				_ = a.llm.RecordFailedCall(token, plan, served, trace, serviceErrorCode(settleErr, "settle_failed"))
-			}
-		} else {
-			_ = a.llm.RecordFailedCall(token, plan, served, trace, serviceErrorCode(err, "upstream_error"))
-		}
-		if stream.started {
-			_ = emitErrorEvent(emit, err)
-			_ = emitDone(c, emit)
-		} else {
-			fail(c, err)
-		}
-		return
-	}
-	trace.HTTPStatus = http.StatusOK
-	trace.UpstreamStatus = result.UpstreamStatus
-	if err := a.llm.SettleCharge(token, plan, served, result.Usage, trace); err != nil {
-		*payloadErr = err
-		if stream.started {
-			_ = emitErrorEvent(emit, err)
-			_ = emitDone(c, emit)
-		} else {
-			fail(c, err)
-		}
-		return
-	}
-	_ = emitDone(c, emit)
+	*payloadErr = a.finishChatStream(c, token, plan, served, usedChannel, routeName, attempts, stream, requestID, start, result, err, fail)
 }
 
 // --- Organization quota and member allowances ----------------------------

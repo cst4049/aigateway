@@ -23,17 +23,13 @@ type AuditLog struct {
 	OrganizationName string `json:"organization_name" gorm:"size:64"`
 	// UnitID is the acting member's department in that organization, and
 	// UnitName snapshots its full path.
-	UnitID   *int64 `json:"unit_id,omitempty" gorm:"index"`
-	UnitName string `json:"unit_name" gorm:"size:255"`
-	Action   string `json:"action" gorm:"size:64;not null;index"`
-	// TargetType and TargetID predate the actor-focused log format. They stay
-	// for existing rows but new entries do not need to populate them.
-	TargetType string    `json:"target_type" gorm:"size:32"`
-	TargetID   string    `json:"target_id" gorm:"size:64"`
-	IP         string    `json:"ip" gorm:"size:64"`
-	UserAgent  string    `json:"user_agent" gorm:"size:512"`
-	Metadata   string    `json:"metadata,omitempty" gorm:"type:jsonb"`
-	CreatedAt  time.Time `json:"created_at" gorm:"index"`
+	UnitID    *int64    `json:"unit_id,omitempty" gorm:"index"`
+	UnitName  string    `json:"unit_name" gorm:"size:255"`
+	Action    string    `json:"action" gorm:"size:64;not null;index"`
+	IP        string    `json:"ip" gorm:"size:64"`
+	UserAgent string    `json:"user_agent" gorm:"size:512"`
+	Metadata  string    `json:"metadata,omitempty" gorm:"type:jsonb"`
+	CreatedAt time.Time `json:"created_at" gorm:"index"`
 }
 
 func (AuditLog) TableName() string {

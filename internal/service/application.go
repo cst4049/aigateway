@@ -73,7 +73,7 @@ func (s *ApplicationService) Create(user *model.User, proposedName, description 
 	if err != nil {
 		return nil, err
 	}
-	s.audit.Record(user, nil, "application.create", "application", common.Itoa(application.ID), map[string]any{"name": proposedName}, meta)
+	s.audit.Record(user, nil, "application.create", map[string]any{"name": proposedName}, meta)
 	return toApplicationView(application, user.DisplayName), nil
 }
 
@@ -99,7 +99,7 @@ func (s *ApplicationService) Cancel(user *model.User, applicationID int64, meta 
 	if result.RowsAffected == 0 {
 		return common.ErrNotFound
 	}
-	s.audit.Record(user, nil, "application.cancel", "application", common.Itoa(applicationID), nil, meta)
+	s.audit.Record(user, nil, "application.cancel", nil, meta)
 	return nil
 }
 
@@ -256,7 +256,7 @@ func (s *ApplicationService) Review(actor *model.User, applicationID int64, appr
 	result.ReviewerID = &actor.ID
 	now := time.Now()
 	result.ReviewedAt = &now
-	s.audit.Record(actor, result.OrganizationID, "application.review", "application", common.Itoa(applicationID), map[string]any{"approved": approve}, meta)
+	s.audit.Record(actor, result.OrganizationID, "application.review", map[string]any{"approved": approve}, meta)
 	return toApplicationView(result, ""), nil
 }
 

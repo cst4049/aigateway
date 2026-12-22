@@ -453,7 +453,7 @@ func (s *Service) createToken(actor *model.User, scope string, owner int64, inpu
 	}
 	s.limitCache.InvalidateToken(token.ID)
 	view := s.tokenView(&token)
-	s.audit.Record(actor, s.orgPtr(scope, owner), "token.create", "token", common.Itoa(token.ID), map[string]any{
+	s.audit.Record(actor, s.orgPtr(scope, owner), "token.create", map[string]any{
 		"name": token.Name, "rpm": input.RPM, "tpm": input.TPM,
 		"unit_id": view.UnitID,
 	}, meta)
@@ -546,7 +546,7 @@ func (s *Service) setTokenTraffic(actor *model.User, scope string, owner, tokenI
 		return nil, err
 	}
 	s.limitCache.InvalidateToken(token.ID)
-	s.audit.Record(actor, s.orgPtr(scope, owner), "token.traffic", "token", common.Itoa(token.ID), map[string]any{
+	s.audit.Record(actor, s.orgPtr(scope, owner), "token.traffic", map[string]any{
 		"rpm": rpm, "tpm": tpm,
 	}, meta)
 	view := s.tokenView(&token)
@@ -597,7 +597,7 @@ func (s *Service) deleteTokenTraffic(actor *model.User, scope string, owner int6
 		return nil, err
 	}
 	s.limitCache.InvalidateToken(token.ID)
-	s.audit.Record(actor, s.orgPtr(scope, owner), "token.traffic_cleared", "token", common.Itoa(token.ID), map[string]any{
+	s.audit.Record(actor, s.orgPtr(scope, owner), "token.traffic_cleared", map[string]any{
 		"rpm": previous.RPM, "tpm": previous.TPM,
 	}, meta)
 	view := s.tokenView(&token)
@@ -642,7 +642,7 @@ func (s *Service) updateToken(actor *model.User, scope string, owner, tokenID, o
 	}
 	token.Name = input.Name
 	token.AllowedModels = encodeAllowedModels(input.AllowedModels)
-	s.audit.Record(actor, s.orgPtr(scope, owner), "token.update", "token", common.Itoa(token.ID), map[string]any{
+	s.audit.Record(actor, s.orgPtr(scope, owner), "token.update", map[string]any{
 		"name": token.Name,
 	}, meta)
 	view := s.tokenView(&token)
@@ -691,7 +691,7 @@ func (s *Service) deleteToken(actor *model.User, scope string, owner, tokenID, o
 		return err
 	}
 	s.limitCache.InvalidateToken(token.ID)
-	s.audit.Record(actor, s.orgPtr(scope, owner), "token.delete", "token", common.Itoa(token.ID), map[string]any{
+	s.audit.Record(actor, s.orgPtr(scope, owner), "token.delete", map[string]any{
 		"name": token.Name,
 	}, meta)
 	return nil
@@ -746,7 +746,7 @@ func (s *Service) setTokenStatus(actor *model.User, scope string, owner, tokenID
 			return nil, err
 		}
 		token.Status = status
-		s.audit.Record(actor, s.orgPtr(scope, owner), action, "token", common.Itoa(token.ID), map[string]any{
+		s.audit.Record(actor, s.orgPtr(scope, owner), action, map[string]any{
 			"name": token.Name,
 		}, meta)
 	}
@@ -849,12 +849,6 @@ func (s *Service) ResolveToken(raw string) (*model.APIToken, error) {
 		return nil, err
 	}
 	if token.Status != model.TokenStatusActive {
-		return nil, common.ErrInvalidToken
-	}
-	if token.Trial {
-		// Legacy trial keys were retired when trial limits moved to the
-		// operations settings. Rejecting them keeps a previously issued key
-		// from bypassing the trial's sign-in and quota rules.
 		return nil, common.ErrInvalidToken
 	}
 	if token.ExpiresAt != nil && token.ExpiresAt.Before(time.Now()) {

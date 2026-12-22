@@ -400,7 +400,7 @@ func TestAdminCreateUser(t *testing.T) {
 		require.True(t, created.MustChangePassword, "admin-created accounts must change password on first login")
 
 		var entry model.AuditLog
-		require.NoError(t, e.db.Where("action = ? AND target_id = ?", "admin.user_create", fmt.Sprintf("%d", view.ID)).First(&entry).Error)
+		require.NoError(t, e.db.Where("action = ? AND metadata::jsonb->>'username' = ?", "admin.user_create", "newuser").First(&entry).Error)
 		require.NotContains(t, entry.Metadata, "InitPass123!", "passwords must never be written to the audit log")
 		require.Contains(t, entry.Metadata, "newuser")
 	})
@@ -612,7 +612,7 @@ func TestLLMPlatformChannelsAndTokens(t *testing.T) {
 	require.NoError(t, err)
 
 	var auditEntry model.AuditLog
-	require.NoError(t, e.db.Where("action = ? AND target_id = ?", "channel.create", fmt.Sprintf("%d", platformChannel.ID)).First(&auditEntry).Error)
+	require.NoError(t, e.db.Where("action = ? AND metadata::jsonb->>'name' = ?", "channel.create", "Platform Upstream").First(&auditEntry).Error)
 	require.NotContains(t, auditEntry.Metadata, "sk-platform", "upstream API keys must never be written to the audit log")
 
 	created, err := e.llm.CreateToken(owner, orgA.ID, service.TokenInput{Name: "Tenant key", RPM: 5}, testMeta)
@@ -2762,7 +2762,7 @@ func TestStaffRechargeWithVoucher(t *testing.T) {
 	requireCode(t, err, "forbidden")
 
 	var entry model.AuditLog
-	require.NoError(t, e.db.Where("action = ? AND target_id = ?", "recharge.user", fmt.Sprintf("%d", payee.ID)).First(&entry).Error)
+	require.NoError(t, e.db.Where("action = ? AND metadata::jsonb->>'has_voucher' = ?", "recharge.user", "true").First(&entry).Error)
 	require.Contains(t, entry.Metadata, "has_voucher")
 	require.NotContains(t, entry.Metadata, base64.StdEncoding.EncodeToString(png), "voucher bytes must never reach the audit log")
 }
@@ -5402,7 +5402,7 @@ func TestBYOKConfigurationEncryptionAndMatching(t *testing.T) {
 	assert.NotContains(t, storedPrimary.APIKeyEncrypted, "sk-primary-secret")
 	assert.NotContains(t, fmt.Sprintf("%+v", primary), "sk-primary-secret")
 	var auditEntry model.AuditLog
-	require.NoError(t, e.db.Where("action = ? AND target_id = ?", "byok.create", fmt.Sprintf("%d", primary.ID)).First(&auditEntry).Error)
+	require.NoError(t, e.db.Where("action = ? AND metadata::jsonb->>'name' = ?", "byok.create", "Primary Relay").First(&auditEntry).Error)
 	assert.NotContains(t, auditEntry.Metadata, "sk-primary-secret", "BYOK credentials must never reach the audit log")
 	unenrolled, err := e.llm.GetBYOK(user)
 	require.NoError(t, err)
@@ -5948,7 +5948,7 @@ func TestBYOKTokenChatLogsZeroChargeAndFallsBack(t *testing.T) {
 			Message struct {
 				Content string `json:"content"`
 			} `json:"message"`
-		} `json:"choices`
+		} `json:"choices"`
 	}
 
 	beforeLogs := usageCount()
@@ -6597,4 +6597,89 @@ func TestBYOKModelLimitsAreIsolatedFromPlatformTraffic(t *testing.T) {
 	assert.Equal(t, "tpm-model", entry.RequestedModel)
 	assert.Equal(t, int64(2000), entry.ChargedMicros)
 	assert.Equal(t, service.MicrosPerCNY-2000, balance(second.ID))
+}
+
+func TestMigrateRemovesRetiredSchema(t *testing.T) {
+	e := setupEnv(t)
+	user := e.register(t, "retiredschema")
+	tokenView, err := e.llm.CreateUserToken(user, service.TokenInput{Name: "Legacy trial"}, testMeta)
+	require.NoError(t, err)
+
+	legacyStatements := []string{
+		`ALTER TABLE api_tokens ADD COLUMN trial boolean NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE api_tokens ADD COLUMN routing_strategy varchar(16) NOT NULL DEFAULT ''`,
+		`ALTER TABLE channels ADD COLUMN trial_enabled boolean NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE channels ADD COLUMN trial_rpm integer NOT NULL DEFAULT 0`,
+		`ALTER TABLE channels ADD COLUMN priority integer NOT NULL DEFAULT 0`,
+		`ALTER TABLE channels ADD COLUMN weight integer NOT NULL DEFAULT 0`,
+		`ALTER TABLE channels ADD COLUMN purchase_discount double precision NOT NULL DEFAULT 1`,
+		`ALTER TABLE channels ADD COLUMN sale_multiplier double precision NOT NULL DEFAULT 1`,
+		`ALTER TABLE models ADD COLUMN visibility varchar(16) NOT NULL DEFAULT ''`,
+		`ALTER TABLE models ADD COLUMN trial_enabled boolean NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE users ADD COLUMN mfa_enabled boolean NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE users ADD COLUMN mfa_secret text NOT NULL DEFAULT ''`,
+		`ALTER TABLE users ADD COLUMN mfa_recovery_hashes text NOT NULL DEFAULT ''`,
+		`ALTER TABLE users ADD COLUMN mfa_last_used_step bigint NOT NULL DEFAULT 0`,
+		`ALTER TABLE announcements ADD COLUMN category varchar(16) NOT NULL DEFAULT ''`,
+		`ALTER TABLE announcements ADD COLUMN starts_at timestamptz`,
+		`ALTER TABLE announcements ADD COLUMN expires_at timestamptz`,
+		`ALTER TABLE announcements ADD COLUMN pinned_until timestamptz`,
+		`ALTER TABLE audit_logs ADD COLUMN target_type varchar(32) NOT NULL DEFAULT ''`,
+		`ALTER TABLE audit_logs ADD COLUMN target_id varchar(64) NOT NULL DEFAULT ''`,
+		`ALTER TABLE audit_logs ADD COLUMN module varchar(32) NOT NULL DEFAULT ''`,
+		`CREATE TABLE mfa_challenges (id bigint PRIMARY KEY)`,
+		`CREATE TABLE byok_mappings (
+			id bigint PRIMARY KEY, user_id bigint NOT NULL, model_name varchar(128) NOT NULL,
+			model_key varchar(128) NOT NULL, fallback_model_id bigint NOT NULL,
+			created_at timestamptz, updated_at timestamptz)`,
+		`CREATE TABLE quota_allocations (
+			id bigint PRIMARY KEY, organization_id bigint NOT NULL, unit_id bigint, user_id bigint,
+			amount_micros bigint NOT NULL DEFAULT 0, used_micros bigint NOT NULL DEFAULT 0,
+			status varchar(16) NOT NULL DEFAULT 'active', note varchar(200), created_by bigint NOT NULL,
+			created_at timestamptz, updated_at timestamptz)`,
+	}
+	for _, statement := range legacyStatements {
+		require.NoError(t, e.db.Exec(statement).Error)
+	}
+	require.NoError(t, e.db.Exec(`UPDATE api_tokens SET trial = TRUE, routing_strategy = 'priority' WHERE id = ?`, tokenView.Token.ID).Error)
+	require.NoError(t, e.db.Exec(`INSERT INTO system_settings (key, value, updated_at)
+		VALUES ('default_model_routing_strategy', 'priority', NOW())`).Error)
+
+	require.NoError(t, db.Migrate(e.db))
+	require.NoError(t, db.Migrate(e.db), "migration must be idempotent")
+
+	for _, table := range []string{"mfa_challenges", "byok_mappings", "quota_allocations"} {
+		var count int64
+		require.NoError(t, e.db.Raw(`SELECT COUNT(*) FROM information_schema.tables
+			WHERE table_schema = current_schema() AND table_name = ?`, table).Scan(&count).Error)
+		assert.Zero(t, count, "retired table %s must be dropped", table)
+	}
+	for _, column := range [][2]string{
+		{"api_tokens", "trial"}, {"api_tokens", "routing_strategy"},
+		{"channels", "trial_enabled"}, {"channels", "trial_rpm"}, {"channels", "priority"},
+		{"channels", "weight"}, {"channels", "purchase_discount"}, {"channels", "sale_multiplier"},
+		{"models", "visibility"}, {"models", "trial_enabled"},
+		{"users", "mfa_enabled"}, {"users", "mfa_secret"},
+		{"users", "mfa_recovery_hashes"}, {"users", "mfa_last_used_step"},
+		{"announcements", "category"}, {"announcements", "starts_at"},
+		{"announcements", "expires_at"}, {"announcements", "pinned_until"},
+		{"audit_logs", "target_type"}, {"audit_logs", "target_id"}, {"audit_logs", "module"},
+	} {
+		var count int64
+		require.NoError(t, e.db.Raw(`SELECT COUNT(*) FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?`,
+			column[0], column[1]).Scan(&count).Error)
+		assert.Zero(t, count, "retired column %s.%s must be dropped", column[0], column[1])
+	}
+
+	var retiredSetting int64
+	require.NoError(t, e.db.Raw(`SELECT COUNT(*) FROM system_settings
+		WHERE key = 'default_model_routing_strategy'`).Scan(&retiredSetting).Error)
+	assert.Zero(t, retiredSetting, "retired routing setting row must be removed")
+
+	var stored model.APIToken
+	require.NoError(t, e.db.First(&stored, tokenView.Token.ID).Error)
+	assert.Equal(t, model.TokenStatusRevoked, stored.Status, "legacy trial tokens stay unusable")
+	_, err = e.llm.ResolveToken(tokenView.Key)
+	require.Error(t, err)
 }

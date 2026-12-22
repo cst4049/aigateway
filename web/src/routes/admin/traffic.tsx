@@ -7,7 +7,7 @@ import { errorText } from '@/i18n'
 import { notifyError, notifySuccess } from '@/lib/notify'
 import type { AdminTraffic, TenantTraffic, TenantTrafficOption, UserTraffic, UserTrafficOption } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner, statusTone } from '@/components/ui'
-import { cn } from '@/lib/utils'
+import { capitalize, cn } from '@/lib/utils'
 
 interface TrafficDraft {
   tenant: TenantTraffic | null
@@ -632,6 +632,3 @@ export function AdminTrafficPage() {
   )
 }
 
-function capitalize(value: string): string {
-  return value ? value[0].toUpperCase() + value.slice(1) : value
-}

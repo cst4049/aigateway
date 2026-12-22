@@ -374,7 +374,7 @@ func (s *NotificationService) Update(actor *model.User, input NotificationInput,
 	s.mu.Lock()
 	s.state = next
 	s.mu.Unlock()
-	s.audit.Record(actor, nil, "settings.notification_update", "settings", "notifications", map[string]any{
+	s.audit.Record(actor, nil, "settings.notification_update", map[string]any{
 		"wecom_configured":    next.wecomWebhook != "",
 		"dingtalk_configured": next.dingtalkWebhook != "",
 		"email_configured":    next.email.host != "" && next.email.fromAddress != "",
@@ -426,7 +426,7 @@ func (s *NotificationService) SendTest(channel, to, platformName string, actor *
 	default:
 		err = common.NewFieldError(400, "invalid_notification_channel", "Choose wecom, dingtalk or email", map[string]string{"channel": "Choose a supported channel"})
 	}
-	s.audit.Record(actor, nil, "settings.notification_test", "notifications", channel, map[string]any{
+	s.audit.Record(actor, nil, "settings.notification_test", map[string]any{
 		"channel": channel,
 		"success": err == nil,
 	}, meta)

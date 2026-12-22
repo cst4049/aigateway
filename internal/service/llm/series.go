@@ -114,7 +114,7 @@ func (s *Service) CreateModelSeries(actor *model.User, input SeriesInput, meta c
 	if err := s.db.Create(&item).Error; err != nil {
 		return nil, err
 	}
-	s.audit.Record(actor, nil, "model_series.create", "model_series", common.Itoa(item.ID), map[string]any{
+	s.audit.Record(actor, nil, "model_series.create", map[string]any{
 		"name": item.Name,
 	}, meta)
 	view := seriesView(&item, 0)
@@ -153,7 +153,7 @@ func (s *Service) UpdateModelSeries(actor *model.User, seriesID int64, input Ser
 		item.Description = input.Description
 		item.SortOrder = input.SortOrder
 		updated = item
-		s.audit.Record(actor, nil, "model_series.update", "model_series", common.Itoa(item.ID), map[string]any{
+		s.audit.Record(actor, nil, "model_series.update", map[string]any{
 			"name": item.Name,
 		}, meta)
 		return nil
@@ -189,7 +189,7 @@ func (s *Service) DeleteModelSeries(actor *model.User, seriesID int64, meta comm
 		if err := tx.Delete(&item).Error; err != nil {
 			return err
 		}
-		s.audit.Record(actor, nil, "model_series.delete", "model_series", common.Itoa(item.ID), map[string]any{
+		s.audit.Record(actor, nil, "model_series.delete", map[string]any{
 			"name": item.Name,
 		}, meta)
 		return nil
