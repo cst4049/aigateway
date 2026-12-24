@@ -18,11 +18,8 @@ interface OrgOverviewPanelProps {
   canManageOrg?: boolean
 }
 
-const metrics: OrgMetric[] = ['charged', 'tokens', 'calls']
-
 export function OrgOverviewPanel({ overview, isPending, filter, granularityTabs, canManageOrg }: OrgOverviewPanelProps) {
   const { t, i18n } = useTranslation()
-  const [metric, setMetric] = useState<OrgMetric>('calls')
   const [memberMetric, setMemberMetric] = useState<OrgMetric>('charged')
   const header = <GlobalStatsRow overview={overview} canManageOrg={canManageOrg} />
 
@@ -48,19 +45,11 @@ export function OrgOverviewPanel({ overview, isPending, filter, granularityTabs,
   const num = (value: number) => formatCompactNumber(value, i18n.language)
   const money = (value: number) => formatMicros(value, i18n.language)
   const totalTokens = overview.prompt_tokens + overview.completion_tokens
-  const points = overview.series.map((point) => ({
-    date: point.date,
-    value: metric === 'calls'
-      ? point.calls
-      : metric === 'tokens'
-        ? point.prompt_tokens + point.completion_tokens
-        : point.charged_micros,
-  }))
-  const metricTitle = metric === 'calls'
-    ? t('Calls')
-    : metric === 'tokens'
-      ? t('Tokens')
-      : t('Amount used')
+  const callsPoints = overview.series.map((point) => ({ date: point.date, value: point.calls }))
+  const inputPoints = overview.series.map((point) => ({ date: point.date, value: point.prompt_tokens }))
+  const outputPoints = overview.series.map((point) => ({ date: point.date, value: point.completion_tokens }))
+  const totalTokenPoints = overview.series.map((point) => ({ date: point.date, value: point.prompt_tokens + point.completion_tokens }))
+  const spendPoints = overview.series.map((point) => ({ date: point.date, value: point.charged_micros }))
   const topMax = Math.max(1, ...overview.top_models.map((model) => model.calls))
   const memberRows = memberRankingRows(overview, memberMetric)
   const memberDescription = memberMetric === 'charged'
@@ -73,55 +62,70 @@ export function OrgOverviewPanel({ overview, isPending, filter, granularityTabs,
     <div className="space-y-6">
       {header}
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiTile icon={<Activity className="size-5" />} label={t('Calls')} value={num(overview.calls)} />
-        <KpiTile
-          icon={<Layers className="size-5" />}
-          label={t('Tokens')}
-          value={num(totalTokens)}
-          caption={t('Input {{input}} · Output {{output}}', {
-            input: formatNumber(overview.prompt_tokens, i18n.language),
-            output: formatNumber(overview.completion_tokens, i18n.language),
-          })}
-        />
-        <KpiTile icon={<Coins className="size-5" />} label={t('Amount used')} value={money(overview.charged_micros)} />
-        <KpiTile icon={<Cpu className="size-5" />} label={t('Models used')} value={num(overview.distinct_models)} />
-      </div>
-
       {/* One scope box: the range filter and every chart it drives share the
           same surface, so the grouping is obvious at a glance. */}
       <section className="space-y-6 rounded-2xl border bg-muted/30 p-4">
         {filter}
 
-        <div className="grid gap-6 xl:grid-cols-[1.6fr_1fr]">
-        <Card>
-          <CardHeader
-            title={t('Usage trend')}
-            description={t('Totals over the selected period.')}
-            actions={
-              <>
-                <Segmented
-                  value={metric}
-                  options={metrics.map((item) => ({
-                    value: item,
-                    label: item === 'calls' ? t('Calls') : item === 'tokens' ? t('Tokens') : t('Amount used'),
-                  }))}
-                  onChange={(value) => setMetric(value as OrgMetric)}
-                />
-                {granularityTabs}
-              </>
-            }
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <KpiTile icon={<Activity className="size-5" />} label={t('Calls')} value={num(overview.calls)} />
+          <KpiTile
+            icon={<Layers className="size-5" />}
+            label={t('Tokens')}
+            value={num(totalTokens)}
+            caption={t('Input {{input}} · Output {{output}}', {
+              input: formatNumber(overview.prompt_tokens, i18n.language),
+              output: formatNumber(overview.completion_tokens, i18n.language),
+            })}
           />
-          <CardBody>
-            <TrendChart
-              series={[{ points }]}
-              title={metricTitle}
-              formatValue={(value) => (metric === 'charged' ? money(value) : num(value))}
-              formatAxis={(value) => (metric === 'charged' ? `¥${formatCompactNumber(value / 1_000_000, i18n.language)}` : num(value))}
-              formatDateLabel={(value) => overviewDateLabel(value, overview.granularity)}
-            />
-          </CardBody>
-        </Card>
+          <KpiTile icon={<Coins className="size-5" />} label={t('Amount used')} value={money(overview.charged_micros)} />
+          <KpiTile icon={<Cpu className="size-5" />} label={t('Models used')} value={num(overview.distinct_models)} />
+        </div>
+
+        <div className="grid gap-6 xl:grid-cols-3">
+          <Card>
+            <CardHeader title={t('Calls trend')} actions={granularityTabs} />
+            <CardBody>
+              <TrendChart
+                series={[{ points: callsPoints }]}
+                title={t('Calls trend')}
+                formatValue={num}
+                formatAxis={num}
+                formatDateLabel={(value) => overviewDateLabel(value, overview.granularity)}
+              />
+            </CardBody>
+          </Card>
+
+          <Card>
+            <CardHeader title={t('Token usage trend')} actions={granularityTabs} />
+            <CardBody>
+              <TrendChart
+                series={[
+                  { points: totalTokenPoints, label: t('Total') },
+                  { points: inputPoints, label: t('Input') },
+                  { points: outputPoints, label: t('Output') },
+                ]}
+                title={t('Token usage trend')}
+                formatValue={num}
+                formatAxis={num}
+                formatDateLabel={(value) => overviewDateLabel(value, overview.granularity)}
+              />
+            </CardBody>
+          </Card>
+
+          <Card>
+            <CardHeader title={t('Spend trend')} actions={granularityTabs} />
+            <CardBody>
+              <TrendChart
+                series={[{ points: spendPoints }]}
+                title={t('Spend trend')}
+                formatValue={money}
+                formatAxis={(value) => `¥${formatCompactNumber(value / 1_000_000, i18n.language)}`}
+                formatDateLabel={(value) => overviewDateLabel(value, overview.granularity)}
+              />
+            </CardBody>
+          </Card>
+        </div>
 
         <Card>
           <CardHeader title={t('Most used models')} description={t('Ranked by call count in this period.')} />
@@ -163,7 +167,6 @@ export function OrgOverviewPanel({ overview, isPending, filter, granularityTabs,
             </div>
           )}
         </Card>
-      </div>
 
       <Card>
         <CardHeader
