@@ -71,6 +71,20 @@ const usageLogsDDL = `CREATE TABLE IF NOT EXISTS usage_logs (
 PARTITION BY toYYYYMM(created_at)
 ORDER BY (created_at, id)`
 
+// modelProbesDDL mirrors model.ModelProbe. The ReplacingMergeTree key replaces
+// the PostgreSQL unique index that dedupes one probe per model/channel/minute,
+// and the TTL takes over the seven-day pruning job.
+const modelProbesDDL = `CREATE TABLE IF NOT EXISTS model_probes (
+	model_id Int64,
+	channel_id Int64,
+	measured_at DateTime64(3, 'UTC'),
+	latency_ms Int64,
+	success Bool,
+	error_class String
+) ENGINE = ReplacingMergeTree
+ORDER BY (model_id, channel_id, measured_at)
+TTL measured_at + INTERVAL 7 DAY`
+
 func openClickHouse(dsn string, opts Options) (*Store, error) {
 	if !hasClickHouseScheme(dsn) {
 		return nil, fmt.Errorf("log url must start with clickhouse://, http://, https:// or tcp://")
@@ -95,6 +109,7 @@ func openClickHouse(dsn string, opts Options) (*Store, error) {
 	// before the column was renamed.
 	for _, statement := range []string{
 		usageLogsDDL,
+		modelProbesDDL,
 		"ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS e2_e_millis Int64 AFTER cache_write_tokens",
 		"ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS routing_chain String AFTER routing_attempts",
 		"ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS input String CODEC(ZSTD(3)) AFTER user_agent",
@@ -105,7 +120,7 @@ func openClickHouse(dsn string, opts Options) (*Store, error) {
 	} {
 		if err := gdb.Exec(statement).Error; err != nil {
 			_ = sqlDB.Close()
-			return nil, fmt.Errorf("prepare clickhouse usage_logs table: %w", err)
+			return nil, fmt.Errorf("prepare clickhouse log tables: %w", err)
 		}
 	}
 

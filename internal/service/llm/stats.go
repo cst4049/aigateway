@@ -23,12 +23,13 @@ const (
 // formatted as YYYY-MM, YYYY-MM-DD, YYYY-MM-DD HH:00 or YYYY-MM-DD HH:MM
 // depending on Granularity.
 type UsagePoint struct {
-	Date             string `json:"date"`
-	Calls            int64  `json:"calls"`
-	PromptTokens     int64  `json:"prompt_tokens"`
-	CompletionTokens int64  `json:"completion_tokens"`
-	CostMicros       int64  `json:"cost_micros"`
-	ChargedMicros    int64  `json:"charged_micros"`
+	Date             string  `json:"date"`
+	Calls            int64   `json:"calls"`
+	PromptTokens     int64   `json:"prompt_tokens"`
+	CompletionTokens int64   `json:"completion_tokens"`
+	CostMicros       int64   `json:"cost_micros"`
+	ChargedMicros    int64   `json:"charged_micros"`
+	AvgLatencyMillis float64 `json:"avg_latency_millis"`
 }
 
 // ModelUsageView is one row of the most-used-models table.
@@ -89,18 +90,20 @@ type UserUsageView struct {
 // OverviewView summarizes calls and spend for a dashboard window. Count fields
 // are only populated for the scope that owns them.
 type OverviewView struct {
-	Window           string                  `json:"window"`
-	Calls            int64                   `json:"calls"`
-	PromptTokens     int64                   `json:"prompt_tokens"`
-	CompletionTokens int64                   `json:"completion_tokens"`
-	CostMicros       int64                   `json:"cost_micros"`
-	ChargedMicros    int64                   `json:"charged_micros"`
-	DistinctModels   int64                   `json:"distinct_models"`
-	Series           []UsagePoint            `json:"series"`
-	TopModels        []ModelUsageView        `json:"top_models"`
-	TopTokens        []TokenUsageView        `json:"top_tokens"`
-	TopChannels      []ChannelUsageView      `json:"top_channels"`
-	TopOrganizations []OrganizationUsageView `json:"top_organizations"`
+	Window              string                  `json:"window"`
+	Calls               int64                   `json:"calls"`
+	PromptTokens        int64                   `json:"prompt_tokens"`
+	CompletionTokens    int64                   `json:"completion_tokens"`
+	CostMicros          int64                   `json:"cost_micros"`
+	ChargedMicros       int64                   `json:"charged_micros"`
+	DistinctModels      int64                   `json:"distinct_models"`
+	Series              []UsagePoint            `json:"series"`
+	TopModels           []ModelUsageView        `json:"top_models"`
+	TopModelsByAmount   []ModelUsageView        `json:"top_models_by_amount,omitempty"`
+	TopTokens           []TokenUsageView        `json:"top_tokens"`
+	TopChannels         []ChannelUsageView      `json:"top_channels"`
+	TopChannelsByAmount []ChannelUsageView      `json:"top_channels_by_amount,omitempty"`
+	TopOrganizations    []OrganizationUsageView `json:"top_organizations"`
 	// TopOrganizationsBy* rank the same organization totals by the selected
 	// metric for the operations dashboard. Each list holds the top 10.
 	TopOrganizationsByAmount []OrganizationUsageView `json:"top_organizations_by_amount,omitempty"`
@@ -134,6 +137,9 @@ type OverviewView struct {
 	ActiveModelCount     int64                 `json:"active_model_count"`
 	Previous             *OverviewCompare      `json:"previous,omitempty"`
 	ChannelHealth        *ChannelHealthSummary `json:"channel_health,omitempty"`
+	// TopChannelModelLatency ranks probe-measured average latency per
+	// channel-model pair inside the range, slowest first, top 10.
+	TopChannelModelLatency []ProbeLatencyView `json:"top_channel_model_latency,omitempty"`
 
 	BalanceMicros int64 `json:"balance_micros,omitempty"`
 
@@ -755,6 +761,7 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, window string, start, endE
 		CompletionTokens int64
 		CostMicros       int64
 		ChargedMicros    int64
+		AvgLatencyMillis float64
 	}
 	if err := query.Session(&gorm.Session{}).
 		Select(fmt.Sprintf(`%s AS bucket,
@@ -762,7 +769,8 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, window string, start, endE
 			COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
 			COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
 			COALESCE(SUM(cost_micros), 0) AS cost_micros,
-			COALESCE(SUM(charged_micros), 0) AS charged_micros`, overviewBucketSQL(granularity, s.isClickHouseLogs()))).
+			COALESCE(SUM(charged_micros), 0) AS charged_micros,
+			COALESCE(AVG(latency_millis), 0) AS avg_latency_millis`, overviewBucketSQL(granularity, s.isClickHouseLogs()))).
 		Where("created_at >= ?", start).
 		Group("bucket").
 		Order("bucket ASC").
@@ -778,6 +786,7 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, window string, start, endE
 			CompletionTokens: row.CompletionTokens,
 			CostMicros:       row.CostMicros,
 			ChargedMicros:    row.ChargedMicros,
+			AvgLatencyMillis: row.AvgLatencyMillis,
 		}
 		byBucket[row.Bucket] = point
 		overview.Calls += point.Calls
@@ -819,6 +828,39 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, window string, start, endE
 	overview.TopModels = make([]ModelUsageView, 0, len(modelRows))
 	for _, row := range modelRows {
 		overview.TopModels = append(overview.TopModels, ModelUsageView{
+			ModelName:     row.ModelName,
+			Calls:         row.Calls,
+			Tokens:        row.Tokens,
+			CostMicros:    row.CostMicros,
+			ChargedMicros: row.ChargedMicros,
+		})
+	}
+
+	// Same model totals ranked by spend; the calls-ranked list above is capped
+	// at ten and may miss models that cost more but were called less.
+	var modelSpendRows []struct {
+		ModelName     string
+		Calls         int64
+		Tokens        int64
+		CostMicros    int64
+		ChargedMicros int64
+	}
+	if err := query.Session(&gorm.Session{}).
+		Select(`model_name,
+			COUNT(*) AS calls,
+			COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
+			COALESCE(SUM(cost_micros), 0) AS cost_micros,
+			COALESCE(SUM(charged_micros), 0) AS charged_micros`).
+		Where("created_at >= ?", start).
+		Group("model_name").
+		Order("charged_micros DESC, model_name ASC").
+		Limit(maxTopModels).
+		Scan(&modelSpendRows).Error; err != nil {
+		return nil, err
+	}
+	overview.TopModelsByAmount = make([]ModelUsageView, 0, len(modelSpendRows))
+	for _, row := range modelSpendRows {
+		overview.TopModelsByAmount = append(overview.TopModelsByAmount, ModelUsageView{
 			ModelName:     row.ModelName,
 			Calls:         row.Calls,
 			Tokens:        row.Tokens,
@@ -921,6 +963,45 @@ func (s *Service) buildAdminBreakdown(query *gorm.DB, start time.Time, overview 
 			ChannelProvider: row.ChannelProvider,
 			Calls:           row.Calls,
 			SuccessCalls:    row.SuccessCalls,
+			Tokens:          row.Tokens,
+			CostMicros:      row.CostMicros,
+			ChargedMicros:   row.ChargedMicros,
+		})
+	}
+
+	// The same channel totals ranked by spend; the calls-ranked list is capped
+	// at ten and may miss channels that cost more but were called less.
+	var channelSpendRows []struct {
+		ChannelID       int64
+		ChannelName     string
+		ChannelProvider string
+		Calls           int64
+		Tokens          int64
+		CostMicros      int64
+		ChargedMicros   int64
+	}
+	if err := query.Session(&gorm.Session{}).
+		Select(`channel_id,
+			MAX(channel_name) AS channel_name,
+			MAX(channel_provider) AS channel_provider,
+			COUNT(*) AS calls,
+			COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
+			COALESCE(SUM(cost_micros), 0) AS cost_micros,
+			COALESCE(SUM(charged_micros), 0) AS charged_micros`).
+		Where("created_at >= ? AND channel_id > 0", start).
+		Group("channel_id").
+		Order("charged_micros DESC, channel_id ASC").
+		Limit(maxTopBreakdown).
+		Scan(&channelSpendRows).Error; err != nil {
+		return err
+	}
+	overview.TopChannelsByAmount = make([]ChannelUsageView, 0, len(channelSpendRows))
+	for _, row := range channelSpendRows {
+		overview.TopChannelsByAmount = append(overview.TopChannelsByAmount, ChannelUsageView{
+			ChannelID:       row.ChannelID,
+			ChannelName:     row.ChannelName,
+			ChannelProvider: row.ChannelProvider,
+			Calls:           row.Calls,
 			Tokens:          row.Tokens,
 			CostMicros:      row.CostMicros,
 			ChargedMicros:   row.ChargedMicros,

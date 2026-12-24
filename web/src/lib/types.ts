@@ -929,6 +929,7 @@ export interface UsagePoint {
   completion_tokens: number
   cost_micros: number
   charged_micros: number
+  avg_latency_millis?: number
 }
 
 export interface ModelUsage {
@@ -1001,6 +1002,16 @@ export interface ChannelHealthSummary {
   unknown: number
 }
 
+export interface ProbeLatency {
+  channel_id: number
+  channel_name: string
+  model_id: number
+  model_name: string
+  avg_latency_ms: number
+  probes: number
+  success_rate: number
+}
+
 export interface Overview {
   window: string
   calls: number
@@ -1011,8 +1022,10 @@ export interface Overview {
   distinct_models: number
   series: UsagePoint[]
   top_models: ModelUsage[]
+  top_models_by_amount?: ModelUsage[]
   top_tokens?: TokenUsage[]
   top_channels?: ChannelUsage[]
+  top_channels_by_amount?: ChannelUsage[]
   top_organizations?: OrganizationUsage[]
   top_organizations_by_amount?: OrganizationUsage[]
   top_organizations_by_tokens?: OrganizationUsage[]
@@ -1038,6 +1051,7 @@ export interface Overview {
   active_model_count?: number
   previous?: OverviewCompare
   channel_health?: ChannelHealthSummary
+  top_channel_model_latency?: ProbeLatency[]
   balance_micros?: number
   quota_micros?: number
   used_micros?: number

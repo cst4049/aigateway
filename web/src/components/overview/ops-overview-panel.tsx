@@ -65,12 +65,18 @@ export function OpsOverviewPanel({ overview, isPending, filter, granularityTabs 
   const money = (value: number) => formatMicros(value, i18n.language)
 
   const callsPoints = overview.series.map((point) => ({ date: point.date, value: point.calls }))
-  const tokenPoints = overview.series.map((point) => ({
-    date: point.date,
-    value: point.prompt_tokens + point.completion_tokens,
-  }))
+  const inputPoints = overview.series.map((point) => ({ date: point.date, value: point.prompt_tokens }))
+  const outputPoints = overview.series.map((point) => ({ date: point.date, value: point.completion_tokens }))
+  const totalPoints = overview.series.map((point) => ({ date: point.date, value: point.prompt_tokens + point.completion_tokens }))
   const spendPoints = overview.series.map((point) => ({ date: point.date, value: point.charged_micros }))
+  const latencyPoints = overview.series.map((point) => ({ date: point.date, value: point.avg_latency_millis ?? 0 }))
   const formatDateLabel = (value: string) => overviewDateLabel(value, overview.granularity)
+  const ms = (value: number) => `${num(value)} ms`
+
+  const modelSpendRows = overview.top_models_by_amount
+    ?? [...overview.top_models].sort((a, b) => b.charged_micros - a.charged_micros)
+  const channelSpendRows = overview.top_channels_by_amount
+    ?? [...(overview.top_channels ?? [])].sort((a, b) => b.charged_micros - a.charged_micros)
 
   const orgRows = organizationRows(overview, orgMetric)
   const userRows = userRankingRows(overview, userMetric)
@@ -179,11 +185,15 @@ export function OpsOverviewPanel({ overview, isPending, filter, granularityTabs 
           </CardBody>
         </Card>
         <Card>
-          <CardHeader title={t('Daily token usage')} actions={granularityTabs} />
+          <CardHeader title={t('Token usage trend')} actions={granularityTabs} />
           <CardBody>
             <TrendChart
-              series={[{ points: tokenPoints }]}
-              title={t('Daily token usage')}
+              series={[
+                { points: inputPoints, label: t('Input') },
+                { points: outputPoints, label: t('Output') },
+                { points: totalPoints, label: t('Total') },
+              ]}
+              title={t('Token usage trend')}
               formatValue={num}
               formatAxis={num}
               formatDateLabel={formatDateLabel}
@@ -206,10 +216,54 @@ export function OpsOverviewPanel({ overview, isPending, filter, granularityTabs 
         </Card>
       </div>
 
+      <div className="grid gap-6 xl:grid-cols-[1.4fr_1fr_1fr]">
+        <Card>
+          <CardHeader title={t('Channel latency trend')} actions={granularityTabs} />
+          <CardBody>
+            <TrendChart
+              series={[{ points: latencyPoints, label: t('Avg latency') }]}
+              title={t('Channel latency trend')}
+              formatValue={ms}
+              formatAxis={num}
+              formatDateLabel={formatDateLabel}
+              width={420}
+            />
+          </CardBody>
+        </Card>
+        <SpendTopCard
+          title={t('Top 10 models by spend')}
+          rows={modelSpendRows.map((model) => ({
+            key: model.model_name,
+            name: model.model_name,
+            sub: `${formatCompactNumber(model.tokens, i18n.language)} ${t('tokens')} · ${t('{{count}} calls', { count: model.calls })}`,
+            chargedMicros: model.charged_micros,
+          }))}
+        />
+        <SpendTopCard
+          title={t('Top 10 channels by spend')}
+          rows={channelSpendRows.map((channel) => ({
+            key: String(channel.channel_id),
+            name: channel.channel_name || `#${channel.channel_id}`,
+            sub: [channel.channel_provider, `${formatCompactNumber(channel.tokens, i18n.language)} ${t('tokens')}`].filter(Boolean).join(' · '),
+            chargedMicros: channel.charged_micros,
+          }))}
+        />
+      </div>
+
       <div className="grid gap-6 xl:grid-cols-[0.8fr_1.2fr]">
         <ChannelHealthCard overview={overview} />
         <ModelTopCard overview={overview} />
       </div>
+
+      <LatencyTopCard
+        title={t('Top 10 channel-model latency')}
+        rows={(overview.top_channel_model_latency ?? []).map((item) => ({
+          key: `${item.channel_id}-${item.model_id}`,
+          name: item.channel_name,
+          sub: item.model_name,
+          avgLatencyMS: item.avg_latency_ms,
+        }))}
+      />
 
       <Card>
         <CardHeader
@@ -445,8 +499,107 @@ function comparison(
   }
 }
 
-function ChannelHealthCard({ overview }: { overview: Overview }) {
+function SpendTopCard(props: {
+  title: string
+  rows: { key: string; name: string; sub: string; chargedMicros: number }[]
+}) {
   const { t, i18n } = useTranslation()
+  const maxSpend = Math.max(1, ...props.rows.map((row) => row.chargedMicros))
+  return (
+    <Card>
+      <CardHeader title={props.title} description={t('Ranked by amount used in this period.')} />
+      {props.rows.length === 0 ? (
+        <EmptyState title={t('No usage yet')} description={t('Usage appears here after the first request.')} />
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
+              <tr>
+                <th className="px-5 py-3 font-medium">#</th>
+                <th className="px-5 py-3 font-medium">{t('Name')}</th>
+                <th className="px-5 py-3 text-right font-medium">{t('Amount used')}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {props.rows.map((row, index) => (
+                <tr key={row.key}>
+                  <td className="px-5 py-3 tabular-nums text-muted-foreground">{index + 1}</td>
+                  <td className="px-5 py-3">
+                    <p className="max-w-44 truncate font-medium" title={row.name}>{row.name}</p>
+                    <p className="max-w-44 truncate text-xs text-muted-foreground" title={row.sub}>{row.sub}</p>
+                  </td>
+                  <td className="px-5 py-3 text-right">
+                    <div className="flex items-center justify-end gap-2">
+                      <span className="h-1.5 w-14 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                        <span
+                          className="block h-full rounded-r-[4px]"
+                          style={{ width: `${Math.max(4, (row.chargedMicros / maxSpend) * 100)}%`, backgroundColor: 'var(--chart-series-1)' }}
+                        />
+                      </span>
+                      <span className="tabular-nums">{formatMicros(row.chargedMicros, i18n.language)}</span>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  )
+}
+
+function LatencyTopCard(props: {
+  title: string
+  rows: { key: string; name: string; sub: string; avgLatencyMS: number }[]
+}) {
+  const { t, i18n } = useTranslation()
+  const maxLatency = Math.max(1, ...props.rows.map((row) => row.avgLatencyMS))
+  return (
+    <Card>
+      <CardHeader title={props.title} description={t('Ranked by average probe latency in this period.')} />
+      {props.rows.length === 0 ? (
+        <EmptyState title={t('No probe data yet')} />
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
+              <tr>
+                <th className="px-5 py-3 font-medium">#</th>
+                <th className="px-5 py-3 font-medium">{t('Name')}</th>
+                <th className="px-5 py-3 text-right font-medium">{t('Avg latency')}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {props.rows.map((row, index) => (
+                <tr key={row.key}>
+                  <td className="px-5 py-3 tabular-nums text-muted-foreground">{index + 1}</td>
+                  <td className="px-5 py-3">
+                    <p className="max-w-44 truncate font-medium" title={row.name}>{row.name}</p>
+                    <p className="max-w-44 truncate text-xs text-muted-foreground" title={row.sub}>{row.sub}</p>
+                  </td>
+                  <td className="px-5 py-3 text-right">
+                    <div className="flex items-center justify-end gap-2">
+                      <span className="h-1.5 w-14 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                        <span
+                          className="block h-full rounded-r-[4px]"
+                          style={{ width: `${Math.max(4, (row.avgLatencyMS / maxLatency) * 100)}%`, backgroundColor: 'var(--chart-series-1)' }}
+                        />
+                      </span>
+                      <span className="tabular-nums">{formatCompactNumber(Math.round(row.avgLatencyMS), i18n.language)} ms</span>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  )
+}
+
+function ChannelHealthCard({ overview }: { overview: Overview }) {  const { t, i18n } = useTranslation()
   const health = overview.channel_health
   const segments = [
     { key: 'operational', label: t('Operational'), value: health?.operational ?? 0, color: 'var(--success)' },

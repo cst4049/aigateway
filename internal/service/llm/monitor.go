@@ -292,6 +292,14 @@ func (s *Service) probeModelChannel(ctx context.Context, modelID, channelID int6
 		Success:    chatErr == nil,
 		ErrorClass: probeErrorClass(chatErr),
 	}
+	if s.isClickHouseLogs() {
+		// The ReplacingMergeTree key (model_id, channel_id, measured_at)
+		// replaces the PostgreSQL unique index dedup.
+		return s.probeDB().Exec(
+			"INSERT INTO model_probes (model_id, channel_id, measured_at, latency_ms, success, error_class) VALUES (?, ?, ?, ?, ?, ?)",
+			probe.ModelID, probe.ChannelID, probe.MeasuredAt, probe.LatencyMS, probe.Success, probe.ErrorClass,
+		).Error
+	}
 	return s.db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "model_id"}, {Name: "channel_id"}, {Name: "measured_at"}},
 		DoNothing: true,
@@ -318,7 +326,29 @@ func probeErrorClass(err error) string {
 	return "error"
 }
 
+// probeDB returns the handle that owns model_probes: the ClickHouse log store
+// when call logs live there, the main database otherwise.
+func (s *Service) probeDB() *gorm.DB {
+	if s.isClickHouseLogs() {
+		return s.logs.DB()
+	}
+	return s.db
+}
+
+// probeSuccessExpr counts successful probes in each dialect: ClickHouse has no
+// FILTER clause but ships countIf.
+func (s *Service) probeSuccessExpr() string {
+	if s.isClickHouseLogs() {
+		return "countIf(success)"
+	}
+	return "COUNT(*) FILTER (WHERE success)"
+}
+
 func (s *Service) pruneProbes() {
+	if s.isClickHouseLogs() {
+		// Retention is enforced by the table TTL, so there is nothing to prune.
+		return
+	}
 	if err := s.db.Where("measured_at < ?", time.Now().Add(-modelProbeRetention)).
 		Delete(&model.ModelProbe{}).Error; err != nil {
 		log.Printf("prune model probes: %v", err)
@@ -339,7 +369,7 @@ func (s *Service) ModelHealth(modelID int64, window string) (*ModelHealthView, e
 		return nil, err
 	}
 	var probes []model.ModelProbe
-	if err := s.db.Where("model_id = ? AND measured_at >= ?", item.ID, time.Now().Add(-duration)).
+	if err := s.probeDB().Where("model_id = ? AND measured_at >= ?", item.ID, time.Now().Add(-duration)).
 		Order("measured_at ASC").Find(&probes).Error; err != nil {
 		return nil, err
 	}
@@ -442,7 +472,7 @@ func (s *Service) channelProbes(channelIDs []int64, since time.Time) ([]model.Mo
 		return nil, nil
 	}
 	var probes []model.ModelProbe
-	if err := s.db.Where("channel_id IN ? AND measured_at >= ?", channelIDs, since).
+	if err := s.probeDB().Where("channel_id IN ? AND measured_at >= ?", channelIDs, since).
 		Order("channel_id ASC, model_id ASC, measured_at ASC").Find(&probes).Error; err != nil {
 		return nil, err
 	}

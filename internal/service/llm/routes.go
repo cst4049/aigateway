@@ -198,8 +198,8 @@ func (s *Service) routeSuccessRates(items []model.Model) (map[int64]float64, err
 		Successes int64
 	}
 	var probes []row
-	if err := s.db.Model(&model.ModelProbe{}).
-		Select("model_id, COUNT(*) AS total, COUNT(*) FILTER (WHERE success) AS successes").
+	if err := s.probeDB().Model(&model.ModelProbe{}).
+		Select("model_id, COUNT(*) AS total, "+s.probeSuccessExpr()+" AS successes").
 		Where("model_id IN ? AND measured_at >= ?", ids, since).
 		Group("model_id").Scan(&probes).Error; err != nil {
 		return nil, err

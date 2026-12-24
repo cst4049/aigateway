@@ -63,6 +63,11 @@ func New(cfg config.Config, db *gorm.DB, logStores ...*logstore.Store) *App {
 		limiter = redisLimiter
 	}
 	systemAlerts := service.NewSystemAlertService(db, settings)
+	// Probe history lives with the call logs; alert and channel tables stay in
+	// the main database.
+	if logStore.Dialect() == logstore.DialectClickHouse {
+		systemAlerts.SetProbeDB(logStore.DB())
+	}
 	app := &App{
 		cfg:           cfg,
 		auth:          service.NewAuthService(db, cfg, audit, settings, notify),

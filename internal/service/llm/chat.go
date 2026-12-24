@@ -322,8 +322,8 @@ func (s *Service) channelRoutingMetrics(modelID int64) (map[int64]channelRouting
 		Successes int64
 	}
 	var probes []probeRow
-	if err := s.db.Model(&model.ModelProbe{}).
-		Select("channel_id, COUNT(*) AS total, COUNT(*) FILTER (WHERE success) AS successes").
+	if err := s.probeDB().Model(&model.ModelProbe{}).
+		Select("channel_id, COUNT(*) AS total, "+s.probeSuccessExpr()+" AS successes").
 		Where("model_id = ? AND measured_at >= ?", modelID, since).
 		Group("channel_id").Scan(&probes).Error; err != nil {
 		return nil, err

@@ -28,6 +28,9 @@ type SystemAlertService struct {
 	db       *gorm.DB
 	settings *settingspkg.Service
 	started  atomic.Bool
+	// probeDB optionally points the model_probes queries at a dedicated
+	// store (ClickHouse). Channel and alert tables always stay on db.
+	probeDB *gorm.DB
 	// mu serializes evaluations because the resource sampler and the channel
 	// loop run on different goroutines.
 	mu sync.Mutex
@@ -35,6 +38,14 @@ type SystemAlertService struct {
 
 func NewSystemAlertService(db *gorm.DB, settings *settingspkg.Service) *SystemAlertService {
 	return &SystemAlertService{db: db, settings: settings}
+}
+
+// SetProbeDB routes the model_probes queries to a separate store, used when
+// probe history lives in ClickHouse next to the call logs.
+func (s *SystemAlertService) SetProbeDB(db *gorm.DB) {
+	if s != nil {
+		s.probeDB = db
+	}
 }
 
 type SystemAlertView struct {
@@ -99,13 +110,17 @@ func (s *SystemAlertService) EvaluateChannels() {
 		return
 	}
 	thresholds := s.settings.AlertThresholds()
+	probeHandle := s.db
+	if s.probeDB != nil {
+		probeHandle = s.probeDB
+	}
 	var stats []struct {
 		ChannelID int64
 		Total     int64
 		Success   int64
 		LatencyMS float64
 	}
-	if err := s.db.Model(&model.ModelProbe{}).
+	if err := probeHandle.Model(&model.ModelProbe{}).
 		Select("channel_id, COUNT(*) AS total, SUM(CASE WHEN success THEN 1 ELSE 0 END) AS success, AVG(latency_ms) AS latency_ms").
 		Where("measured_at >= ?", time.Now().Add(-systemAlertChannelWindow)).
 		Group("channel_id").Scan(&stats).Error; err != nil {

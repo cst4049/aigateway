@@ -2,6 +2,7 @@ package llm
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 	"time"
 
@@ -58,6 +59,18 @@ type ChannelHealthSummary struct {
 	Unknown     int64 `json:"unknown"`
 }
 
+// ProbeLatencyView is one row of the slowest channel-model latency ranking,
+// averaged over health probes inside the overview range.
+type ProbeLatencyView struct {
+	ChannelID    int64   `json:"channel_id"`
+	ChannelName  string  `json:"channel_name"`
+	ModelID      int64   `json:"model_id"`
+	ModelName    string  `json:"model_name"`
+	AvgLatencyMS float64 `json:"avg_latency_ms"`
+	Probes       int64   `json:"probes"`
+	SuccessRate  float64 `json:"success_rate"`
+}
+
 // AdminOverviewRange summarizes the platform over an inclusive UTC range and
 // compares its key metrics with the matching range in the previous calendar
 // month. The range may be dates or datetimes; granularity is minute, hour,
@@ -103,6 +116,9 @@ func (s *Service) AdminOverviewRange(actor *model.User, from, to, granularity st
 		return nil, err
 	}
 	if err := s.fillPlatformCounts(overview); err != nil {
+		return nil, err
+	}
+	if err := s.fillProbeLatencyRanks(start, endExclusive, overview); err != nil {
 		return nil, err
 	}
 
@@ -156,6 +172,85 @@ func (s *Service) AdminOverviewRange(actor *model.User, from, to, granularity st
 		SuccessRate:          ratio(prevStats.SuccessCalls, prevStats.Calls),
 	}
 	return overview, nil
+}
+
+// fillProbeLatencyRanks averages probe latency per channel-model pair inside
+// the range, slowest first, for the operations dashboard ranking. Probes are
+// read from the probe store (ClickHouse when call logs live there) while
+// channel and model names resolve from the main database.
+func (s *Service) fillProbeLatencyRanks(start, endExclusive time.Time, overview *OverviewView) error {
+	type rankRow struct {
+		ChannelID  int64
+		ModelID    int64
+		AvgLatency float64
+		Probes     int64
+		Successes  int64
+	}
+	successExpr := "SUM(CASE WHEN success THEN 1 ELSE 0 END)"
+	if s.isClickHouseLogs() {
+		successExpr = "countIf(success)"
+	}
+	var rows []rankRow
+	if err := s.probeDB().Model(&model.ModelProbe{}).
+		Select("channel_id, model_id, AVG(latency_ms) AS avg_latency, COUNT(*) AS probes, "+successExpr+" AS successes").
+		Where("measured_at >= ? AND measured_at < ?", start, endExclusive).
+		Group("channel_id, model_id").Order("avg_latency DESC").Limit(maxTopBreakdown).
+		Scan(&rows).Error; err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+
+	channelIDs := make([]int64, 0, len(rows))
+	modelIDs := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		channelIDs = append(channelIDs, row.ChannelID)
+		modelIDs = append(modelIDs, row.ModelID)
+	}
+	channelNames := map[int64]string{}
+	var channels []model.Channel
+	if err := s.db.Select("id", "name").Where("id IN ?", channelIDs).Find(&channels).Error; err != nil {
+		return err
+	}
+	for _, channel := range channels {
+		channelNames[channel.ID] = channel.Name
+	}
+	modelNames := map[int64]string{}
+	var models []model.Model
+	if err := s.db.Select("id", "name", "display_name").Where("id IN ?", modelIDs).Find(&models).Error; err != nil {
+		return err
+	}
+	for _, item := range models {
+		name := item.DisplayName
+		if name == "" {
+			name = item.Name
+		}
+		modelNames[item.ID] = name
+	}
+
+	views := make([]ProbeLatencyView, 0, len(rows))
+	for _, row := range rows {
+		channelName := channelNames[row.ChannelID]
+		if channelName == "" {
+			channelName = fmt.Sprintf("Channel #%d", row.ChannelID)
+		}
+		modelName := modelNames[row.ModelID]
+		if modelName == "" {
+			modelName = fmt.Sprintf("Model #%d", row.ModelID)
+		}
+		views = append(views, ProbeLatencyView{
+			ChannelID:    row.ChannelID,
+			ChannelName:  channelName,
+			ModelID:      row.ModelID,
+			ModelName:    modelName,
+			AvgLatencyMS: row.AvgLatency,
+			Probes:       row.Probes,
+			SuccessRate:  ratio(row.Successes, row.Probes),
+		})
+	}
+	overview.TopChannelModelLatency = views
+	return nil
 }
 
 func parseOverviewRange(from, to string) (overviewRange, error) {
