@@ -5,10 +5,11 @@ import { Search } from 'lucide-react'
 import { api, apiList } from '@/lib/api'
 import { buildQuery, queryKeys } from '@/lib/queries'
 import { formatDateTime } from '@/lib/format'
-import type { UsageChainView, UsageEntry } from '@/lib/types'
+import type { UsageChainView, UsageEntry, UsagePayload } from '@/lib/types'
 import { Badge, Button, Card, CardHeader, CopyButton, EmptyState, Input, Modal, PageHeader, Pagination, Spinner } from '@/components/ui'
 import { UsageTable } from '@/components/llm/usage-table'
 import { RoutingChainPanel } from '@/components/llm/routing-chain-panel'
+import { PayloadPanel } from '@/components/llm/payload-panel'
 
 const PAGE_SIZE = 20
 
@@ -30,6 +31,15 @@ export function PersonalUsagePage() {
     queryKey: queryKeys.personalUsageChain(selected?.id ?? 0),
     queryFn: () => api<UsageChainView>(`/me/usage/${selected?.id}/chain`),
     enabled: selected !== null,
+    retry: false,
+  })
+
+  // The recorded request/response bodies likewise load on demand and only
+  // for calls that actually carry them.
+  const payload = useQuery({
+    queryKey: queryKeys.personalUsagePayload(selected?.id ?? 0),
+    queryFn: () => api<UsagePayload>(`/me/usage/${selected?.id}/payload`),
+    enabled: selected !== null && selected.has_payload,
     retry: false,
   })
 
@@ -83,7 +93,7 @@ export function PersonalUsagePage() {
       <Modal
         open={selected !== null}
         title={t('Call details')}
-        description={t('The routing chain recorded for this call.')}
+        description={t('The routing chain and recorded content of this call.')}
         onClose={() => setSelected(null)}
         footer={<Button onClick={() => setSelected(null)}>{t('Close')}</Button>}
       >
@@ -122,6 +132,17 @@ export function PersonalUsagePage() {
                    a first-try success is not a fallback. */
             (chain.data?.routing_chain.length ?? 0) > 1 ? (
               <RoutingChainPanel attempts={chain.data!.routing_chain} />
+            ) : null}
+
+            {selected.has_payload ? (
+              payload.isPending ? (
+                <div className="flex justify-center py-8"><Spinner /></div>
+              ) : payload.data ? (
+                <div className="space-y-4">
+                  <PayloadPanel title={t('Input')} value={payload.data.input} truncated={payload.data.input_truncated} />
+                  <PayloadPanel title={t('Output')} value={payload.data.output} truncated={payload.data.output_truncated} />
+                </div>
+              ) : null
             ) : null}
           </div>
         ) : null}

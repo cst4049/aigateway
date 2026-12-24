@@ -91,10 +91,20 @@ type UsageLog struct {
 	HTTPStatus     int    `json:"http_status" gorm:"not null;default:0"`
 	UpstreamStatus int    `json:"upstream_status" gorm:"not null;default:0"`
 	// IsStream and the client metadata complete the audit trail.
-	IsStream  bool      `json:"is_stream" gorm:"not null;default:false"`
-	ClientIP  string    `json:"client_ip" gorm:"size:64;not null;default:''"`
-	UserAgent string    `json:"user_agent" gorm:"size:255;not null;default:''"`
-	CreatedAt time.Time `json:"created_at" gorm:"index"`
+	IsStream  bool   `json:"is_stream" gorm:"not null;default:false"`
+	ClientIP  string `json:"client_ip" gorm:"size:64;not null;default:''"`
+	UserAgent string `json:"user_agent" gorm:"size:255;not null;default:''"`
+	// Input and Output keep the recorded request and response bodies on the
+	// log row itself when administrators enable content storage. They are
+	// served by the detail endpoints, never by the list views. Rows written
+	// before the move keep their bodies in the usage_payloads table.
+	Input  string `json:"-" gorm:"type:text;not null;default:''"`
+	Output string `json:"-" gorm:"type:text;not null;default:''"`
+	// InputBytes and OutputBytes are the original body sizes before the
+	// stored text was bounded.
+	InputBytes  int64     `json:"-" gorm:"not null;default:0"`
+	OutputBytes int64     `json:"-" gorm:"not null;default:0"`
+	CreatedAt   time.Time `json:"created_at" gorm:"index"`
 }
 
 func (UsageLog) TableName() string {

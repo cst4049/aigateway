@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -355,47 +354,42 @@ func (a *App) handleTokenChat(c *gin.Context) {
 	if readErr != nil || json.Unmarshal(raw, &req) != nil {
 		invalid := service.NewError(400, "invalid_request", "The request body is invalid")
 		trace := requestTrace(c, requestID, nil, false)
+		trace.Input = string(raw)
+		trace.Output = payloadOutput(nil, invalid, false)
 		_ = a.llm.RecordRejectedTrace(token, "", "invalid_request", trace)
-		if a.settings.StoreRequestPayloads() {
-			a.saveUsagePayload(requestID, string(raw), payloadOutput(nil, invalid, false), false)
-		}
 		failOpenAI(c, invalid)
 		return
 	}
 	stream := req.Stream != nil && *req.Stream
-	var payloadResult *service.ChatResult
-	var payloadErr error
-	streamOwnsPayload := false
-	defer func() {
-		if streamOwnsPayload || !a.settings.StoreRequestPayloads() {
-			return
-		}
-		a.saveUsagePayload(requestID, string(raw), payloadOutput(payloadResult, payloadErr, stream), stream)
-	}()
 	modelName := strings.TrimSpace(req.Model)
 	if modelName == "" {
-		payloadErr = service.NewError(400, "model_required", "The model field is required")
-		_ = a.llm.RecordRejectedTrace(token, "", "model_required", requestTrace(c, requestID, nil, stream))
-		failOpenAI(c, payloadErr)
+		modelRequired := service.NewError(400, "model_required", "The model field is required")
+		trace := requestTrace(c, requestID, nil, stream)
+		trace.Input = string(raw)
+		trace.Output = payloadOutput(nil, modelRequired, stream)
+		_ = a.llm.RecordRejectedTrace(token, "", "model_required", trace)
+		failOpenAI(c, modelRequired)
 		return
 	}
 	req.Model = modelName
 	if byokMatch, matchErr := a.llm.MatchBYOK(token, modelName); matchErr != nil {
-		payloadErr = matchErr
 		trace := requestTrace(c, requestID, nil, stream)
+		trace.Input = string(raw)
+		trace.Output = payloadOutput(nil, matchErr, stream)
 		trace.RequestedModel = modelName
 		trace.HTTPStatus = serviceErrorStatus(matchErr, http.StatusNotFound)
 		_ = a.llm.RecordRejectedTrace(token, modelName, serviceErrorCode(matchErr, "model_not_found"), trace)
 		failOpenAI(c, matchErr)
 		return
 	} else if byokMatch != nil {
-		a.handleTokenBYOKChat(c, token, byokMatch, modelName, &req, raw, requestID, begin, stream, &payloadResult, &payloadErr, &streamOwnsPayload)
+		a.handleTokenBYOKChat(c, token, byokMatch, modelName, &req, raw, requestID, begin, stream)
 		return
 	}
 	items, routeName, err := a.llm.ResolveTokenModels(token, modelName)
 	if err != nil {
-		payloadErr = err
 		trace := requestTrace(c, requestID, nil, stream)
+		trace.Input = string(raw)
+		trace.Output = payloadOutput(nil, err, stream)
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusNotFound)
 		_ = a.llm.RecordRejectedTrace(token, modelName, serviceErrorCode(err, "model_not_found"), trace)
 		failOpenAI(c, err)
@@ -411,10 +405,11 @@ func (a *App) handleTokenChat(c *gin.Context) {
 		estimate = max(estimate, a.llm.EstimateCostMicrosForRequest(&items[i], &req))
 	}
 	trace := requestTrace(c, requestID, nil, stream)
+	trace.Input = string(raw)
 	trace.RequestedModel = routeName
 	plan, err := a.llm.CheckCall(token, primary, estimate, promptTokens)
 	if err != nil {
-		payloadErr = err
+		trace.Output = payloadOutput(nil, err, stream)
 		trace.LatencyMillis = time.Since(begin).Milliseconds()
 		applyCallTiming(&trace, begin, nil)
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
@@ -424,15 +419,14 @@ func (a *App) handleTokenChat(c *gin.Context) {
 	}
 	start := time.Now()
 	if stream {
-		streamOwnsPayload = true
 		a.serveChatStream(c, token, plan, items, routeName, &req, raw, requestID, begin, start)
 		return
 	}
 	result, item, channel, attempts, err := a.llm.ChatRoute(c.Request.Context(), token, items, &req)
-	payloadResult = result
-	payloadErr = err
 	latency := time.Since(start).Milliseconds()
 	trace = requestTrace(c, requestID, channel, false)
+	trace.Input = string(raw)
+	trace.Output = payloadOutput(result, err, false)
 	trace.RequestedModel = routeName
 	trace.RoutingAttempts = attempts
 	trace.LatencyMillis = latency
@@ -449,7 +443,7 @@ func (a *App) handleTokenChat(c *gin.Context) {
 		return
 	}
 	if result.Response == nil {
-		payloadErr = service.ErrUpstream
+		trace.Output = payloadOutput(result, service.ErrUpstream, false)
 		_ = a.llm.RecordFailedCall(token, plan, item, trace, "upstream_error")
 		failOpenAI(c, service.ErrUpstream)
 		return
@@ -458,7 +452,6 @@ func (a *App) handleTokenChat(c *gin.Context) {
 	trace.UpstreamStatus = result.UpstreamStatus
 	trace.UpstreamRequestID = result.UpstreamRequestID
 	if err := a.llm.SettleCharge(token, plan, item, result.Usage, trace); err != nil {
-		payloadErr = err
 		failOpenAI(c, err)
 		return
 	}
@@ -487,45 +480,49 @@ func (a *App) handleTokenImage(c *gin.Context) {
 	var req dto.ImageRequest
 	if readErr != nil || json.Unmarshal(raw, &req) != nil {
 		invalid := service.NewError(400, "invalid_request", "The request body is invalid")
-		_ = a.llm.RecordRejectedTrace(token, "", "invalid_request", requestTrace(c, requestID, nil, false))
-		if a.settings.StoreRequestPayloads() {
-			a.saveUsagePayload(requestID, string(raw), imagePayloadOutput(nil, invalid), false)
-		}
+		trace := requestTrace(c, requestID, nil, false)
+		trace.Input = string(raw)
+		trace.Output = imagePayloadOutput(nil, invalid)
+		_ = a.llm.RecordRejectedTrace(token, "", "invalid_request", trace)
 		failOpenAI(c, invalid)
 		return
 	}
-	var payloadResult *service.ImageResult
-	var payloadErr error
-	defer func() {
-		if !a.settings.StoreRequestPayloads() {
-			return
-		}
-		a.saveUsagePayload(requestID, string(raw), imagePayloadOutput(payloadResult, payloadErr), false)
-	}()
 	modelName := strings.TrimSpace(req.Model)
 	if modelName == "" {
-		payloadErr = service.NewError(400, "model_required", "The model field is required")
-		_ = a.llm.RecordRejectedTrace(token, "", "model_required", requestTrace(c, requestID, nil, false))
-		failOpenAI(c, payloadErr)
+		modelRequired := service.NewError(400, "model_required", "The model field is required")
+		trace := requestTrace(c, requestID, nil, false)
+		trace.Input = string(raw)
+		trace.Output = imagePayloadOutput(nil, modelRequired)
+		_ = a.llm.RecordRejectedTrace(token, "", "model_required", trace)
+		failOpenAI(c, modelRequired)
 		return
 	}
 	req.Model = modelName
 	if req.Stream != nil && *req.Stream {
-		payloadErr = service.NewError(400, "unsupported_request", "Streaming image responses are not supported")
-		_ = a.llm.RecordRejectedTrace(token, modelName, "unsupported_request", requestTrace(c, requestID, nil, false))
-		failOpenAI(c, payloadErr)
+		unsupported := service.NewError(400, "unsupported_request", "Streaming image responses are not supported")
+		trace := requestTrace(c, requestID, nil, false)
+		trace.Input = string(raw)
+		trace.Output = imagePayloadOutput(nil, unsupported)
+		_ = a.llm.RecordRejectedTrace(token, modelName, "unsupported_request", trace)
+		failOpenAI(c, unsupported)
 		return
 	}
 	if strings.TrimSpace(req.Prompt) == "" {
-		payloadErr = service.NewFieldError(400, "invalid_prompt", "Enter a prompt first", map[string]string{"prompt": "Enter a prompt"})
-		_ = a.llm.RecordRejectedTrace(token, modelName, "invalid_prompt", requestTrace(c, requestID, nil, false))
-		failOpenAI(c, payloadErr)
+		emptyPrompt := service.NewFieldError(400, "invalid_prompt", "Enter a prompt first", map[string]string{"prompt": "Enter a prompt"})
+		trace := requestTrace(c, requestID, nil, false)
+		trace.Input = string(raw)
+		trace.Output = imagePayloadOutput(nil, emptyPrompt)
+		_ = a.llm.RecordRejectedTrace(token, modelName, "invalid_prompt", trace)
+		failOpenAI(c, emptyPrompt)
 		return
 	}
 	if strings.Contains(req.Size, "×") {
-		payloadErr = service.NewFieldError(400, "invalid_size", "Use the format 1024x1024", map[string]string{"size": "Use the format 1024x1024"})
-		_ = a.llm.RecordRejectedTrace(token, modelName, "invalid_size", requestTrace(c, requestID, nil, false))
-		failOpenAI(c, payloadErr)
+		badSize := service.NewFieldError(400, "invalid_size", "Use the format 1024x1024", map[string]string{"size": "Use the format 1024x1024"})
+		trace := requestTrace(c, requestID, nil, false)
+		trace.Input = string(raw)
+		trace.Output = imagePayloadOutput(nil, badSize)
+		_ = a.llm.RecordRejectedTrace(token, modelName, "invalid_size", trace)
+		failOpenAI(c, badSize)
 		return
 	}
 	// Some providers carry the real count inside a "parameters" object. Parse
@@ -533,24 +530,31 @@ func (a *App) handleTokenImage(c *gin.Context) {
 	if rawParameters, ok := req.Extra["parameters"]; ok {
 		var parameters dto.ImageBillingParameters
 		if json.Unmarshal(rawParameters, &parameters) != nil {
-			payloadErr = service.NewFieldError(400, "invalid_request", "parameters must be an object", map[string]string{"parameters": "parameters must be an object"})
-			_ = a.llm.RecordRejectedTrace(token, modelName, "invalid_request", requestTrace(c, requestID, nil, false))
-			failOpenAI(c, payloadErr)
+			badParameters := service.NewFieldError(400, "invalid_request", "parameters must be an object", map[string]string{"parameters": "parameters must be an object"})
+			trace := requestTrace(c, requestID, nil, false)
+			trace.Input = string(raw)
+			trace.Output = imagePayloadOutput(nil, badParameters)
+			_ = a.llm.RecordRejectedTrace(token, modelName, "invalid_request", trace)
+			failOpenAI(c, badParameters)
 			return
 		}
 		req.BillingParameters = &parameters
 	}
 	requested, err := req.ImageCount(false)
 	if err != nil {
-		payloadErr = service.NewFieldError(400, "invalid_image_count", err.Error(), map[string]string{"n": err.Error()})
-		_ = a.llm.RecordRejectedTrace(token, modelName, "invalid_image_count", requestTrace(c, requestID, nil, false))
-		failOpenAI(c, payloadErr)
+		badCount := service.NewFieldError(400, "invalid_image_count", err.Error(), map[string]string{"n": err.Error()})
+		trace := requestTrace(c, requestID, nil, false)
+		trace.Input = string(raw)
+		trace.Output = imagePayloadOutput(nil, badCount)
+		_ = a.llm.RecordRejectedTrace(token, modelName, "invalid_image_count", trace)
+		failOpenAI(c, badCount)
 		return
 	}
 	items, routeName, err := a.llm.ResolveTokenModels(token, modelName)
 	if err != nil {
-		payloadErr = err
 		trace := requestTrace(c, requestID, nil, false)
+		trace.Input = string(raw)
+		trace.Output = imagePayloadOutput(nil, err)
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusNotFound)
 		_ = a.llm.RecordRejectedTrace(token, modelName, serviceErrorCode(err, "model_not_found"), trace)
 		failOpenAI(c, err)
@@ -558,21 +562,24 @@ func (a *App) handleTokenImage(c *gin.Context) {
 	}
 	primary := &items[0]
 	if primary.Type != model.ModelTypeImage {
-		payloadErr = service.NewError(400, "invalid_model_type", "The selected model does not generate images")
+		wrongType := service.NewError(400, "invalid_model_type", "The selected model does not generate images")
 		trace := requestTrace(c, requestID, nil, false)
+		trace.Input = string(raw)
+		trace.Output = imagePayloadOutput(nil, wrongType)
 		trace.HTTPStatus = http.StatusBadRequest
 		_ = a.llm.RecordRejectedTrace(token, modelName, "invalid_model_type", trace)
-		failOpenAI(c, payloadErr)
+		failOpenAI(c, wrongType)
 		return
 	}
 	// Reserve the price of the requested quantity; settlement uses the count
 	// the provider actually returned.
 	estimate := a.llm.CostMicros(primary, service.ChatUsage{ImageCount: requested})
 	trace := requestTrace(c, requestID, nil, false)
+	trace.Input = string(raw)
 	trace.RequestedModel = routeName
 	plan, err := a.llm.CheckCall(token, primary, estimate, 0)
 	if err != nil {
-		payloadErr = err
+		trace.Output = imagePayloadOutput(nil, err)
 		trace.LatencyMillis = time.Since(begin).Milliseconds()
 		applyCallTiming(&trace, begin, nil)
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
@@ -582,10 +589,10 @@ func (a *App) handleTokenImage(c *gin.Context) {
 	}
 	start := time.Now()
 	result, channel, attempts, err := a.llm.ImageRoute(c.Request.Context(), primary, &req, raw, requested)
-	payloadResult = result
-	payloadErr = err
 	item := primary
 	trace = requestTrace(c, requestID, channel, false)
+	trace.Input = string(raw)
+	trace.Output = imagePayloadOutput(result, err)
 	trace.RequestedModel = routeName
 	trace.RoutingAttempts = attempts
 	trace.LatencyMillis = time.Since(start).Milliseconds()
@@ -604,7 +611,6 @@ func (a *App) handleTokenImage(c *gin.Context) {
 		trace.UpstreamRequestID = result.UpstreamRequestID
 	}
 	if err := a.llm.SettleCharge(token, plan, item, result.Usage, trace); err != nil {
-		payloadErr = err
 		failOpenAI(c, err)
 		return
 	}
@@ -615,28 +621,22 @@ func (a *App) handleTokenImage(c *gin.Context) {
 // charge once the stream ends. It never writes a JSON body, because response
 // headers are committed by the first event.
 func (a *App) serveChatStream(c *gin.Context, token *model.APIToken, plan *service.ChargePlan, items []model.Model, routeName string, req *dto.GeneralOpenAIRequest, raw []byte, requestID string, begin, start time.Time) {
-	var payloadResult *service.ChatResult
-	var payloadErr error
-	defer func() {
-		if a.settings.StoreRequestPayloads() {
-			a.saveUsagePayload(requestID, string(raw), payloadOutput(payloadResult, payloadErr, true), true)
-		}
-	}()
 	stream := &eventStream{c: c}
 	result, item, channel, attempts, err := a.llm.ChatRouteStream(c.Request.Context(), token, items, req, stream.emit)
-	payloadResult = result
 	if item == nil {
 		item = &items[0]
 	}
-	payloadErr = a.finishChatStream(c, token, plan, item, channel, routeName, attempts, stream, requestID, begin, start, result, err, failOpenAI)
+	a.finishChatStream(c, token, plan, item, channel, routeName, attempts, stream, requestID, begin, start, raw, result, err, failOpenAI)
 }
 
 // finishChatStream records and settles a platform stream, then finishes the
 // response. Tokens already produced by the provider are billed even when the
 // downstream connection broke or the upstream stream failed midway.
-func (a *App) finishChatStream(c *gin.Context, token *model.APIToken, plan *service.ChargePlan, item *model.Model, channel *model.Channel, routeName string, attempts int, stream *eventStream, requestID string, begin, start time.Time, result *service.ChatResult, err error, failCall func(*gin.Context, error)) error {
+func (a *App) finishChatStream(c *gin.Context, token *model.APIToken, plan *service.ChargePlan, item *model.Model, channel *model.Channel, routeName string, attempts int, stream *eventStream, requestID string, begin, start time.Time, raw []byte, result *service.ChatResult, err error, failCall func(*gin.Context, error)) error {
 	emit := stream.emit
 	trace := requestTrace(c, requestID, channel, true)
+	trace.Input = string(raw)
+	trace.Output = payloadOutput(result, err, true)
 	trace.RequestedModel = routeName
 	trace.RoutingAttempts = attempts
 	trace.LatencyMillis = time.Since(start).Milliseconds()
@@ -763,17 +763,6 @@ func payloadOutput(result *service.ChatResult, err error, stream bool) string {
 		return "{}"
 	}
 	return string(encoded)
-}
-
-// saveUsagePayload writes one request/response pair when administrators have
-// enabled content storage. Storage failures never affect the client response.
-func (a *App) saveUsagePayload(requestID, input, output string, stream bool) {
-	if !a.settings.StoreRequestPayloads() {
-		return
-	}
-	if err := a.llm.SaveUsagePayload(requestID, input, output, stream); err != nil {
-		log.Printf("store usage payload %s: %v", requestID, err)
-	}
 }
 
 func emitErrorEvent(emit func([]byte) error, err error) error {
@@ -1660,50 +1649,47 @@ func (a *App) serveTrialImage(c *gin.Context, resolve func(*trialImageRequest) (
 		fail(c, service.NewError(400, "invalid_request", "The request body is invalid"))
 		return
 	}
-	var payloadResult *service.ImageResult
-	var payloadErr error
-	defer func() {
-		if !a.settings.StoreRequestPayloads() {
-			return
-		}
-		a.saveUsagePayload(requestID, string(raw), imagePayloadOutput(payloadResult, payloadErr), false)
-	}()
 	token, err := resolve(&req)
 	if err != nil {
-		payloadErr = err
 		fail(c, err)
 		return
 	}
 	begin := time.Now()
 	if !a.limiter.Allow(trialLimitKey, a.cfg.ChatRPM, time.Minute) {
-		payloadErr = service.ErrRateLimited
+		rateLimited := service.ErrRateLimited
 		trace := requestTrace(c, requestID, nil, false)
+		trace.Input = string(raw)
+		trace.Output = imagePayloadOutput(nil, rateLimited)
 		trace.HTTPStatus = http.StatusTooManyRequests
 		_ = a.llm.RecordRejectedTrace(token, "", "rate_limited", trace)
-		fail(c, payloadErr)
+		fail(c, rateLimited)
 		return
 	}
 	_, item, channel, err := a.llm.TrialModelForToken(token, req.ModelID)
 	if err != nil {
-		payloadErr = err
 		trace := requestTrace(c, requestID, nil, false)
+		trace.Input = string(raw)
+		trace.Output = imagePayloadOutput(nil, err)
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusNotFound)
 		_ = a.llm.RecordRejectedTrace(token, "", serviceErrorCode(err, "model_not_found"), trace)
 		fail(c, err)
 		return
 	}
 	if item.Type != model.ModelTypeImage {
-		payloadErr = service.NewError(400, "invalid_model_type", "The selected model does not generate images")
+		wrongType := service.NewError(400, "invalid_model_type", "The selected model does not generate images")
 		trace := requestTrace(c, requestID, channel, false)
+		trace.Input = string(raw)
+		trace.Output = imagePayloadOutput(nil, wrongType)
 		trace.HTTPStatus = http.StatusBadRequest
 		_ = a.llm.RecordRejectedTrace(token, item.Name, "invalid_model_type", trace)
-		fail(c, payloadErr)
+		fail(c, wrongType)
 		return
 	}
 	imageReq, imageRaw, requested, err := buildImageRequest(item.Name, req.Prompt, req.N, req.Size, req.Quality)
 	if err != nil {
-		payloadErr = err
 		trace := requestTrace(c, requestID, channel, false)
+		trace.Input = string(raw)
+		trace.Output = imagePayloadOutput(nil, err)
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
 		_ = a.llm.RecordRejectedTrace(token, item.Name, serviceErrorCode(err, "invalid_request"), trace)
 		fail(c, err)
@@ -1711,10 +1697,11 @@ func (a *App) serveTrialImage(c *gin.Context, resolve func(*trialImageRequest) (
 	}
 	estimate := a.llm.CostMicros(item, service.ChatUsage{ImageCount: requested})
 	trace := requestTrace(c, requestID, channel, false)
+	trace.Input = string(raw)
 	trace.RequestedModel = item.Name
 	plan, err := a.llm.CheckCall(token, item, estimate, 0)
 	if err != nil {
-		payloadErr = err
+		trace.Output = imagePayloadOutput(nil, err)
 		trace.LatencyMillis = time.Since(begin).Milliseconds()
 		applyCallTiming(&trace, begin, nil)
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
@@ -1724,12 +1711,12 @@ func (a *App) serveTrialImage(c *gin.Context, resolve func(*trialImageRequest) (
 	}
 	start := time.Now()
 	result, usedChannel, attempts, err := a.llm.ImageRoute(c.Request.Context(), item, imageReq, imageRaw, requested)
-	payloadResult = result
-	payloadErr = err
 	if usedChannel == nil {
 		usedChannel = channel
 	}
 	trace = requestTrace(c, requestID, usedChannel, false)
+	trace.Input = string(raw)
+	trace.Output = imagePayloadOutput(result, err)
 	trace.RequestedModel = item.Name
 	trace.RoutingAttempts = attempts
 	trace.LatencyMillis = time.Since(start).Milliseconds()
@@ -1748,7 +1735,6 @@ func (a *App) serveTrialImage(c *gin.Context, resolve func(*trialImageRequest) (
 	trace.HTTPStatus = http.StatusOK
 	trace.UpstreamStatus = result.UpstreamStatus
 	if err := a.llm.SettleCharge(token, plan, item, result.Usage, trace); err != nil {
-		payloadErr = err
 		fail(c, err)
 		return
 	}
@@ -1778,40 +1764,34 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 		return
 	}
 	stream := req.Stream
-	var payloadResult *service.ChatResult
-	var payloadErr error
-	defer func() {
-		if !a.settings.StoreRequestPayloads() {
-			return
-		}
-		a.saveUsagePayload(requestID, string(raw), payloadOutput(payloadResult, payloadErr, stream), stream)
-	}()
 	token, err := resolve(&req)
 	if err != nil {
-		payloadErr = err
 		fail(c, err)
 		return
 	}
 	begin := time.Now()
 	if !a.limiter.Allow(trialLimitKey, a.cfg.ChatRPM, time.Minute) {
-		payloadErr = service.ErrRateLimited
+		rateLimited := service.ErrRateLimited
 		trace := requestTrace(c, requestID, nil, stream)
+		trace.Input = string(raw)
+		trace.Output = payloadOutput(nil, rateLimited, stream)
 		trace.HTTPStatus = http.StatusTooManyRequests
 		_ = a.llm.RecordRejectedTrace(token, "", "rate_limited", trace)
-		fail(c, payloadErr)
+		fail(c, rateLimited)
 		return
 	}
 	if req.ModelName != "" {
-		if a.tryTrialBYOK(c, token, req.ModelName, &req, requestID, begin, stream, &payloadResult, &payloadErr) {
+		if a.tryTrialBYOK(c, token, req.ModelName, &req, requestID, begin, stream, string(raw)) {
 			return
 		}
-		err := service.ErrModelUnavailable
-		payloadErr = err
+		unavailable := service.ErrModelUnavailable
 		trace := requestTrace(c, requestID, nil, stream)
+		trace.Input = string(raw)
+		trace.Output = payloadOutput(nil, unavailable, stream)
 		trace.RequestedModel = req.ModelName
-		trace.HTTPStatus = serviceErrorStatus(err, http.StatusNotFound)
-		_ = a.llm.RecordRejectedTrace(token, req.ModelName, serviceErrorCode(err, "model_not_found"), trace)
-		fail(c, err)
+		trace.HTTPStatus = serviceErrorStatus(unavailable, http.StatusNotFound)
+		_ = a.llm.RecordRejectedTrace(token, req.ModelName, serviceErrorCode(unavailable, "model_not_found"), trace)
+		fail(c, unavailable)
 		return
 	}
 	var items []model.Model
@@ -1820,8 +1800,9 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 	if req.RouteID > 0 {
 		resolved, view, resolveErr := a.llm.TrialRoute(token, req.RouteID)
 		if resolveErr != nil {
-			payloadErr = resolveErr
 			trace := requestTrace(c, requestID, nil, stream)
+			trace.Input = string(raw)
+			trace.Output = payloadOutput(nil, resolveErr, stream)
 			trace.HTTPStatus = serviceErrorStatus(resolveErr, http.StatusNotFound)
 			_ = a.llm.RecordRejectedTrace(token, "", serviceErrorCode(resolveErr, "model_not_found"), trace)
 			fail(c, resolveErr)
@@ -1829,21 +1810,22 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 		}
 		items = resolved
 		routeName = view.Name
-		if a.tryTrialBYOK(c, token, routeName, &req, requestID, begin, stream, &payloadResult, &payloadErr) {
+		if a.tryTrialBYOK(c, token, routeName, &req, requestID, begin, stream, string(raw)) {
 			return
 		}
 	} else {
 		_, resolvedItem, resolvedChannel, resolveErr := a.llm.TrialModelForToken(token, req.ModelID)
 		if resolveErr != nil {
-			payloadErr = resolveErr
 			trace := requestTrace(c, requestID, nil, stream)
+			trace.Input = string(raw)
+			trace.Output = payloadOutput(nil, resolveErr, stream)
 			trace.HTTPStatus = serviceErrorStatus(resolveErr, http.StatusNotFound)
 			_ = a.llm.RecordRejectedTrace(token, "", serviceErrorCode(resolveErr, "model_not_found"), trace)
 			fail(c, resolveErr)
 			return
 		}
 		if resolvedItem.Type == model.ModelTypeText &&
-			a.tryTrialBYOK(c, token, resolvedItem.Name, &req, requestID, begin, stream, &payloadResult, &payloadErr) {
+			a.tryTrialBYOK(c, token, resolvedItem.Name, &req, requestID, begin, stream, string(raw)) {
 			return
 		}
 		channel = resolvedChannel
@@ -1859,10 +1841,11 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 		estimate = max(estimate, a.llm.EstimateCostMicros(&items[i], req.Messages, req.MaxTokens))
 	}
 	trace := requestTrace(c, requestID, channel, stream)
+	trace.Input = string(raw)
 	trace.RequestedModel = routeName
 	plan, err := a.llm.CheckCall(token, primary, estimate, promptTokens)
 	if err != nil {
-		payloadErr = err
+		trace.Output = payloadOutput(nil, err, stream)
 		trace.LatencyMillis = time.Since(begin).Milliseconds()
 		applyCallTiming(&trace, begin, nil)
 		trace.HTTPStatus = serviceErrorStatus(err, http.StatusBadRequest)
@@ -1872,7 +1855,7 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 	}
 	start := time.Now()
 	if stream {
-		a.serveTrialChatStream(c, token, plan, items, primary, routeName, &req, requestID, begin, start, &payloadResult, &payloadErr)
+		a.serveTrialChatStream(c, token, plan, items, primary, routeName, &req, raw, requestID, begin, start)
 		return
 	}
 	var result *service.ChatResult
@@ -1883,9 +1866,9 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 	if served == nil {
 		served = primary
 	}
-	payloadResult = result
-	payloadErr = err
 	trace = requestTrace(c, requestID, usedChannel, false)
+	trace.Input = string(raw)
+	trace.Output = payloadOutput(result, err, false)
 	trace.RequestedModel = routeName
 	trace.RoutingAttempts = attempts
 	trace.LatencyMillis = time.Since(start).Milliseconds()
@@ -1904,7 +1887,6 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 	trace.HTTPStatus = http.StatusOK
 	trace.UpstreamStatus = result.UpstreamStatus
 	if err := a.llm.SettleCharge(token, plan, served, result.Usage, trace); err != nil {
-		payloadErr = err
 		fail(c, err)
 		return
 	}
@@ -1914,14 +1896,13 @@ func (a *App) serveTrialChat(c *gin.Context, resolve func(*trialChatRequest) (*m
 // serveTrialChatStream relays a console trial conversation as SSE and settles
 // the charge once the stream ends. Tokens produced before a client disconnect
 // or upstream failure are still billed, matching the data-plane stream path.
-func (a *App) serveTrialChatStream(c *gin.Context, token *model.APIToken, plan *service.ChargePlan, items []model.Model, primary *model.Model, routeName string, req *trialChatRequest, requestID string, begin, start time.Time, payloadResult **service.ChatResult, payloadErr *error) {
+func (a *App) serveTrialChatStream(c *gin.Context, token *model.APIToken, plan *service.ChargePlan, items []model.Model, primary *model.Model, routeName string, req *trialChatRequest, raw []byte, requestID string, begin, start time.Time) {
 	stream := &eventStream{c: c}
 	result, served, usedChannel, attempts, err := a.llm.ChatCandidatesStream(c.Request.Context(), token, items, req.Messages, req.MaxTokens, req.ChatOptions, stream.emit)
 	if served == nil {
 		served = primary
 	}
-	*payloadResult = result
-	*payloadErr = a.finishChatStream(c, token, plan, served, usedChannel, routeName, attempts, stream, requestID, begin, start, result, err, fail)
+	a.finishChatStream(c, token, plan, served, usedChannel, routeName, attempts, stream, requestID, begin, start, raw, result, err, fail)
 }
 
 // --- Organization quota and member allowances ----------------------------

@@ -2305,6 +2305,7 @@
   "When enabled, personal accounts manage custom relays from the BYOK entry in the account menu. When disabled, the entry is hidden, BYOK models disappear from the model pickers, and every request is served by platform models.": "开启后，个人账号可通过头像菜单中的 BYOK 入口管理自定义中转。关闭后，该入口隐藏，BYOK 模型不再出现在模型选择器中，所有请求都由平台模型处理。",
   "Routing chain": "调用链路",
   "The routing chain recorded for this call.": "本次调用记录的完整链路。",
+  "The routing chain and recorded content of this call.": "本次调用的链路与记录的输入输出内容。",
   "Retried after rate limit": "被限流后重试",
   "Fallback retry": "回退重试",
   "Rate limited": "已被限流",

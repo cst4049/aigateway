@@ -33,6 +33,7 @@ export const queryKeys = {
   personalOverview: (window: string) => ['me', 'overview', window] as const,
   personalUsage: (model: string, page: number) => ['me', 'usage', model, page] as const,
   personalUsageChain: (usageId: number) => ['me', 'usage', usageId, 'chain'] as const,
+  personalUsagePayload: (usageId: number) => ['me', 'usage', usageId, 'payload'] as const,
   orgOverview: (orgId: number, window: string) => ['org', orgId, 'overview', window] as const,
   orgUsage: (orgId: number, model: string, page: number) => ['org', orgId, 'usage', model, page] as const,
   // Member-view keys always describe the caller's own data inside one

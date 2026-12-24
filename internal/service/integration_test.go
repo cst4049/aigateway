@@ -2988,9 +2988,9 @@ func TestAnthropicChannelChatAndCallLog(t *testing.T) {
 	require.Zero(t, rejected.ChargedMicros)
 }
 
-// Call payloads are stored separately from the call log, keyed by request id,
-// only while administrators enable content storage. Operators and
-// administrators can read them; ordinary users cannot.
+// Call bodies ride on the usage log row itself, written only while
+// administrators enable content storage. Staff can read any call's bodies;
+// ordinary users only their own personal-space calls.
 func TestUsagePayloadStorageAndAccess(t *testing.T) {
 	e := setupEnv(t)
 	alice := e.register(t, "payloadalice")
@@ -3006,18 +3006,17 @@ func TestUsagePayloadStorageAndAccess(t *testing.T) {
 
 	plan, err := e.llm.PrepareCharge(token, &item, 0)
 	require.NoError(t, err)
+	// Disabled by default: a settled call keeps no bodies and the detail is
+	// unavailable even though the trace carried them.
+	require.False(t, e.settings.StoreRequestPayloads())
 	require.NoError(t, e.llm.SettleCharge(token, plan, &item, service.ChatUsage{PromptTokens: 3, CompletionTokens: 2}, service.CallTrace{
 		RequestID: "req_payload_1", ChannelID: 1, ChannelName: "Payload channel", ChannelProvider: "openai",
+		Input: `{"model":"payload-model"}`, Output: `{"content":"hello"}`,
 	}))
 	var logged model.UsageLog
 	require.NoError(t, e.db.Where("request_id = ?", "req_payload_1").First(&logged).Error)
-
-	// Disabled by default: nothing is written and the detail is unavailable.
-	require.False(t, e.settings.StoreRequestPayloads())
-	require.NoError(t, e.llm.SaveUsagePayload("req_disabled", `{"messages":[]}`, `{"content":"hi"}`, false))
-	var count int64
-	require.NoError(t, e.db.Model(&model.UsagePayload{}).Count(&count).Error)
-	require.Zero(t, count)
+	require.Empty(t, logged.Input)
+	require.Empty(t, logged.Output)
 	_, err = e.llm.UsagePayload(e.platformAdmin, logged.ID)
 	requireCode(t, err, "payload_not_found")
 
@@ -3031,29 +3030,28 @@ func TestUsagePayloadStorageAndAccess(t *testing.T) {
 	reloaded := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour, time.Minute)
 	require.True(t, reloaded.StoreRequestPayloads())
 
-	require.NoError(t, e.llm.SaveUsagePayload("req_payload_1", `{"model":"payload-model"}`, `{"content":"hello"}`, true))
-	var payload model.UsagePayload
-	require.NoError(t, e.db.Where("request_id = ?", "req_payload_1").First(&payload).Error)
+	require.NoError(t, e.llm.SettleCharge(token, plan, &item, service.ChatUsage{PromptTokens: 3, CompletionTokens: 2}, service.CallTrace{
+		RequestID: "req_payload_2", ChannelID: 1, ChannelName: "Payload channel", ChannelProvider: "openai", IsStream: true,
+		Input: `{"model":"payload-model"}`, Output: `{"content":"hello"}`,
+	}))
+	var payload model.UsageLog
+	require.NoError(t, e.db.Where("request_id = ?", "req_payload_2").First(&payload).Error)
 	require.Equal(t, `{"model":"payload-model"}`, payload.Input)
 	require.Equal(t, `{"content":"hello"}`, payload.Output)
-	require.True(t, payload.Stream)
-	require.False(t, payload.InputTruncated)
-	require.False(t, payload.OutputTruncated)
+	require.True(t, payload.IsStream)
+	require.Equal(t, int64(len(`{"model":"payload-model"}`)), payload.InputBytes)
+	require.False(t, payload.InputBytes > int64(len(payload.Input)))
 
-	// A duplicate request id keeps the first stored body.
-	require.NoError(t, e.llm.SaveUsagePayload("req_payload_1", "replacement", "replacement", false))
-	var kept model.UsagePayload
-	require.NoError(t, e.db.Where("request_id = ?", "req_payload_1").First(&kept).Error)
-	require.Equal(t, `{"model":"payload-model"}`, kept.Input)
-
-	// Only staff can read prompt and completion content.
-	_, err = e.llm.UsagePayload(alice, logged.ID)
+	// Staff can read prompt and completion content; other users cannot read
+	// someone else's call, but the owner sees their own personal call.
+	_, err = e.llm.UsagePayload(alice, payload.ID)
 	requireCode(t, err, "forbidden")
-	detail, err := e.llm.UsagePayload(e.platformAdmin, logged.ID)
+	detail, err := e.llm.UsagePayload(e.platformAdmin, payload.ID)
 	require.NoError(t, err)
-	require.Equal(t, "req_payload_1", detail.RequestID)
+	require.Equal(t, "req_payload_2", detail.RequestID)
 	require.Equal(t, `{"content":"hello"}`, detail.Output)
-	_, err = e.llm.UsagePayload(e.platformAdmin, logged.ID+1000)
+	require.True(t, detail.Stream)
+	_, err = e.llm.UsagePayload(e.platformAdmin, payload.ID+1000)
 	requireCode(t, err, "not_found")
 
 	// A row without a stored body reports a clear, non-secret error.
@@ -3063,13 +3061,13 @@ func TestUsagePayloadStorageAndAccess(t *testing.T) {
 	_, err = e.llm.UsagePayload(e.platformAdmin, noPayload.ID)
 	requireCode(t, err, "payload_not_found")
 
-	// The staff usage list marks rows whose payload can be opened; the
-	// personal list never advertises a detail affordance.
+	// The staff usage list marks rows whose payload can be opened; a personal
+	// account sees the same affordance on its own calls.
 	views, _, err := e.llm.AdminUsage(e.platformAdmin, "", 0, 0, 1, 100)
 	require.NoError(t, err)
 	var listed *service.UsageView
 	for i := range views {
-		if views[i].RequestID == "req_payload_1" {
+		if views[i].RequestID == "req_payload_2" {
 			listed = &views[i]
 		}
 	}
@@ -3078,27 +3076,51 @@ func TestUsagePayloadStorageAndAccess(t *testing.T) {
 	require.Equal(t, "Payload channel", listed.ChannelName)
 	require.Equal(t, "openai", listed.ChannelProvider)
 
-	// Oversized bodies are bounded and flagged instead of failing the insert.
+	// Oversized bodies are bounded on the row instead of failing the insert.
 	oversized := strings.Repeat("x", (4<<20)+64)
-	require.NoError(t, e.llm.SaveUsagePayload("req_truncated", oversized, "out", false))
-	var truncated model.UsagePayload
+	require.NoError(t, e.llm.SettleCharge(token, plan, &item, service.ChatUsage{PromptTokens: 1}, service.CallTrace{
+		RequestID: "req_truncated", Input: oversized, Output: "out",
+	}))
+	var truncated model.UsageLog
 	require.NoError(t, e.db.Where("request_id = ?", "req_truncated").First(&truncated).Error)
-	require.True(t, truncated.InputTruncated)
-	require.Equal(t, len(oversized), truncated.InputBytes)
+	require.Equal(t, int64(len(oversized)), truncated.InputBytes)
 	require.LessOrEqual(t, len(truncated.Input), 4<<20)
+	detail, err = e.llm.UsagePayload(e.platformAdmin, truncated.ID)
+	require.NoError(t, err)
+	require.True(t, detail.InputTruncated)
+	require.Equal(t, len(oversized), detail.InputBytes)
 
-	// Disabling storage stops new payloads immediately but leaves old rows.
+	// Disabling storage stops new bodies immediately and hides the detail
+	// view, even for rows that already carry bodies; the row keeps them so
+	// re-enabling the setting brings the detail back.
 	_, err = e.settings.Update(e.platformAdmin, service.SettingsInput{
 		DefaultMaxOrgs: 3, TrialDailyLimit: 100, TrialRPM: 30, StoreRequestPayloads: false,
 	}, testMeta)
 	require.NoError(t, err)
 	require.False(t, e.llm.RequestPayloadStorageEnabled())
-	require.NoError(t, e.llm.SaveUsagePayload("req_after_disable", "in", "out", false))
-	var afterCount int64
-	require.NoError(t, e.db.Model(&model.UsagePayload{}).Where("request_id = ?", "req_after_disable").Count(&afterCount).Error)
-	require.Zero(t, afterCount)
-	_, err = e.llm.UsagePayload(e.platformAdmin, logged.ID)
-	require.NoError(t, err, "existing payloads remain readable after the setting is turned off")
+	require.NoError(t, e.llm.SettleCharge(token, plan, &item, service.ChatUsage{PromptTokens: 1}, service.CallTrace{
+		RequestID: "req_after_disable", Input: "in", Output: "out",
+	}))
+	var afterRow model.UsageLog
+	require.NoError(t, e.db.Where("request_id = ?", "req_after_disable").First(&afterRow).Error)
+	require.Empty(t, afterRow.Input)
+	_, err = e.llm.UsagePayload(e.platformAdmin, payload.ID)
+	// Bodies stay hidden while storage is disabled.
+	requireCode(t, err, "payload_not_found")
+	views, _, err = e.llm.AdminUsage(e.platformAdmin, "", 0, 0, 1, 100)
+	require.NoError(t, err)
+	for i := range views {
+		if views[i].RequestID == "req_payload_2" {
+			require.False(t, views[i].HasPayload, "no detail affordance while storage is disabled")
+		}
+	}
+	_, err = e.settings.Update(e.platformAdmin, service.SettingsInput{
+		DefaultMaxOrgs: 3, TrialDailyLimit: 100, TrialRPM: 30, StoreRequestPayloads: true,
+	}, testMeta)
+	require.NoError(t, err)
+	detail, err = e.llm.UsagePayload(e.platformAdmin, payload.ID)
+	require.NoError(t, err, "re-enabling storage reveals the kept bodies again")
+	require.Equal(t, `{"content":"hello"}`, detail.Output)
 }
 
 // The gateway forwards the client's output budget instead of the old 512/2048

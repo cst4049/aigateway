@@ -209,7 +209,7 @@ func (s *Service) PersonalUsage(actor *model.User, modelName string, page, pageS
 		return nil, 0, common.ErrAdminPersonal
 	}
 	query := s.logQuery().Where("user_id = ? AND organization_id = 0", actor.ID)
-	return s.usageList(query, modelName, page, pageSize, false)
+	return s.usageList(query, modelName, page, pageSize)
 }
 
 // OrgUsage lists calls billed inside one organization. Managers see the whole
@@ -231,7 +231,7 @@ func (s *Service) OrgUsage(userID, orgID int64, modelName string, page, pageSize
 	default:
 		query = query.Where("user_id = ?", userID)
 	}
-	return s.usageList(query, modelName, page, pageSize, false)
+	return s.usageList(query, modelName, page, pageSize)
 }
 
 // OrgMemberUsage lists the caller's own calls inside one organization. It is
@@ -242,7 +242,7 @@ func (s *Service) OrgMemberUsage(userID, orgID int64, modelName string, page, pa
 		return nil, 0, err
 	}
 	query := s.logQuery().Where("organization_id = ? AND user_id = ?", orgID, userID)
-	return s.usageList(query, modelName, page, pageSize, false)
+	return s.usageList(query, modelName, page, pageSize)
 }
 
 // AdminUsage lists calls across the platform with optional owner filters.
@@ -257,10 +257,10 @@ func (s *Service) AdminUsage(actor *model.User, modelName string, orgID, userID 
 	if userID > 0 {
 		query = query.Where("user_id = ?", userID)
 	}
-	return s.usageList(query, modelName, page, pageSize, true)
+	return s.usageList(query, modelName, page, pageSize)
 }
 
-func (s *Service) usageList(query *gorm.DB, modelName string, page, pageSize int, withPayload bool) ([]UsageView, int64, error) {
+func (s *Service) usageList(query *gorm.DB, modelName string, page, pageSize int) ([]UsageView, int64, error) {
 	if term := strings.TrimSpace(modelName); term != "" {
 		// Match the requested alias as well as the serving model, so a smart
 		// route's calls stay findable by the name the caller sent. LOWER keeps
@@ -281,7 +281,7 @@ func (s *Service) usageList(query *gorm.DB, modelName string, page, pageSize int
 	if pageSize > 100 {
 		pageSize = 100
 	}
-	views, err := s.usageViews(query.Offset((page-1)*pageSize), pageSize, withPayload)
+	views, err := s.usageViews(query.Offset((page-1)*pageSize), pageSize)
 	if err != nil {
 		return nil, 0, err
 	}

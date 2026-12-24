@@ -60,6 +60,12 @@ const usageLogsDDL = `CREATE TABLE IF NOT EXISTS usage_logs (
 	is_stream Bool,
 	client_ip String,
 	user_agent String,
+	-- Recorded bodies dominate the row size, so they get a stronger codec
+	-- than the default LZ4; compression and decompression stay server-side.
+	input String CODEC(ZSTD(3)),
+	output String CODEC(ZSTD(3)),
+	input_bytes Int64,
+	output_bytes Int64,
 	created_at DateTime64(3, 'UTC')
 ) ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(created_at)
@@ -91,6 +97,10 @@ func openClickHouse(dsn string, opts Options) (*Store, error) {
 		usageLogsDDL,
 		"ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS e2_e_millis Int64 AFTER cache_write_tokens",
 		"ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS routing_chain String AFTER routing_attempts",
+		"ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS input String CODEC(ZSTD(3)) AFTER user_agent",
+		"ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS output String CODEC(ZSTD(3)) AFTER input",
+		"ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS input_bytes Int64 AFTER output",
+		"ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS output_bytes Int64 AFTER input_bytes",
 		"ALTER TABLE usage_logs DROP COLUMN IF EXISTS e2e_millis",
 	} {
 		if err := gdb.Exec(statement).Error; err != nil {
@@ -116,7 +126,8 @@ var usageLogColumns = []string{
 	"latency_millis", "ttft_millis", "tpot_millis", "e2_e_millis",
 	"cache_hit_tokens", "cache_write_tokens", "cost_micros", "charged_micros",
 	"billing_source", "status", "error_code", "http_status", "upstream_status",
-	"is_stream", "client_ip", "user_agent", "created_at",
+	"is_stream", "client_ip", "user_agent", "input", "output", "input_bytes",
+	"output_bytes", "created_at",
 }
 
 func usageLogValues(entry *model.UsageLog) []any {
@@ -134,7 +145,8 @@ func usageLogValues(entry *model.UsageLog) []any {
 		entry.CacheHitTokens, entry.CacheWriteTokens, entry.CostMicros,
 		entry.ChargedMicros, entry.BillingSource, entry.Status, entry.ErrorCode,
 		entry.HTTPStatus, entry.UpstreamStatus, entry.IsStream, entry.ClientIP,
-		entry.UserAgent, entry.CreatedAt,
+		entry.UserAgent, entry.Input, entry.Output, entry.InputBytes,
+		entry.OutputBytes, entry.CreatedAt,
 	}
 }
 

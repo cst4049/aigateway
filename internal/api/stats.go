@@ -73,9 +73,10 @@ func (a *App) handleAdminUsage(c *gin.Context) {
 	respondList(c, views, total, page, pageSize)
 }
 
-// handleAdminUsagePayload returns the stored input and output of one call.
-// Only staff accounts can reach this route, and the service rechecks the role.
-func (a *App) handleAdminUsagePayload(c *gin.Context) {
+// handleUsagePayload returns the input and output recorded on one call. The
+// route is mounted for staff and for the personal call log; the service
+// rechecks that the caller may read the row.
+func (a *App) handleUsagePayload(c *gin.Context) {
 	usageID, ok := pathID(c, "usageId")
 	if !ok {
 		return

@@ -81,6 +81,11 @@ type CallTrace struct {
 	// ran. It is stored as JSON on the usage log so the detail view can show
 	// retries and fallbacks separately from the summary counts.
 	Attempts []CallAttempt
+	// Input and Output carry the recorded request and response bodies. They
+	// land on the usage log row only while request content storage is
+	// enabled, and are served through the detail endpoints.
+	Input  string
+	Output string
 }
 
 // CallAttempt is one leg of a routed call as stored in a usage log's
@@ -161,7 +166,7 @@ type UsageView struct {
 	CreatedAt         time.Time `json:"created_at"`
 }
 
-// UsagePayloadView is the administrator-only detail of one stored call body.
+// UsagePayloadView is the detail of one stored call body.
 type UsagePayloadView struct {
 	RequestID       string    `json:"request_id"`
 	Input           string    `json:"input"`
@@ -723,6 +728,15 @@ func (s *Service) usageLogEntry(token *model.APIToken, plan *ChargePlan, item *m
 			entry.ChannelProvider = common.TruncateRunes(channel.Provider, 32)
 		}
 	}
+	// Request bodies ride on the log row itself and persist only while the
+	// administrator keeps content storage enabled; the API layer always
+	// attaches them and this gate decides whether they are kept.
+	if s.RequestPayloadStorageEnabled() && (trace.Input != "" || trace.Output != "") {
+		entry.Input, _ = truncateStoredText(trace.Input, maxStoredPayloadBytes)
+		entry.InputBytes = int64(len(trace.Input))
+		entry.Output, _ = truncateStoredText(trace.Output, maxStoredPayloadBytes)
+		entry.OutputBytes = int64(len(trace.Output))
+	}
 	return entry
 }
 
@@ -764,48 +778,53 @@ func (s *Service) RequestPayloadStorageEnabled() bool {
 	return s.settings != nil && s.settings.StoreRequestPayloads()
 }
 
-// SaveUsagePayload stores one call body under its request id. It is a no-op
-// when request content storage is disabled, so disabling the setting also
-// stops payload writes immediately. A duplicate request id keeps the first
-// row: each gateway request id is unique in normal operation.
-func (s *Service) SaveUsagePayload(requestID, input, output string, stream bool) error {
-	requestID = common.TruncateRunes(strings.TrimSpace(requestID), 64)
-	if requestID == "" || !s.RequestPayloadStorageEnabled() {
-		return nil
-	}
-	storedInput, inputTruncated := truncateStoredText(input, maxStoredPayloadBytes)
-	storedOutput, outputTruncated := truncateStoredText(output, maxStoredPayloadBytes)
-	payload := model.UsagePayload{
-		RequestID:       requestID,
-		Input:           storedInput,
-		Output:          storedOutput,
-		InputBytes:      len(input),
-		OutputBytes:     len(output),
-		InputTruncated:  inputTruncated,
-		OutputTruncated: outputTruncated,
-		Stream:          stream,
-	}
-	return s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&payload).Error
-}
-
-// UsagePayload returns the stored input/output for one usage row. Only platform
-// staff (operators and administrators) may read prompt or completion content.
+// UsagePayload returns the input/output recorded on one usage row. Staff
+// accounts may read any call; personal accounts only their own personal-space
+// calls. Bodies stay hidden while content storage is disabled, so turning the
+// setting off also blanks the detail view immediately.
 func (s *Service) UsagePayload(actor *model.User, usageID int64) (*UsagePayloadView, error) {
-	if actor == nil || !actor.IsStaff() {
+	if actor == nil {
 		return nil, common.ErrForbidden
 	}
+	if !s.RequestPayloadStorageEnabled() {
+		return nil, common.ErrPayloadUnavailable
+	}
 	var entry model.UsageLog
-	if err := s.logs.DB().Select("id", "request_id").First(&entry, usageID).Error; err != nil {
+	if err := s.logs.DB().Select("id", "request_id", "user_id", "organization_id", "is_stream", "created_at", "input", "output", "input_bytes", "output_bytes").
+		First(&entry, usageID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, common.ErrNotFound
 		}
 		return nil, err
 	}
-	if entry.RequestID == "" {
+	if !actor.IsStaff() && (entry.UserID != actor.ID || entry.OrganizationID != 0) {
+		return nil, common.ErrForbidden
+	}
+	if entry.Input == "" && entry.Output == "" {
+		// Rows recorded before the bodies moved onto the log keep them in the
+		// separate payload table.
+		return s.legacyUsagePayload(entry.RequestID)
+	}
+	return &UsagePayloadView{
+		RequestID:       entry.RequestID,
+		Input:           entry.Input,
+		Output:          entry.Output,
+		InputBytes:      int(entry.InputBytes),
+		OutputBytes:     int(entry.OutputBytes),
+		InputTruncated:  entry.InputBytes > int64(len(entry.Input)),
+		OutputTruncated: entry.OutputBytes > int64(len(entry.Output)),
+		Stream:          entry.IsStream,
+		CreatedAt:       entry.CreatedAt,
+	}, nil
+}
+
+// legacyUsagePayload reads a call body from the old usage_payloads table.
+func (s *Service) legacyUsagePayload(requestID string) (*UsagePayloadView, error) {
+	if requestID == "" {
 		return nil, common.ErrPayloadUnavailable
 	}
 	var payload model.UsagePayload
-	if err := s.db.Where("request_id = ?", entry.RequestID).First(&payload).Error; err != nil {
+	if err := s.db.Where("request_id = ?", requestID).First(&payload).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, common.ErrPayloadUnavailable
 		}
@@ -879,14 +898,14 @@ func (s *Service) Wallet(userID int64) (*WalletView, error) {
 	if user.IsStaff() {
 		return nil, common.ErrAdminPersonal
 	}
-	usage, err := s.usageViews(s.logQuery().Where("user_id = ? AND organization_id = 0", userID), usagePageSize, false)
+	usage, err := s.usageViews(s.logQuery().Where("user_id = ? AND organization_id = 0", userID), usagePageSize)
 	if err != nil {
 		return nil, err
 	}
 	return &WalletView{BalanceMicros: user.BalanceMicros, Currency: "CNY", Usage: usage}, nil
 }
 
-func (s *Service) usageViews(query *gorm.DB, limit int, withPayload bool) ([]UsageView, error) {
+func (s *Service) usageViews(query *gorm.DB, limit int) ([]UsageView, error) {
 	var logs []model.UsageLog
 	if err := query.Order("id DESC").Limit(limit).Find(&logs).Error; err != nil {
 		return nil, err
@@ -925,7 +944,9 @@ func (s *Service) usageViews(query *gorm.DB, limit int, withPayload bool) ([]Usa
 				ids = append(ids, log.UserID)
 			}
 		}
-		if withPayload && log.RequestID != "" {
+		// Rows that already carry their bodies need no payload-table lookup;
+		// the request ids collected here serve the legacy rows only.
+		if log.RequestID != "" && log.Input == "" && log.Output == "" {
 			requestIDs = append(requestIDs, log.RequestID)
 		}
 	}
@@ -1013,7 +1034,11 @@ func (s *Service) usageViews(query *gorm.DB, limit int, withPayload bool) ([]Usa
 		if provider == "" {
 			provider = providers[log.ChannelID]
 		}
-		_, hasPayload := storedPayloads[log.RequestID]
+		_, legacyPayload := storedPayloads[log.RequestID]
+		// While content storage is disabled no detail view may offer the
+		// bodies, so the affordance disappears from every list too.
+		hasPayload := s.RequestPayloadStorageEnabled() &&
+			(log.Input != "" || log.Output != "" || legacyPayload)
 		views = append(views, UsageView{
 			ID:                log.ID,
 			RequestID:         log.RequestID,
@@ -1139,7 +1164,7 @@ func (s *Service) OrgQuota(userID, orgID int64) (*OrgQuotaView, error) {
 	default:
 		usageQuery = usageQuery.Where("user_id = ?", userID)
 	}
-	usage, err := s.usageViews(usageQuery, usagePageSize, false)
+	usage, err := s.usageViews(usageQuery, usagePageSize)
 	if err != nil {
 		return nil, err
 	}
