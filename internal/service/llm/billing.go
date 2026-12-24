@@ -1565,12 +1565,14 @@ func routingChainJSON(attempts []CallAttempt) string {
 // parseRoutingChain decodes the stored chain back into the view shape; older
 // rows and storage engines without the column return nil.
 func parseRoutingChain(raw string) []CallAttempt {
+	// An empty slice marshals to [] instead of null, so clients can iterate
+	// the field without a null check.
 	if strings.TrimSpace(raw) == "" {
-		return nil
+		return []CallAttempt{}
 	}
 	var attempts []CallAttempt
 	if err := json.Unmarshal([]byte(raw), &attempts); err != nil {
-		return nil
+		return []CallAttempt{}
 	}
 	return attempts
 }

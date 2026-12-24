@@ -202,8 +202,8 @@ export function AdminUsagePage() {
 
             {/* Only calls that actually fell back or retried carry a chain;
                 a first-try success is not a fallback. */}
-            {(chain.data?.routing_chain.length ?? 0) > 1 ? (
-              <RoutingChainPanel attempts={chain.data!.routing_chain} />
+            {(chain.data?.routing_chain?.length ?? 0) > 1 ? (
+              <RoutingChainPanel attempts={chain.data!.routing_chain ?? []} />
             ) : null}
 
             {selected.has_payload ? (
