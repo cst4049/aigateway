@@ -36,6 +36,7 @@ const usageLogsDDL = `CREATE TABLE IF NOT EXISTS usage_logs (
 	model_display_name String,
 	requested_model String,
 	routing_attempts Int32,
+	routing_chain String,
 	channel_id Int64,
 	channel_name String,
 	channel_provider String,
@@ -89,6 +90,7 @@ func openClickHouse(dsn string, opts Options) (*Store, error) {
 	for _, statement := range []string{
 		usageLogsDDL,
 		"ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS e2_e_millis Int64 AFTER cache_write_tokens",
+		"ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS routing_chain String AFTER routing_attempts",
 		"ALTER TABLE usage_logs DROP COLUMN IF EXISTS e2e_millis",
 	} {
 		if err := gdb.Exec(statement).Error; err != nil {
@@ -108,7 +110,8 @@ var usageLogColumns = []string{
 	"organization_name", "caller_username", "caller_user_display", "unit_id",
 	"unit_code", "unit_name", "token_id", "token_name", "token_prefix",
 	"model_id", "model_name", "model_display_name", "requested_model",
-	"routing_attempts", "channel_id", "channel_name", "channel_provider",
+	"routing_attempts", "routing_chain", "channel_id", "channel_name",
+	"channel_provider",
 	"prompt_tokens", "completion_tokens", "image_count", "duration_millis",
 	"latency_millis", "ttft_millis", "tpot_millis", "e2_e_millis",
 	"cache_hit_tokens", "cache_write_tokens", "cost_micros", "charged_micros",
@@ -123,8 +126,9 @@ func usageLogValues(entry *model.UsageLog) []any {
 		entry.CallerUserDisplay, entry.UnitID, entry.UnitCode, entry.UnitName,
 		entry.TokenID, entry.TokenName, entry.TokenPrefix, entry.ModelID,
 		entry.ModelName, entry.ModelDisplayName, entry.RequestedModel,
-		entry.RoutingAttempts, entry.ChannelID, entry.ChannelName,
-		entry.ChannelProvider, entry.PromptTokens, entry.CompletionTokens,
+		entry.RoutingAttempts, entry.RoutingChain, entry.ChannelID,
+		entry.ChannelName, entry.ChannelProvider, entry.PromptTokens,
+		entry.CompletionTokens,
 		entry.ImageCount, entry.DurationMillis, entry.LatencyMillis,
 		entry.TTFTMillis, entry.TPOTMillis, entry.E2EMillis,
 		entry.CacheHitTokens, entry.CacheWriteTokens, entry.CostMicros,

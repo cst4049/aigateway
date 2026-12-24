@@ -33,10 +33,10 @@ import { OrgMemberTokensPage } from '@/routes/org/me-tokens'
 import { OrgMemberChatPage } from '@/routes/org/me-chat'
 import { OrgMemberUsagePage } from '@/routes/org/me-usage'
 import { PersonalTokensPage } from '@/routes/personal/tokens'
-import { PersonalBYOKPage } from '@/routes/personal/byok'
 import { PersonalTrafficPage } from '@/routes/personal/traffic'
 import { PersonalTrialPage } from '@/routes/personal/trial'
 import { PersonalWalletPage } from '@/routes/personal/wallet'
+import { PersonalBYOKPage } from '@/routes/personal/byok'
 import { PersonalUsagePage } from '@/routes/personal/usage'
 import { SystemAnnouncementsPage } from '@/routes/system-announcements'
 import { NotificationsPage } from '@/routes/notifications'
@@ -613,8 +613,8 @@ const routeTree = rootRoute.addChildren([
       personalTokensRoute,
       personalTrafficRoute,
       personalTrialRoute,
-      personalWalletRoute,
       personalByokRoute,
+      personalWalletRoute,
       personalUsageRoute,
       notificationsRoute,
       alertsRoute,

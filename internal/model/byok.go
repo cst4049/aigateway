@@ -2,30 +2,6 @@ package model
 
 import "time"
 
-const (
-	// BYOKStrategyPriority is the default strategy: relays with the highest
-	// priority number are tried first and weight breaks ties.
-	BYOKStrategyPriority = ModelRoutingPriority
-	// BYOKStrategyWeight picks relays in proportion to their configured weights.
-	BYOKStrategyWeight = ModelRoutingWeight
-	// BYOKStrategyRoundRobin rotates between relays in name order.
-	BYOKStrategyRoundRobin = ModelRoutingRoundRobin
-	// BYOKStrategyStability prefers the relay with the best recent success rate.
-	BYOKStrategyStability = ModelRoutingStability
-	// BYOKStrategyWeighted is accepted as an alias for weight.
-	BYOKStrategyWeighted = "weighted"
-)
-
-// IsBYOKStrategy reports whether a scheduling strategy is supported.
-func IsBYOKStrategy(strategy string) bool {
-	switch strategy {
-	case BYOKStrategyPriority, BYOKStrategyWeight, BYOKStrategyRoundRobin, BYOKStrategyStability, BYOKStrategyWeighted:
-		return true
-	default:
-		return false
-	}
-}
-
 // BYOKRoute is one personal BYOK upstream relay (name, provider, base URL,
 // credential and enabled state). Its models live in BYOKModel rows.
 type BYOKRoute struct {
@@ -73,37 +49,4 @@ type BYOKModel struct {
 
 func (BYOKModel) TableName() string {
 	return "byok_models"
-}
-
-// BYOKSetting is the personal user's single BYOK scheduling record. It selects
-// how selected relays are ordered, whether BYOK routing is active at all, and
-// whether unavailable BYOK calls fall back to the mapped platform model. All
-// unavailable calls fall back to the platform by default.
-type BYOKSetting struct {
-	UserID             int64     `json:"user_id" gorm:"primaryKey;autoIncrement:false"`
-	Strategy           string    `json:"strategy" gorm:"size:16;not null;default:'priority'"`
-	Enabled            bool      `json:"enabled" gorm:"not null;default:true"`
-	FallbackToPlatform bool      `json:"fallback_to_platform" gorm:"not null;default:true"`
-	UpdatedAt          time.Time `json:"updated_at"`
-}
-
-func (BYOKSetting) TableName() string {
-	return "byok_settings"
-}
-
-// BYOKSettingTarget is one relay selected by a user's BYOK scheduling record.
-// Lower Priority is tried first and Weight selects between relays for the
-// weighted strategy, mirroring smart route targets.
-type BYOKSettingTarget struct {
-	ID        int64     `json:"id" gorm:"primaryKey;autoIncrement"`
-	UserID    int64     `json:"user_id" gorm:"not null;index;uniqueIndex:idx_byok_setting_target,priority:1"`
-	BYOKID    int64     `json:"byok_id" gorm:"column:byok_id;not null;index;uniqueIndex:idx_byok_setting_target,priority:2"`
-	Priority  int       `json:"priority" gorm:"not null;default:0"`
-	Weight    int       `json:"weight" gorm:"not null;default:100"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
-
-func (BYOKSettingTarget) TableName() string {
-	return "byok_setting_targets"
 }

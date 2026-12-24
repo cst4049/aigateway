@@ -14,14 +14,13 @@ type (
 	BYOKMatch              = llm.BYOKMatch
 	BYOKModelView          = llm.BYOKModelView
 	BYOKRouteInput         = llm.BYOKRouteInput
-	BYOKSettingsInput      = llm.BYOKSettingsInput
-	BYOKSettingTargetInput = llm.BYOKSettingTargetInput
 	BYOKModelInput         = llm.BYOKModelInput
 	BYOKRouteView          = llm.BYOKRouteView
 	BYOKView               = llm.BYOKView
 	AdminTrafficView       = llm.AdminTrafficView
 	AdminWalletRecordView  = llm.AdminWalletRecordView
 	CallTrace              = llm.CallTrace
+	CallAttempt            = llm.CallAttempt
 	CatalogModelView       = llm.CatalogModelView
 	CatalogRouteTargetView = llm.CatalogRouteTargetView
 	CatalogRouteView       = llm.CatalogRouteView

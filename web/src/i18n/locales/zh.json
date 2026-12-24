@@ -2297,5 +2297,17 @@
   "This API key cannot call any available platform model, smart route or BYOK model. Choose another key.": "该 API 密钥无法调用任何可用的平台模型、智能路由或 BYOK 模型。请选择其他密钥。",
   "Requests for this model try your selected BYOK relays first.": "该模型的请求会优先尝试你已选中的 BYOK 中转。",
   "BYOK calls are recorded at no platform charge. When no relay is available and fallback is allowed, the mapped platform model uses normal platform billing.": "BYOK 调用会记录在调用日志中且不收取平台费用。当没有可用的中转且允许回退时，映射的平台模型会按正常平台规则计费。",
-  "The BYOK price is recorded as the reference cost in call logs. BYOK calls never deduct from the platform balance.": "BYOK 价格仅作为参考费用记录在调用日志中，BYOK 调用永远不会扣除平台余额。"
+  "The BYOK price is recorded as the reference cost in call logs. BYOK calls never deduct from the platform balance.": "BYOK 价格仅作为参考费用记录在调用日志中，BYOK 调用永远不会扣除平台余额。",
+  "Send requests for your own models through your provider keys. Relays are tried top to bottom in the order they were created; when none can serve the request, the mapped platform model answers and may be billed. Calls served by a custom relay are recorded in your call log at no platform charge.": "使用你自己的服务商密钥调用自定义模型。中转按创建顺序从上到下依次尝试；当所有中转都无法处理请求时，由映射的平台模型响应，此时可能产生平台费用。由自定义中转处理的调用会记录在你的调用日志中，不收取平台费用。",
+  "Requests for the listed models use this relay before platform models. Relays are tried in the order they were created, and the mapped platform model takes over when every relay fails.": "列表中的模型请求会优先使用该中转而非平台模型。中转按创建顺序依次尝试，当所有中转都失败时，由映射的平台模型接管调用。",
+  "Switch platform model services on or off for every personal account.": "控制所有个人账号是否可以使用对应平台模型服务。",
+  "Custom relays (BYOK)": "自定义中转（BYOK）",
+  "When enabled, personal accounts manage custom relays from the BYOK entry in the account menu. When disabled, the entry is hidden, BYOK models disappear from the model pickers, and every request is served by platform models.": "开启后，个人账号可通过头像菜单中的 BYOK 入口管理自定义中转。关闭后，该入口隐藏，BYOK 模型不再出现在模型选择器中，所有请求都由平台模型处理。",
+  "Routing chain": "调用链路",
+  "Retried after rate limit": "被限流后重试",
+  "Fallback retry": "回退重试",
+  "Rate limited": "已被限流",
+  "{{count}} ms": "{{count}} 毫秒",
+  "BYOK is not available": "BYOK 暂不可用",
+  "Custom relays are turned off for this platform. Contact an operations administrator if you need them.": "平台已关闭自定义中转（BYOK）功能。如需使用，请联系运营管理员。"
 }

@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"strings"
@@ -75,53 +76,89 @@ type CallTrace struct {
 	// RoutingAttempts is how many candidate models were tried; zero records as
 	// one so direct calls and older callers stay consistent.
 	RoutingAttempts int
+	// Attempts is the per-attempt call chain behind RoutingAttempts: every
+	// relay that was tried, in order, plus the platform fallback leg when one
+	// ran. It is stored as JSON on the usage log so the detail view can show
+	// retries and fallbacks separately from the summary counts.
+	Attempts []CallAttempt
 }
 
+// CallAttempt is one leg of a routed call. Stage distinguishes a personal
+// BYOK relay attempt from the platform fallback; Status is success, error or
+// rate_limited for a relay skipped by its BYOK RPM/TPM budget.
+type CallAttempt struct {
+	Stage         string `json:"stage"`
+	Name          string `json:"name"`
+	Provider      string `json:"provider,omitempty"`
+	Status        string `json:"status"`
+	ErrorCode     string `json:"error_code,omitempty"`
+	LatencyMillis int64  `json:"latency_millis,omitempty"`
+}
+
+const (
+	// AttemptStageBYOK marks a personal relay attempt.
+	AttemptStageBYOK = "byok"
+	// AttemptStagePlatform marks the platform fallback leg.
+	AttemptStagePlatform = "platform"
+
+	// AttemptStatusSuccess marks an attempt that served the call.
+	AttemptStatusSuccess = "success"
+	// AttemptStatusError marks a failed attempt.
+	AttemptStatusError = "error"
+	// AttemptStatusRateLimited marks a relay skipped by its BYOK rate budget.
+	AttemptStatusRateLimited = "rate_limited"
+)
+
+// maxRoutingChainChars bounds the JSON stored on one usage log row; the chain
+// is diagnostic data and must not grow without bound.
+const maxRoutingChainChars = 8192
+
 type UsageView struct {
-	ID                int64     `json:"id"`
-	RequestID         string    `json:"request_id"`
-	UpstreamRequestID string    `json:"upstream_request_id,omitempty"`
-	UserID            int64     `json:"user_id"`
-	Username          string    `json:"username,omitempty"`
-	CallerUsername    string    `json:"caller_username,omitempty"`
-	CallerDisplayName string    `json:"caller_display_name,omitempty"`
-	OrganizationID    int64     `json:"organization_id"`
-	OrganizationName  string    `json:"organization_name,omitempty"`
-	UnitID            int64     `json:"unit_id"`
-	UnitCode          string    `json:"unit_code,omitempty"`
-	UnitName          string    `json:"unit_name,omitempty"`
-	TokenID           int64     `json:"token_id"`
-	TokenName         string    `json:"token_name,omitempty"`
-	TokenPrefix       string    `json:"token_prefix,omitempty"`
-	ModelName         string    `json:"model_name"`
-	ModelDisplayName  string    `json:"model_display_name,omitempty"`
-	RequestedModel    string    `json:"requested_model,omitempty"`
-	RoutingAttempts   int       `json:"routing_attempts"`
-	ChannelID         int64     `json:"channel_id"`
-	ChannelName       string    `json:"channel_name,omitempty"`
-	ChannelProvider   string    `json:"channel_provider,omitempty"`
-	PromptTokens      int       `json:"prompt_tokens"`
-	CompletionTokens  int       `json:"completion_tokens"`
-	ImageCount        int       `json:"image_count"`
-	DurationMillis    int64     `json:"duration_millis"`
-	LatencyMillis     int64     `json:"latency_millis"`
-	TTFTMillis        int64     `json:"ttft_millis"`
-	TPOTMillis        float64   `json:"tpot_millis"`
-	E2EMillis         int64     `json:"e2e_millis"`
-	CacheHitTokens    int       `json:"cache_hit_tokens"`
-	CacheWriteTokens  int       `json:"cache_write_tokens"`
-	CostMicros        int64     `json:"cost_micros"`
-	ChargedMicros     int64     `json:"charged_micros"`
-	BillingSource     string    `json:"billing_source"`
-	Status            string    `json:"status"`
-	ErrorCode         string    `json:"error_code,omitempty"`
-	HTTPStatus        int       `json:"http_status"`
-	UpstreamStatus    int       `json:"upstream_status"`
-	IsStream          bool      `json:"is_stream"`
-	ClientIP          string    `json:"client_ip,omitempty"`
-	UserAgent         string    `json:"user_agent,omitempty"`
-	HasPayload        bool      `json:"has_payload"`
-	CreatedAt         time.Time `json:"created_at"`
+	ID                int64         `json:"id"`
+	RequestID         string        `json:"request_id"`
+	UpstreamRequestID string        `json:"upstream_request_id,omitempty"`
+	UserID            int64         `json:"user_id"`
+	Username          string        `json:"username,omitempty"`
+	CallerUsername    string        `json:"caller_username,omitempty"`
+	CallerDisplayName string        `json:"caller_display_name,omitempty"`
+	OrganizationID    int64         `json:"organization_id"`
+	OrganizationName  string        `json:"organization_name,omitempty"`
+	UnitID            int64         `json:"unit_id"`
+	UnitCode          string        `json:"unit_code,omitempty"`
+	UnitName          string        `json:"unit_name,omitempty"`
+	TokenID           int64         `json:"token_id"`
+	TokenName         string        `json:"token_name,omitempty"`
+	TokenPrefix       string        `json:"token_prefix,omitempty"`
+	ModelName         string        `json:"model_name"`
+	ModelDisplayName  string        `json:"model_display_name,omitempty"`
+	RequestedModel    string        `json:"requested_model,omitempty"`
+	RoutingAttempts   int           `json:"routing_attempts"`
+	RoutingChain      []CallAttempt `json:"routing_chain,omitempty"`
+	ChannelID         int64         `json:"channel_id"`
+	ChannelName       string        `json:"channel_name,omitempty"`
+	ChannelProvider   string        `json:"channel_provider,omitempty"`
+	PromptTokens      int           `json:"prompt_tokens"`
+	CompletionTokens  int           `json:"completion_tokens"`
+	ImageCount        int           `json:"image_count"`
+	DurationMillis    int64         `json:"duration_millis"`
+	LatencyMillis     int64         `json:"latency_millis"`
+	TTFTMillis        int64         `json:"ttft_millis"`
+	TPOTMillis        float64       `json:"tpot_millis"`
+	E2EMillis         int64         `json:"e2e_millis"`
+	CacheHitTokens    int           `json:"cache_hit_tokens"`
+	CacheWriteTokens  int           `json:"cache_write_tokens"`
+	CostMicros        int64         `json:"cost_micros"`
+	ChargedMicros     int64         `json:"charged_micros"`
+	BillingSource     string        `json:"billing_source"`
+	Status            string        `json:"status"`
+	ErrorCode         string        `json:"error_code,omitempty"`
+	HTTPStatus        int           `json:"http_status"`
+	UpstreamStatus    int           `json:"upstream_status"`
+	IsStream          bool          `json:"is_stream"`
+	ClientIP          string        `json:"client_ip,omitempty"`
+	UserAgent         string        `json:"user_agent,omitempty"`
+	HasPayload        bool          `json:"has_payload"`
+	CreatedAt         time.Time     `json:"created_at"`
 }
 
 // UsagePayloadView is the administrator-only detail of one stored call body.
@@ -642,6 +679,7 @@ func (s *Service) usageLogEntry(token *model.APIToken, plan *ChargePlan, item *m
 		ModelDisplayName:  common.TruncateRunes(item.DisplayName, 64),
 		RequestedModel:    common.TruncateRunes(strings.TrimSpace(trace.RequestedModel), 128),
 		RoutingAttempts:   max(trace.RoutingAttempts, 1),
+		RoutingChain:      routingChainJSON(trace.Attempts),
 		ChannelID:         trace.ChannelID,
 		ChannelName:       common.TruncateRunes(trace.ChannelName, 64),
 		ChannelProvider:   common.TruncateRunes(trace.ChannelProvider, 32),
@@ -968,6 +1006,7 @@ func (s *Service) usageViews(query *gorm.DB, limit int, withPayload bool) ([]Usa
 			ModelDisplayName:  log.ModelDisplayName,
 			RequestedModel:    log.RequestedModel,
 			RoutingAttempts:   log.RoutingAttempts,
+			RoutingChain:      parseRoutingChain(log.RoutingChain),
 			ChannelID:         log.ChannelID,
 			ChannelName:       channelName,
 			ChannelProvider:   provider,
@@ -1453,4 +1492,33 @@ func validateAdjustment(amount int64) error {
 
 func truncateNote(note string) string {
 	return common.TruncateRunes(strings.TrimSpace(note), 200)
+}
+
+// routingChainJSON serializes the per-attempt chain for the usage log row.
+// An empty or over-long chain is dropped: the column is diagnostic only.
+func routingChainJSON(attempts []CallAttempt) string {
+	if len(attempts) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(attempts)
+	if err != nil {
+		return ""
+	}
+	if len(raw) > maxRoutingChainChars {
+		raw = raw[:maxRoutingChainChars]
+	}
+	return string(raw)
+}
+
+// parseRoutingChain decodes the stored chain back into the view shape; older
+// rows and storage engines without the column return nil.
+func parseRoutingChain(raw string) []CallAttempt {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var attempts []CallAttempt
+	if err := json.Unmarshal([]byte(raw), &attempts); err != nil {
+		return nil
+	}
+	return attempts
 }

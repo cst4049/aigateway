@@ -47,7 +47,6 @@ const (
 	MenuPersonalOrganizations     = settings.MenuPersonalOrganizations
 	MenuPersonalAlerts            = settings.MenuPersonalAlerts
 	MenuPersonalTrial             = settings.MenuPersonalTrial
-	MenuPersonalBYOK              = settings.MenuPersonalBYOK
 	MenuOrgOverview               = settings.MenuOrgOverview
 	MenuOrgQuota                  = settings.MenuOrgQuota
 	MenuOrgTraffic                = settings.MenuOrgTraffic

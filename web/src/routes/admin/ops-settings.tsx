@@ -16,6 +16,7 @@ const settingsSchema = z.object({
   trial_daily_limit: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-1000000').max(1000000, 'Use 1-1000000'),
   trial_rpm: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-6000').max(6000, 'Use 1-6000'),
   trial_require_login: z.boolean(),
+  byok_enabled: z.boolean(),
   store_request_payloads: z.boolean(),
   tenant_default_rpm: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-1000000').max(1000000, 'Use 1-1000000'),
   tenant_default_tpm: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-1000000000').max(1000000000, 'Use 1-1000000000'),
@@ -47,6 +48,7 @@ export function AdminOpsSettingsPage() {
       trial_daily_limit: 100,
       trial_rpm: 30,
       trial_require_login: false,
+      byok_enabled: true,
       store_request_payloads: false,
       tenant_default_rpm: 10000,
       tenant_default_tpm: 1000000,
@@ -66,6 +68,7 @@ export function AdminOpsSettingsPage() {
       trial_daily_limit: settings.data.trial_daily_limit,
       trial_rpm: settings.data.trial_rpm,
       trial_require_login: settings.data.trial_require_login,
+      byok_enabled: settings.data.byok_enabled,
       store_request_payloads: settings.data.store_request_payloads,
       tenant_default_rpm: settings.data.tenant_default_rpm,
       tenant_default_tpm: settings.data.tenant_default_tpm,
@@ -255,6 +258,26 @@ export function AdminOpsSettingsPage() {
               >
                 <Input id="ops-alert-memory" type="number" min={0} max={100} {...form.register('alert_memory_usage_percent', { setValueAs: number })} />
               </Field>
+            </div>
+          </CardBody>
+        </Card>
+
+        <Card className="xl:col-span-2">
+          <CardHeader
+            title={t('Model services')}
+            description={t('Switch platform model services on or off for every personal account.')}
+          />
+          <CardBody className="space-y-4">
+            <div className="rounded-lg border bg-muted/30 p-3">
+              <label className="flex items-start gap-3 text-sm">
+                <input type="checkbox" className="mt-0.5 size-4 rounded border" {...form.register('byok_enabled')} />
+                <span>
+                  <span className="font-medium">{t('Custom relays (BYOK)')}</span>
+                  <span className="mt-1 block text-xs text-muted-foreground">
+                    {t('When enabled, personal accounts manage custom relays from the BYOK entry in the account menu. When disabled, the entry is hidden, BYOK models disappear from the model pickers, and every request is served by platform models.')}
+                  </span>
+                </span>
+              </label>
             </div>
           </CardBody>
         </Card>

@@ -34,6 +34,11 @@ const (
 	// in usage_payloads. It is deliberately off by default because prompts and
 	// completions may contain sensitive user content.
 	settingStoreRequestPayloads = "store_request_payloads"
+	// settingBYOKEnabled turns personal BYOK relays on or off for the whole
+	// platform. It is on by default so an upgrade keeps the feature working;
+	// when off, personal model names route to the platform as before and the
+	// wallet page hides the relay manager.
+	settingBYOKEnabled = "byok_enabled"
 	// Monitoring intervals control how often the channel health probes and the
 	// host/container resource sampler run. They are editable at runtime so a
 	// deployment can trade freshness for probe traffic without a restart.
@@ -125,6 +130,7 @@ type SettingsView struct {
 	TrialRPM             int   `json:"trial_rpm"`
 	TrialRequireLogin    bool  `json:"trial_require_login"`
 	StoreRequestPayloads bool  `json:"store_request_payloads"`
+	BYOKEnabled          bool  `json:"byok_enabled"`
 	TenantDefaultRPM     int   `json:"tenant_default_rpm"`
 	TenantDefaultTPM     int   `json:"tenant_default_tpm"`
 	UserDefaultRPM       int   `json:"user_default_rpm"`
@@ -155,6 +161,7 @@ type SettingsInput struct {
 	TrialRPM             int
 	TrialRequireLogin    bool
 	StoreRequestPayloads bool
+	BYOKEnabled          bool
 	// A zero traffic default keeps the current value, so callers written
 	// before traffic control existed do not reset it.
 	TenantDefaultRPM int
@@ -286,6 +293,7 @@ func New(db *gorm.DB, audit *common.AuditService, maxOrgs, trialDailyLimit, tria
 			TrialRPM:             trialRPM,
 			TrialRequireLogin:    false,
 			StoreRequestPayloads: storeRequestPayloads,
+			BYOKEnabled:          true,
 			TenantDefaultRPM:     defaultTenantRPM,
 			TenantDefaultTPM:     defaultTenantTPM,
 			UserDefaultRPM:       defaultUserRPM,
@@ -353,6 +361,14 @@ func (s *Service) apply(key, value string, roleMenuVersion int) {
 			return
 		}
 		s.values.StoreRequestPayloads = parsed
+		return
+	case settingBYOKEnabled:
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			log.Printf("ignore invalid system setting %s=%q", key, value)
+			return
+		}
+		s.values.BYOKEnabled = parsed
 		return
 	case settingBrandingNameZh:
 		if name := strings.TrimSpace(value); utf8.RuneCountInString(name) <= maxBrandingNameRunes {
@@ -562,6 +578,11 @@ func (s *Service) StoreRequestPayloads() bool {
 	return s.View().StoreRequestPayloads
 }
 
+// BYOKEnabled reports whether personal BYOK relays are enabled platform-wide.
+func (s *Service) BYOKEnabled() bool {
+	return s.View().BYOKEnabled
+}
+
 // Security returns the login-security configuration. The returned value is a
 // copy safe for concurrent readers.
 func (s *Service) Security() SecurityView {
@@ -734,6 +755,7 @@ func (s *Service) Update(actor *model.User, input SettingsInput, meta common.Req
 		{Key: settingTrialRPM, Value: strconv.Itoa(input.TrialRPM)},
 		{Key: settingTrialRequireLogin, Value: strconv.FormatBool(input.TrialRequireLogin)},
 		{Key: settingStoreRequestPayloads, Value: strconv.FormatBool(input.StoreRequestPayloads)},
+		{Key: settingBYOKEnabled, Value: strconv.FormatBool(input.BYOKEnabled)},
 		{Key: settingTenantDefaultRPM, Value: strconv.Itoa(input.TenantDefaultRPM)},
 		{Key: settingTenantDefaultTPM, Value: strconv.Itoa(input.TenantDefaultTPM)},
 		{Key: settingUserDefaultRPM, Value: strconv.Itoa(input.UserDefaultRPM)},
@@ -762,6 +784,7 @@ func (s *Service) Update(actor *model.User, input SettingsInput, meta common.Req
 		TrialRPM:             input.TrialRPM,
 		TrialRequireLogin:    input.TrialRequireLogin,
 		StoreRequestPayloads: input.StoreRequestPayloads,
+		BYOKEnabled:          input.BYOKEnabled,
 		TenantDefaultRPM:     input.TenantDefaultRPM,
 		TenantDefaultTPM:     input.TenantDefaultTPM,
 		UserDefaultRPM:       input.UserDefaultRPM,
@@ -783,6 +806,7 @@ func (s *Service) Update(actor *model.User, input SettingsInput, meta common.Req
 		"trial_rpm":                          view.TrialRPM,
 		"trial_require_login":                view.TrialRequireLogin,
 		"store_request_payloads":             view.StoreRequestPayloads,
+		"byok_enabled":                       view.BYOKEnabled,
 		"tenant_default_rpm":                 view.TenantDefaultRPM,
 		"tenant_default_tpm":                 view.TenantDefaultTPM,
 		"user_default_rpm":                   view.UserDefaultRPM,

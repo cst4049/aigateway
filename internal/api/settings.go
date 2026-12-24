@@ -20,6 +20,7 @@ type settingsRequest struct {
 	TrialRPM                      int   `json:"trial_rpm"`
 	TrialRequireLogin             bool  `json:"trial_require_login"`
 	StoreRequestPayloads          bool  `json:"store_request_payloads"`
+	BYOKEnabled                   bool  `json:"byok_enabled"`
 	TenantDefaultRPM              int   `json:"tenant_default_rpm"`
 	TenantDefaultTPM              int   `json:"tenant_default_tpm"`
 	UserDefaultRPM                int   `json:"user_default_rpm"`
@@ -45,6 +46,7 @@ func (a *App) handleUpdateOpsSettings(c *gin.Context) {
 		TrialRPM:                       req.TrialRPM,
 		TrialRequireLogin:              req.TrialRequireLogin,
 		StoreRequestPayloads:           req.StoreRequestPayloads,
+		BYOKEnabled:                    req.BYOKEnabled,
 		TenantDefaultRPM:               req.TenantDefaultRPM,
 		TenantDefaultTPM:               req.TenantDefaultTPM,
 		UserDefaultRPM:                 req.UserDefaultRPM,

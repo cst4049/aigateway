@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Bell, ChevronDown, LogOut, Mail, UserRound, Wallet } from 'lucide-react'
+import { Bell, ChevronDown, LogOut, Mail, Route as RouteIcon, UserRound, Wallet } from 'lucide-react'
 import { api } from '@/lib/api'
-import { alertUnreadQuery } from '@/lib/queries'
-import type { User } from '@/lib/types'
+import { alertUnreadQuery, queryKeys } from '@/lib/queries'
+import type { BYOKView, User } from '@/lib/types'
 import { cn, initials } from '@/lib/utils'
 import { isStaffRole, platformRoleLabel, platformRoleTone } from '@/lib/roles'
 import { notifyError } from '@/lib/notify'
@@ -25,6 +25,14 @@ export function AccountMenu(props: AccountMenuProps) {
   const user = props.user
   const unread = useQuery(alertUnreadQuery)
   const unreadCount = unread.data?.count ?? 0
+  // BYOK lives in the account menu, not the sidebar. The link is offered only
+  // while the operations-side byok_enabled setting is on.
+  const byok = useQuery({
+    queryKey: queryKeys.byok,
+    queryFn: () => api<BYOKView>('/me/byok'),
+    enabled: !isStaffRole(props.user.role),
+  })
+  const byokEnabled = byok.data?.platform_enabled === true
 
   useEffect(() => {
     if (!open) return
@@ -124,14 +132,26 @@ export function AccountMenu(props: AccountMenuProps) {
               <span className="flex-1">{t('Personal center')}</span>
             </Link>
             {isStaffRole(props.user.role) ? null : (
-              <Link
-                to="/personal/wallet"
-                role="menuitem"
-                className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-muted"
-              >
-                <Wallet className="size-4 text-muted-foreground" aria-hidden="true" />
-                <span className="flex-1">{t('Wallet')}</span>
-              </Link>
+              <>
+                {byokEnabled ? (
+                  <Link
+                    to="/personal/byok"
+                    role="menuitem"
+                    className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-muted"
+                  >
+                    <RouteIcon className="size-4 text-muted-foreground" aria-hidden="true" />
+                    <span className="flex-1">{t('BYOK')}</span>
+                  </Link>
+                ) : null}
+                <Link
+                  to="/personal/wallet"
+                  role="menuitem"
+                  className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-muted"
+                >
+                  <Wallet className="size-4 text-muted-foreground" aria-hidden="true" />
+                  <span className="flex-1">{t('Wallet')}</span>
+                </Link>
+              </>
             )}
             <Link
               to="/notifications"

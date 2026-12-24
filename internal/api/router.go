@@ -67,7 +67,6 @@ func (a *App) routes() {
 	secured.PATCH("/me/tokens/:tokenId/status", a.handleSetMyTokenStatus)
 	secured.DELETE("/me/tokens/:tokenId", a.handleDeleteMyToken)
 	secured.GET("/me/byok", a.handleGetBYOK)
-	secured.PATCH("/me/byok/settings", a.handleUpdateBYOKSettings)
 	secured.POST("/me/byok/routes", a.handleCreateBYOKRoute)
 	secured.PATCH("/me/byok/routes/:routeId", a.handleUpdateBYOKRoute)
 	secured.PATCH("/me/byok/routes/:routeId/status", a.handleSetBYOKRouteStatus)

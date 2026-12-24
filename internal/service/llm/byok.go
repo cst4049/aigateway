@@ -3,12 +3,8 @@ package llm
 import (
 	"context"
 	"errors"
-	"math"
-	"math/rand/v2"
-	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"org-portal/internal/model"
@@ -60,25 +56,11 @@ type BYOKRouteView struct {
 	UpdatedAt    time.Time       `json:"updated_at"`
 }
 
-// BYOKSettingTargetView is one relay selected by the scheduling record along
-// with its priority and weight.
-type BYOKSettingTargetView struct {
-	BYOKID   int64  `json:"byok_id"`
-	Name     string `json:"name"`
-	Provider string `json:"provider"`
-	Enabled  bool   `json:"enabled"`
-	Priority int    `json:"priority"`
-	Weight   int    `json:"weight"`
-}
-
-// BYOKView is the complete BYOK configuration for one personal user: the
-// single scheduling record, its selected relays, and every configured relay.
+// BYOKView is the personal console's view of the BYOK feature: whether the
+// platform currently offers it and every configured relay.
 type BYOKView struct {
-	Strategy           string                  `json:"strategy"`
-	Enabled            bool                    `json:"enabled"`
-	FallbackToPlatform bool                    `json:"fallback_to_platform"`
-	Targets            []BYOKSettingTargetView `json:"targets"`
-	Routes             []BYOKRouteView         `json:"routes"`
+	PlatformEnabled bool            `json:"platform_enabled"`
+	Routes          []BYOKRouteView `json:"routes"`
 }
 
 // BYOKModelInput is one custom model row on a BYOK relay form. FallbackModelID
@@ -110,33 +92,10 @@ type BYOKRouteInput struct {
 	Models   []BYOKModelInput
 }
 
-// BYOKSettingTargetInput selects one relay in the user's scheduling record.
-// Higher Priority is tried first; Weight applies to the weighted strategy and
-// breaks priority ties.
-type BYOKSettingTargetInput struct {
-	BYOKID   int64
-	Priority int
-	Weight   int
-}
-
-// BYOKSettingsInput updates the user's single BYOK scheduling record. A nil
-// pointer keeps the existing value so callers can change one field at a time.
-// A nil Targets slice preserves the selected relays; a non-nil slice replaces
-// them.
-type BYOKSettingsInput struct {
-	Strategy           string
-	Enabled            *bool
-	FallbackToPlatform *bool
-	Targets            []BYOKSettingTargetInput
-}
-
 // BYOKCandidate is one enabled relay/model pair eligible to serve a request.
-// Priority and Weight carry the scheduling record's target values.
 type BYOKCandidate struct {
-	Route    model.BYOKRoute
-	Model    model.BYOKModel
-	Priority int
-	Weight   int
+	Route model.BYOKRoute
+	Model model.BYOKModel
 }
 
 // BYOKMatch is the routing decision for a personal token request. The mapping
@@ -148,89 +107,25 @@ type BYOKMatch struct {
 	Candidates         []BYOKCandidate
 }
 
-// GetBYOK returns the caller's scheduling record and configured relays.
+// GetBYOK returns the platform BYOK availability and the caller's configured
+// relays.
 func (s *Service) GetBYOK(actor *model.User) (*BYOKView, error) {
 	_, userID, err := personalScope(actor)
 	if err != nil {
 		return nil, err
 	}
-	return buildBYOKView(s.db, userID)
+	view, err := buildBYOKView(s.db, userID)
+	if err != nil {
+		return nil, err
+	}
+	view.PlatformEnabled = s.byokEnabled()
+	return view, nil
 }
 
-// UpdateBYOKSettings updates the caller's single BYOK scheduling record: the
-// relay switch strategy, whether BYOK routing is enabled, and whether
-// unavailable BYOK calls fall back to the mapped platform model.
-func (s *Service) UpdateBYOKSettings(actor *model.User, input BYOKSettingsInput, meta common.RequestMeta) (*BYOKView, error) {
-	_, userID, err := personalScope(actor)
-	if err != nil {
-		return nil, err
-	}
-	current, err := loadBYOKSetting(s.db, userID)
-	if err != nil {
-		return nil, err
-	}
-	strategy := strings.ToLower(strings.TrimSpace(input.Strategy))
-	if strategy == "" {
-		strategy = current.Strategy
-	}
-	if strategy == model.BYOKStrategyWeighted {
-		strategy = model.BYOKStrategyWeight
-	}
-	if !model.IsBYOKStrategy(strategy) || strategy == model.BYOKStrategyWeighted {
-		return nil, common.NewFieldError(400, "invalid_byok_strategy", "Choose a supported BYOK strategy", map[string]string{"strategy": "Choose priority, round robin, weight or stability"})
-	}
-	enabled := current.Enabled
-	if input.Enabled != nil {
-		enabled = *input.Enabled
-	}
-	fallback := current.FallbackToPlatform
-	if input.FallbackToPlatform != nil {
-		fallback = *input.FallbackToPlatform
-	}
-	targetCount := -1
-	err = s.db.Transaction(func(tx *gorm.DB) error {
-		if input.Targets != nil {
-			targets, err := normalizeBYOKSettingTargets(tx, userID, input.Targets)
-			if err != nil {
-				return err
-			}
-			if err := replaceBYOKSettingTargets(tx, userID, targets); err != nil {
-				return err
-			}
-			targetCount = len(targets)
-		}
-		var existing model.BYOKSetting
-		findErr := tx.Where("user_id = ?", userID).First(&existing).Error
-		if findErr != nil {
-			if !errors.Is(findErr, gorm.ErrRecordNotFound) {
-				return findErr
-			}
-			if err := tx.Create(&model.BYOKSetting{UserID: userID}).Error; err != nil {
-				return err
-			}
-		}
-		// Explicit column updates avoid GORM replacing false values with the
-		// schema defaults on insert.
-		return tx.Model(&model.BYOKSetting{}).Where("user_id = ?", userID).Updates(map[string]any{
-			"strategy":             strategy,
-			"enabled":              enabled,
-			"fallback_to_platform": fallback,
-			"updated_at":           time.Now(),
-		}).Error
-	})
-	if err != nil {
-		return nil, err
-	}
-	audit := map[string]any{
-		"strategy":             strategy,
-		"enabled":              enabled,
-		"fallback_to_platform": fallback,
-	}
-	if targetCount >= 0 {
-		audit["targets"] = targetCount
-	}
-	s.audit.Record(actor, nil, "byok.settings_update", audit, meta)
-	return s.GetBYOK(actor)
+// byokEnabled reports whether personal BYOK relays are enabled platform-wide.
+// A missing settings service (only possible in tests) keeps the feature on.
+func (s *Service) byokEnabled() bool {
+	return s.settings == nil || s.settings.BYOKEnabled()
 }
 
 // CreateBYOKRoute stores one personal relay and its model rows.
@@ -393,9 +288,6 @@ func (s *Service) DeleteBYOKRoute(actor *model.User, routeID int64, meta common.
 		if err := tx.Where("user_id = ? AND byok_id = ?", userID, routeID).Delete(&model.BYOKModel{}).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("user_id = ? AND byok_id = ?", userID, routeID).Delete(&model.BYOKSettingTarget{}).Error; err != nil {
-			return err
-		}
 		return tx.Where("id = ? AND user_id = ?", routeID, userID).Delete(&model.BYOKRoute{}).Error
 	})
 	if err != nil {
@@ -406,9 +298,12 @@ func (s *Service) DeleteBYOKRoute(actor *model.User, routeID int64, meta common.
 }
 
 // MatchBYOK resolves the personal routing decision for a requested model.
-// Organization tokens are never eligible. A nil result means no BYOK model row
-// serves the name and normal platform routing should run. A non-nil result
-// carries the mapped platform fallback model even when no relay is enabled.
+// Organization tokens are never eligible and the platform can turn the whole
+// feature off. A nil result means no BYOK model row serves the name and
+// normal platform routing should run. A non-nil result always allows the
+// mapped platform fallback: eligible relays are ordered by creation (oldest
+// first) and when all of them fail the platform model takes over and may
+// charge the account.
 func (s *Service) MatchBYOK(token *model.APIToken, modelName string) (*BYOKMatch, error) {
 	if token == nil || token.OrganizationID > 0 {
 		return nil, nil
@@ -435,160 +330,25 @@ func (s *Service) MatchBYOK(token *model.APIToken, modelName string) (*BYOKMatch
 		}
 		modelByRoute[row.BYOKID] = row
 	}
-	setting, err := loadBYOKSetting(s.db, token.UserID)
-	if err != nil {
-		return nil, err
-	}
-	match := &BYOKMatch{FallbackToPlatform: setting.FallbackToPlatform, FallbackModelID: fallbackID}
-	if !setting.Enabled {
-		return match, nil
-	}
-	var targets []model.BYOKSettingTarget
-	if err := s.db.Where("user_id = ?", token.UserID).
-		Order("priority DESC, weight DESC, id ASC").Find(&targets).Error; err != nil {
-		return nil, err
-	}
-	routeIDs := make([]int64, 0, len(targets))
-	for _, target := range targets {
-		if _, ok := modelByRoute[target.BYOKID]; ok {
-			routeIDs = append(routeIDs, target.BYOKID)
-		}
-	}
-	if len(routeIDs) == 0 {
+	match := &BYOKMatch{FallbackToPlatform: true, FallbackModelID: fallbackID}
+	if !s.byokEnabled() {
 		return match, nil
 	}
 	var routes []model.BYOKRoute
-	if err := s.db.Where("user_id = ? AND enabled = ? AND id IN ?", token.UserID, true, routeIDs).
-		Find(&routes).Error; err != nil {
+	if err := s.db.Where("user_id = ? AND enabled = ?", token.UserID, true).
+		Order("id ASC").Find(&routes).Error; err != nil {
 		return nil, err
 	}
-	routeByID := make(map[int64]model.BYOKRoute, len(routes))
+	candidates := make([]BYOKCandidate, 0, len(routes))
 	for _, route := range routes {
-		routeByID[route.ID] = route
-	}
-	candidates := make([]BYOKCandidate, 0, len(targets))
-	for _, target := range targets {
-		route, ok := routeByID[target.BYOKID]
+		modelRow, ok := modelByRoute[route.ID]
 		if !ok {
 			continue
 		}
-		modelRow, ok := modelByRoute[target.BYOKID]
-		if !ok {
-			continue
-		}
-		candidates = append(candidates, BYOKCandidate{
-			Route: route, Model: modelRow, Priority: target.Priority, Weight: target.Weight,
-		})
+		candidates = append(candidates, BYOKCandidate{Route: route, Model: modelRow})
 	}
-	ordered, err := s.orderBYOKCandidates(token.UserID, nameKey, setting.Strategy, candidates)
-	if err != nil {
-		return nil, err
-	}
-	match.Candidates = ordered
+	match.Candidates = candidates
 	return match, nil
-}
-
-// orderBYOKCandidates arranges eligible relays according to the scheduling
-// strategy. Priority order is the stable default (higher target priority first);
-// weight uses weighted sampling without replacement; round robin rotates
-// relays in name order; stability prefers the best recent BYOK success rate.
-func (s *Service) orderBYOKCandidates(userID int64, modelKey, strategy string, candidates []BYOKCandidate) ([]BYOKCandidate, error) {
-	if len(candidates) < 2 {
-		return candidates, nil
-	}
-	switch strategy {
-	case model.BYOKStrategyRoundRobin:
-		slices.SortStableFunc(candidates, func(a, b BYOKCandidate) int {
-			if a.Route.Name != b.Route.Name {
-				return strings.Compare(a.Route.Name, b.Route.Name)
-			}
-			return compareInt64(a.Route.ID, b.Route.ID)
-		})
-		start := int(s.nextBYOKRoundRobin(userID, modelKey) % uint64(len(candidates)))
-		if start > 0 {
-			candidates = append(candidates[start:], candidates[:start]...)
-		}
-	case model.BYOKStrategyWeight:
-		type weighted struct {
-			candidate BYOKCandidate
-			key       float64
-		}
-		items := make([]weighted, 0, len(candidates))
-		for _, candidate := range candidates {
-			weight := candidate.Weight
-			if weight <= 0 {
-				weight = 1
-			}
-			// Efraimidis-Spirakis: a relay with weight w gets key U^(1/w).
-			// Sorting keys descending samples relays without replacement in
-			// proportion to their weights.
-			items = append(items, weighted{candidate: candidate, key: math.Pow(rand.Float64(), 1/float64(weight))})
-		}
-		slices.SortStableFunc(items, func(a, b weighted) int {
-			if a.key != b.key {
-				return compareFloat(b.key, a.key)
-			}
-			if a.candidate.Priority != b.candidate.Priority {
-				return compareInt64(int64(b.candidate.Priority), int64(a.candidate.Priority))
-			}
-			return compareInt64(a.candidate.Route.ID, b.candidate.Route.ID)
-		})
-		for i := range items {
-			candidates[i] = items[i].candidate
-		}
-	case model.BYOKStrategyStability:
-		rates, err := s.byokRouteSuccessRates(userID, candidates)
-		if err != nil {
-			return nil, err
-		}
-		slices.SortStableFunc(candidates, func(a, b BYOKCandidate) int {
-			return compareFloat(rates[b.Route.ID], rates[a.Route.ID])
-		})
-	}
-	return candidates, nil
-}
-
-// byokRouteSuccessRates aggregates the last hour of BYOK call logs per relay.
-// A relay without recent calls scores 0.5, matching platform channel routing.
-func (s *Service) byokRouteSuccessRates(userID int64, candidates []BYOKCandidate) (map[int64]float64, error) {
-	rates := make(map[int64]float64, len(candidates))
-	nameToID := make(map[string]int64, len(candidates))
-	names := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		rates[candidate.Route.ID] = 0.5
-		if _, ok := nameToID[candidate.Route.Name]; ok {
-			continue
-		}
-		nameToID[candidate.Route.Name] = candidate.Route.ID
-		names = append(names, candidate.Route.Name)
-	}
-	since := time.Now().Add(-time.Hour)
-	type row struct {
-		ChannelName string
-		Total       int64
-		Successes   int64
-	}
-	var rows []row
-	if err := s.logQuery().
-		Select("channel_name, COUNT(*) AS total, SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) AS successes", CallStatusSuccess).
-		Where("user_id = ? AND billing_source = ? AND channel_name IN ? AND created_at >= ?",
-			userID, BillingSourceBYOK, names, since).
-		Group("channel_name").
-		Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-	for _, row := range rows {
-		if id, ok := nameToID[row.ChannelName]; ok && row.Total > 0 {
-			rates[id] = float64(row.Successes) / float64(row.Total)
-		}
-	}
-	return rates, nil
-}
-
-func (s *Service) nextBYOKRoundRobin(userID int64, modelKey string) uint64 {
-	key := strconv.FormatInt(userID, 10) + ":" + modelKey
-	value, _ := s.byokRoundRobin.LoadOrStore(key, new(atomic.Uint64))
-	return value.(*atomic.Uint64).Add(1) - 1
 }
 
 // ResolveBYOKFallback returns the active platform model mapped to a BYOK model
@@ -648,18 +408,20 @@ func (s *Service) BYOKLogItem(token *model.APIToken, modelName string) *model.Mo
 	}
 }
 
-// ChatBYOK tries each matching personal relay in strategy order. Retryable
-// upstream failures and rate-limited candidates advance to the next relay;
-// request-shape errors stop.
-func (s *Service) ChatBYOK(ctx context.Context, token *model.APIToken, match *BYOKMatch, modelName string, req *dto.GeneralOpenAIRequest, plan *ChargePlan, promptTokens int) (*ChatResult, *model.BYOKRoute, *model.BYOKModel, int, error) {
+// ChatBYOK tries each matching personal relay in creation order (oldest
+// first). Retryable upstream failures and rate-limited candidates advance to
+// the next relay; request-shape errors stop. The returned attempt records
+// describe every leg for the call log's routing chain.
+func (s *Service) ChatBYOK(ctx context.Context, token *model.APIToken, match *BYOKMatch, modelName string, req *dto.GeneralOpenAIRequest, plan *ChargePlan, promptTokens int) (*ChatResult, *model.BYOKRoute, *model.BYOKModel, int, []CallAttempt, error) {
 	if req == nil || match == nil {
-		return nil, nil, nil, 0, common.ErrModelUnavailable
+		return nil, nil, nil, 0, nil, common.ErrModelUnavailable
 	}
 	if len(match.Candidates) == 0 {
-		return nil, nil, nil, 0, common.ErrModelUnavailable
+		return nil, nil, nil, 0, nil, common.ErrModelUnavailable
 	}
 	item := s.BYOKLogItem(token, modelName)
 	attempts := 0
+	var chain []CallAttempt
 	var lastErr error
 	var lastRoute *model.BYOKRoute
 	var lastModel *model.BYOKModel
@@ -671,36 +433,50 @@ func (s *Service) ChatBYOK(ctx context.Context, token *model.APIToken, match *BY
 		lastModel = &modelCopy
 		if !s.allowBYOKModel(candidate.Route.ID, candidate.Model, promptTokens, plan) {
 			lastErr = common.ErrRateLimited
+			chain = append(chain, CallAttempt{
+				Stage: AttemptStageBYOK, Name: candidate.Route.Name, Provider: candidate.Route.Provider,
+				Status: AttemptStatusRateLimited,
+			})
 			continue
 		}
 		attempts++
+		started := time.Now()
 		result, err := s.ChatWithRequest(ctx, byokChannel(&candidate.Route), item, req)
+		latency := time.Since(started).Milliseconds()
 		if err == nil && result != nil && result.Response != nil {
-			return result, lastRoute, lastModel, attempts, nil
+			chain = append(chain, CallAttempt{
+				Stage: AttemptStageBYOK, Name: candidate.Route.Name, Provider: candidate.Route.Provider,
+				Status: AttemptStatusSuccess, LatencyMillis: latency,
+			})
+			return result, lastRoute, lastModel, attempts, chain, nil
 		}
 		if err == nil {
 			err = common.ErrUpstream
 		}
 		lastErr = err
+		chain = append(chain, CallAttempt{
+			Stage: AttemptStageBYOK, Name: candidate.Route.Name, Provider: candidate.Route.Provider,
+			Status: AttemptStatusError, ErrorCode: common.TruncateRunes(err.Error(), 128), LatencyMillis: latency,
+		})
 		if !common.IsRetryableUpstreamError(err) {
-			return nil, lastRoute, lastModel, attempts, err
+			return nil, lastRoute, lastModel, attempts, chain, err
 		}
 	}
 	if lastErr == nil {
 		lastErr = common.ErrModelUnavailable
 	}
-	return nil, lastRoute, lastModel, attempts, lastErr
+	return nil, lastRoute, lastModel, attempts, chain, lastErr
 }
 
 // ChatBYOKStream is the streaming counterpart of ChatBYOK. Once a chunk has
 // been emitted or the provider produced usage, the call is committed and no
 // other relay is tried.
-func (s *Service) ChatBYOKStream(ctx context.Context, token *model.APIToken, match *BYOKMatch, modelName string, req *dto.GeneralOpenAIRequest, emit ChatStreamEmitter, plan *ChargePlan, promptTokens int) (*ChatResult, *model.BYOKRoute, *model.BYOKModel, int, error) {
+func (s *Service) ChatBYOKStream(ctx context.Context, token *model.APIToken, match *BYOKMatch, modelName string, req *dto.GeneralOpenAIRequest, emit ChatStreamEmitter, plan *ChargePlan, promptTokens int) (*ChatResult, *model.BYOKRoute, *model.BYOKModel, int, []CallAttempt, error) {
 	if req == nil || emit == nil || match == nil {
-		return nil, nil, nil, 0, common.ErrModelUnavailable
+		return nil, nil, nil, 0, nil, common.ErrModelUnavailable
 	}
 	if len(match.Candidates) == 0 {
-		return nil, nil, nil, 0, common.ErrModelUnavailable
+		return nil, nil, nil, 0, nil, common.ErrModelUnavailable
 	}
 	item := s.BYOKLogItem(token, modelName)
 	attempts := 0
@@ -709,6 +485,7 @@ func (s *Service) ChatBYOKStream(ctx context.Context, token *model.APIToken, mat
 		committed = true
 		return emit(payload)
 	}
+	var chain []CallAttempt
 	var lastErr error
 	var lastResult *ChatResult
 	var lastRoute *model.BYOKRoute
@@ -721,26 +498,40 @@ func (s *Service) ChatBYOKStream(ctx context.Context, token *model.APIToken, mat
 		lastModel = &modelCopy
 		if !s.allowBYOKModel(candidate.Route.ID, candidate.Model, promptTokens, plan) {
 			lastErr = common.ErrRateLimited
+			chain = append(chain, CallAttempt{
+				Stage: AttemptStageBYOK, Name: candidate.Route.Name, Provider: candidate.Route.Provider,
+				Status: AttemptStatusRateLimited,
+			})
 			continue
 		}
 		attempts++
+		started := time.Now()
 		result, err := s.ChatStream(ctx, byokChannel(&candidate.Route), item, req, committedEmit)
+		latency := time.Since(started).Milliseconds()
 		lastResult = result
 		if err == nil {
-			return result, lastRoute, lastModel, attempts, nil
+			chain = append(chain, CallAttempt{
+				Stage: AttemptStageBYOK, Name: candidate.Route.Name, Provider: candidate.Route.Provider,
+				Status: AttemptStatusSuccess, LatencyMillis: latency,
+			})
+			return result, lastRoute, lastModel, attempts, chain, nil
 		}
 		lastErr = err
+		chain = append(chain, CallAttempt{
+			Stage: AttemptStageBYOK, Name: candidate.Route.Name, Provider: candidate.Route.Provider,
+			Status: AttemptStatusError, ErrorCode: common.TruncateRunes(err.Error(), 128), LatencyMillis: latency,
+		})
 		if result != nil && !result.Usage.Empty() {
-			return result, lastRoute, lastModel, attempts, err
+			return result, lastRoute, lastModel, attempts, chain, err
 		}
 		if committed || !common.IsRetryableUpstreamError(err) {
-			return lastResult, lastRoute, lastModel, attempts, err
+			return lastResult, lastRoute, lastModel, attempts, chain, err
 		}
 	}
 	if lastErr == nil {
 		lastErr = common.ErrModelUnavailable
 	}
-	return lastResult, lastRoute, lastModel, attempts, lastErr
+	return lastResult, lastRoute, lastModel, attempts, chain, lastErr
 }
 
 // allowBYOKModel reserves one attempt against the relay/model's BYOK-only
@@ -818,89 +609,6 @@ func applyBYOKModelPricing(item *model.Model, row *model.BYOKModel) {
 	item.OutputPrice = row.OutputPrice
 	item.UnitPrice = row.UnitPrice
 	item.Currency = currency
-}
-
-func loadBYOKSetting(db *gorm.DB, userID int64) (*model.BYOKSetting, error) {
-	var row model.BYOKSetting
-	err := db.Where("user_id = ?", userID).First(&row).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return &model.BYOKSetting{
-				UserID:             userID,
-				Strategy:           model.BYOKStrategyPriority,
-				Enabled:            true,
-				FallbackToPlatform: true,
-			}, nil
-		}
-		return nil, err
-	}
-	row.Strategy = strings.ToLower(strings.TrimSpace(row.Strategy))
-	if row.Strategy == model.BYOKStrategyWeighted {
-		row.Strategy = model.BYOKStrategyWeight
-	}
-	if !model.IsBYOKStrategy(row.Strategy) {
-		row.Strategy = model.BYOKStrategyPriority
-	}
-	return &row, nil
-}
-
-func normalizeBYOKSettingTargets(tx *gorm.DB, userID int64, raw []BYOKSettingTargetInput) ([]BYOKSettingTargetInput, error) {
-	if len(raw) > maxBYOKRoutes {
-		return nil, common.NewFieldError(400, "too_many_byok_targets", "You can select at most 20 BYOK relays", map[string]string{"targets": "Select at most 20 relays"})
-	}
-	targets := make([]BYOKSettingTargetInput, 0, len(raw))
-	seen := make(map[int64]struct{}, len(raw))
-	ids := make([]int64, 0, len(raw))
-	for _, entry := range raw {
-		if entry.BYOKID <= 0 {
-			return nil, byokInvalidTargetError()
-		}
-		if _, ok := seen[entry.BYOKID]; ok {
-			return nil, common.NewFieldError(400, "duplicate_byok_target", "A relay can only appear once in the scheduling strategy", map[string]string{"targets": "Remove the duplicate relay"})
-		}
-		seen[entry.BYOKID] = struct{}{}
-		if entry.Priority < 0 || entry.Priority > maxBYOKPriority {
-			return nil, common.NewFieldError(400, "invalid_byok_priority", "Priority must be between 0 and 10000", map[string]string{"targets": "Use 0-10000"})
-		}
-		if entry.Weight < 1 || entry.Weight > maxBYOKWeight {
-			return nil, common.NewFieldError(400, "invalid_byok_weight", "Weight must be between 1 and 10000", map[string]string{"targets": "Use 1-10000"})
-		}
-		ids = append(ids, entry.BYOKID)
-		targets = append(targets, BYOKSettingTargetInput{
-			BYOKID: entry.BYOKID, Priority: entry.Priority, Weight: entry.Weight,
-		})
-	}
-	if len(ids) == 0 {
-		return targets, nil
-	}
-	var count int64
-	if err := tx.Model(&model.BYOKRoute{}).Where("user_id = ? AND id IN ?", userID, ids).Count(&count).Error; err != nil {
-		return nil, err
-	}
-	if int(count) != len(ids) {
-		return nil, byokInvalidTargetError()
-	}
-	return targets, nil
-}
-
-func byokInvalidTargetError() error {
-	return common.NewFieldError(400, "invalid_byok_target", "Choose one of your BYOK relays", map[string]string{"targets": "Choose one of your BYOK relays"})
-}
-
-func replaceBYOKSettingTargets(tx *gorm.DB, userID int64, targets []BYOKSettingTargetInput) error {
-	if err := tx.Where("user_id = ?", userID).Delete(&model.BYOKSettingTarget{}).Error; err != nil {
-		return err
-	}
-	if len(targets) == 0 {
-		return nil
-	}
-	rows := make([]model.BYOKSettingTarget, 0, len(targets))
-	for _, entry := range targets {
-		rows = append(rows, model.BYOKSettingTarget{
-			UserID: userID, BYOKID: entry.BYOKID, Priority: entry.Priority, Weight: entry.Weight,
-		})
-	}
-	return tx.Create(&rows).Error
 }
 
 func normalizeBYOKRouteInput(input BYOKRouteInput, creating bool, existing *model.BYOKRoute) (BYOKRouteInput, error) {
@@ -1140,17 +848,8 @@ func byokModelAudit(models []BYOKModelInput) []map[string]any {
 }
 
 func buildBYOKView(db *gorm.DB, userID int64) (*BYOKView, error) {
-	setting, err := loadBYOKSetting(db, userID)
-	if err != nil {
-		return nil, err
-	}
 	var routes []model.BYOKRoute
 	if err := db.Where("user_id = ?", userID).Order("id ASC").Find(&routes).Error; err != nil {
-		return nil, err
-	}
-	var targetRows []model.BYOKSettingTarget
-	if err := db.Where("user_id = ?", userID).
-		Order("priority DESC, weight DESC, id ASC").Find(&targetRows).Error; err != nil {
 		return nil, err
 	}
 	var byokModels []model.BYOKModel
@@ -1199,10 +898,8 @@ func buildBYOKView(db *gorm.DB, userID int64) (*BYOKView, error) {
 		}
 		modelsByRoute[item.BYOKID] = append(modelsByRoute[item.BYOKID], view)
 	}
-	routeByID := make(map[int64]model.BYOKRoute, len(routes))
 	views := make([]BYOKRouteView, 0, len(routes))
 	for _, route := range routes {
-		routeByID[route.ID] = route
 		routeModels := modelsByRoute[route.ID]
 		if routeModels == nil {
 			routeModels = []BYOKModelView{}
@@ -1220,28 +917,7 @@ func buildBYOKView(db *gorm.DB, userID int64) (*BYOKView, error) {
 			UpdatedAt:    route.UpdatedAt,
 		})
 	}
-	targets := make([]BYOKSettingTargetView, 0, len(targetRows))
-	for _, target := range targetRows {
-		route, ok := routeByID[target.BYOKID]
-		if !ok {
-			continue
-		}
-		targets = append(targets, BYOKSettingTargetView{
-			BYOKID:   target.BYOKID,
-			Name:     route.Name,
-			Provider: route.Provider,
-			Enabled:  route.Enabled,
-			Priority: target.Priority,
-			Weight:   target.Weight,
-		})
-	}
-	return &BYOKView{
-		Strategy:           setting.Strategy,
-		Enabled:            setting.Enabled,
-		FallbackToPlatform: setting.FallbackToPlatform,
-		Targets:            targets,
-		Routes:             views,
-	}, nil
+	return &BYOKView{Routes: views}, nil
 }
 
 func loadBYOKRouteView(db *gorm.DB, userID, routeID int64) (*BYOKRouteView, error) {

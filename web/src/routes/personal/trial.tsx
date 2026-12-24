@@ -202,7 +202,9 @@ function TrialPage(props: TrialPageProps) {
 
   const trialModels = models.data ?? []
   const trialRoutes = routes.data ?? []
-  const byokModels = props.variant === 'personal' ? collectBYOKModels(byok.data) : []
+  // When the platform toggle is off, BYOK models are not offered at all: the
+  // picker shows only platform models and smart routes.
+  const byokModels = props.variant === 'personal' && byok.data?.platform_enabled ? collectBYOKModels(byok.data) : []
   const activeTokens = (tokens.data ?? []).filter((token) => {
     if (token.status !== 'active') return false
     return !token.expires_at || new Date(token.expires_at).getTime() > Date.now()

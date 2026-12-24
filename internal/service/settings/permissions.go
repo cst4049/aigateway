@@ -16,9 +16,10 @@ import (
 const settingRoleMenus = "role_menu_permissions"
 const settingRoleMenusVersion = "role_menu_permissions_version"
 
-// roleMenuVersion 5 introduced the personal BYOK relay menu. Stored matrices
-// from earlier releases are merged with the new defaults once.
-const roleMenuVersion = 5
+// roleMenuVersion 6 retired the personal BYOK relay menu: the relay manager
+// moved under the wallet page and its visibility now follows the platform
+// byok_enabled operations setting instead of a menu permission.
+const roleMenuVersion = 6
 
 // Retired menu keys may still appear in stored permission matrices. Strip them
 // while loading rather than failing the whole matrix, and reject them on save.
@@ -27,6 +28,9 @@ const (
 	// The personal wallet is always available from the account menu for normal
 	// users, so it is not a configurable permission anymore.
 	legacyMenuPersonalWallet = "personal.wallet"
+	// The personal BYOK relay manager lives under the wallet page now and is
+	// gated by the byok_enabled operations setting, not by menu permissions.
+	legacyMenuPersonalBYOK = "personal.byok"
 )
 
 // Menu keys are the stable identifiers shared with the web sidebar. Admin keys
@@ -59,7 +63,6 @@ const (
 	MenuPersonalOrganizations = "personal.organizations"
 	MenuPersonalAlerts        = "personal.alerts"
 	MenuPersonalTrial         = "personal.trial"
-	MenuPersonalBYOK          = "personal.byok"
 
 	MenuOrgOverview    = "org.overview"
 	MenuOrgQuota       = "org.quota"
@@ -134,7 +137,6 @@ var personalMenuKeys = []string{
 	MenuPersonalOrganizations,
 	MenuPersonalAlerts,
 	MenuPersonalTrial,
-	MenuPersonalBYOK,
 }
 
 var orgMenuKeys = []string{
@@ -328,15 +330,12 @@ func loadRoleMenus(value string, version int) map[string][]string {
 			orgAdminMenus = append(orgAdminMenus, MenuOrgTraffic)
 		}
 		stored[MenuRoleOrgAdmin] = orgAdminMenus
-		if normalMenus, ok := stored[MenuRoleNormal]; ok && !slices.Contains(normalMenus, MenuPersonalBYOK) {
-			stored[MenuRoleNormal] = append(normalMenus, MenuPersonalBYOK)
-		}
 	}
 	// Retired menus are no longer configurable. Drop their keys from stored
 	// matrices so an otherwise valid configuration keeps loading.
 	for role, keys := range stored {
 		stored[role] = slices.DeleteFunc(keys, func(key string) bool {
-			return key == legacyMenuAdminModelComparison || key == legacyMenuPersonalWallet
+			return key == legacyMenuAdminModelComparison || key == legacyMenuPersonalWallet || key == legacyMenuPersonalBYOK
 		})
 	}
 	normalized, err := normalizeRoleMenus(stored, false)

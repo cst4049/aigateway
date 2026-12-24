@@ -1,24 +1,21 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useFieldArray, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeftRight, Pencil, Plus, Power, PowerOff, Route as RouteIcon, Settings2, Trash2 } from 'lucide-react'
+import { ArrowLeftRight, Pencil, Plus, Power, PowerOff, Route as RouteIcon, Trash2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import { channelProviderOption, channelProviderOptions } from '@/lib/channel-providers'
-import { modelRoutingStrategyLabelKey } from '@/lib/routing'
 import { billingModeLabel, billingModeOptions, formatPrice } from '@/lib/format'
 import { errorText } from '@/i18n'
-import type { BYOKRoute, BYOKStrategy, BYOKView, CatalogModel } from '@/lib/types'
+import type { BYOKRoute, BYOKView, CatalogModel } from '@/lib/types'
 import { notifyError, notifySuccess } from '@/lib/notify'
-import { cn } from '@/lib/utils'
 import {
   Badge,
   Button,
   Card,
-  CardBody,
   ConfirmDialog,
   EmptyState,
   Field,
@@ -82,66 +79,52 @@ const emptyBYOKForm = (): BYOKFormValues => ({
 
 const number = (value: unknown) => (value === '' || value === null || value === undefined ? 0 : Number(value))
 
-type Tab = 'routes' | 'strategy'
-
-const byokStrategies: BYOKStrategy[] = ['priority', 'round_robin', 'weight', 'stability']
-
-const byokStrategyHintKey: Record<BYOKStrategy, string> = {
-  priority: 'Priority tries relays from the highest priority down; weight breaks ties.',
-  round_robin: 'Round robin rotates through the selected relays in name order.',
-  weight: 'Weighted picks the first relay at random in proportion to the configured weights.',
-  stability: 'Most stable first prefers the relay with the best recent call success rate.',
-}
-
-const byokStrategyRelayHintKey: Record<BYOKStrategy, string> = {
-  priority: 'Checked relays are tried from the highest priority down. The highest priority relay is used until it fails.',
-  round_robin: 'Checked relays take turns in name order. No per-relay settings are needed.',
-  weight: 'Checked relays are picked at random in proportion to their weights.',
-  stability: 'Checked relays are tried from the best recent call success rate first.',
-}
-
-const strategyTargetSchema = z.object({
-  byok_id: z.number({ message: 'Choose a relay' }).int().min(1, 'Choose a relay'),
-  selected: z.boolean(),
-  priority: z.number({ message: 'Enter a number' }).int('Enter a whole number').min(0, 'Use 0-10000').max(10000, 'Use 0-10000'),
-  weight: z.number({ message: 'Enter a number' }).int('Enter a whole number').min(1, 'Use 1-10000').max(10000, 'Use 1-10000'),
-})
-
-const strategyFormSchema = z.object({
-  strategy: z.enum(byokStrategies),
-  enabled: z.boolean(),
-  fallback_to_platform: z.boolean(),
-  targets: z.array(strategyTargetSchema).max(20, 'You can configure at most 20 BYOK relays'),
-})
-
-type StrategyFormValues = z.infer<typeof strategyFormSchema>
-
-const emptyStrategyForm = (): StrategyFormValues => ({
-  strategy: 'priority',
-  enabled: true,
-  fallback_to_platform: true,
-  targets: [],
-})
-
+// PersonalBYOKPage is the standalone BYOK console linked from the account
+// menu. The operations-side byok_enabled setting decides whether the page is
+// available at all.
 export function PersonalBYOKPage() {
+  const { t } = useTranslation()
+  const byok = useQuery({
+    queryKey: queryKeys.byok,
+    queryFn: () => api<BYOKView>('/me/byok'),
+  })
+
+  return (
+    <div>
+      <PageHeader title={t('BYOK')} />
+      {byok.isPending ? (
+        <div className="flex justify-center py-20"><Spinner /></div>
+      ) : byok.isError || !byok.data?.platform_enabled ? (
+        <Card>
+          <EmptyState
+            icon={<RouteIcon className="size-6" />}
+            title={t('BYOK is not available')}
+            description={t('Custom relays are turned off for this platform. Contact an operations administrator if you need them.')}
+          />
+        </Card>
+      ) : (
+        <BYOKManager />
+      )}
+    </div>
+  )
+}
+
+// BYOKManager renders the relay console itself. There is no scheduling
+// strategy to pick: relays are tried top to bottom in creation order and the
+// mapped platform model is always the last resort.
+export function BYOKManager() {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
-  const [tab, setTab] = useState<Tab>('routes')
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<BYOKRoute | null>(null)
   const [deleting, setDeleting] = useState<BYOKRoute | null>(null)
   const [serverError, setServerError] = useState<string | null>(null)
-  const [strategyError, setStrategyError] = useState<string | null>(null)
 
   const form = useForm<BYOKFormValues>({
     resolver: zodResolver(byokFormSchema),
     defaultValues: emptyBYOKForm(),
   })
   const modelsArray = useFieldArray({ control: form.control, name: 'models' })
-  const strategyForm = useForm<StrategyFormValues>({
-    resolver: zodResolver(strategyFormSchema),
-    defaultValues: emptyStrategyForm(),
-  })
   const byok = useQuery({
     queryKey: queryKeys.byok,
     queryFn: () => api<BYOKView>('/me/byok'),
@@ -152,39 +135,6 @@ export function PersonalBYOKPage() {
     enabled: formOpen,
   })
 
-  useEffect(() => {
-    if (!byok.data) return
-    const targetByID = new Map(byok.data.targets.map((target) => [target.byok_id, target]))
-    const selectedRoutes = byok.data.routes
-      .filter((route) => targetByID.has(route.id))
-      .sort((a, b) => {
-        const left = targetByID.get(a.id)!
-        const right = targetByID.get(b.id)!
-        return right.priority - left.priority || right.weight - left.weight || a.id - b.id
-      })
-    const minPriority = selectedRoutes.length > 0
-      ? Math.min(...selectedRoutes.map((route) => targetByID.get(route.id)!.priority))
-      : 100
-    const unselectedRoutes = byok.data.routes.filter((route) => !targetByID.has(route.id))
-    strategyForm.reset({
-      strategy: byok.data.strategy,
-      enabled: byok.data.enabled,
-      fallback_to_platform: byok.data.fallback_to_platform,
-      targets: [
-        ...selectedRoutes.map((route) => {
-          const target = targetByID.get(route.id)!
-          return { byok_id: route.id, selected: true, priority: target.priority, weight: target.weight }
-        }),
-        ...unselectedRoutes.map((route, index) => ({
-          byok_id: route.id,
-          selected: false,
-          priority: Math.max(0, minPriority - 1 - index),
-          weight: 100,
-        })),
-      ],
-    })
-  }, [byok.data, strategyForm])
-
   const platformModels = useMemo(
     () => (catalog.data ?? []).filter((item) => item.scope === 'platform' && item.type === 1),
     [catalog.data],
@@ -194,28 +144,6 @@ export function PersonalBYOKPage() {
   const watchedModels = form.watch('models')
 
   const invalidate = () => void queryClient.invalidateQueries({ queryKey: queryKeys.byok })
-
-  const updateSettings = useMutation<
-    BYOKView,
-    Error,
-    {
-      strategy: BYOKStrategy
-      enabled: boolean
-      fallback_to_platform: boolean
-      targets: { byok_id: number; priority: number; weight: number }[]
-    }
-  >({
-    mutationFn: (body) => api<BYOKView>('/me/byok/settings', { method: 'PATCH', body }),
-    onSuccess: (view) => {
-      queryClient.setQueryData(queryKeys.byok, view)
-      setStrategyError(null)
-      notifySuccess(t('Scheduling strategy saved'))
-    },
-    onError: (error) => {
-      setStrategyError(errorText(error))
-      notifyError(error)
-    },
-  })
 
   const save = useMutation<BYOKRoute, Error, { id: number | null; body: Record<string, unknown> }>({
     mutationFn: ({ id, body }) =>
@@ -334,84 +262,21 @@ export function PersonalBYOKPage() {
     save.mutate({ id: editing ? editing.id : null, body })
   })
 
-  const submitStrategy = strategyForm.handleSubmit((values) => {
-    setStrategyError(null)
-    updateSettings.mutate({
-      strategy: values.strategy,
-      enabled: values.enabled,
-      fallback_to_platform: values.fallback_to_platform,
-      targets: values.targets
-        .filter((target) => target.selected)
-        .map((target) => ({
-          byok_id: target.byok_id,
-          priority: target.priority,
-          weight: target.weight,
-        })),
-    })
-  })
-
-  function toggleStrategyTarget(index: number) {
-    strategyForm.setValue(`targets.${index}.selected`, !strategyForm.getValues(`targets.${index}.selected`), {
-      shouldValidate: strategyForm.formState.isSubmitted,
-    })
-  }
-
   const routes = byok.data?.routes ?? []
-  const watchedStrategy = strategyForm.watch('strategy')
-  const watchedTargets = strategyForm.watch('targets') ?? []
-  const showPriority = watchedStrategy === 'priority'
-  const showWeight = watchedStrategy === 'weight'
-  const orderedTargets = watchedTargets.map((target, index) => ({ target, index }))
-  if (watchedStrategy === 'round_robin') {
-    const nameOf = (byokID: number) => routes.find((route) => route.id === byokID)?.name ?? ''
-    orderedTargets.sort((a, b) => nameOf(a.target.byok_id).localeCompare(nameOf(b.target.byok_id)) || a.target.byok_id - b.target.byok_id)
-  }
-  const strategyTargetsError = strategyForm.formState.errors.targets as
-    | { message?: string; root?: { message?: string } }
-    | undefined
   const modelsError = form.formState.errors.models as
     | { message?: string; root?: { message?: string } }
     | undefined
 
   return (
     <div>
-      <PageHeader
-        title={t('Custom relay')}
-        description={t('Send requests for your own models through your provider keys. Calls served by a custom relay are recorded in your call log at no platform charge.')}
-        actions={
-          tab === 'routes' ? (
-            <Button onClick={openCreate}>
-              <Plus className="size-4" aria-hidden="true" />
-              {t('New relay')}
-            </Button>
-          ) : undefined
-        }
-      />
-
-      <div className="mb-6 flex gap-1 overflow-x-auto border-b" role="tablist" aria-label={t('Custom relay')}>
-        {[
-          { value: 'routes' as const, label: t('Relay configuration'), icon: RouteIcon },
-          { value: 'strategy' as const, label: t('Scheduling strategy'), icon: Settings2 },
-        ].map((item) => (
-          <button
-            key={item.value}
-            id={`byok-tab-${item.value}`}
-            type="button"
-            role="tab"
-            aria-selected={tab === item.value}
-            aria-controls={`byok-panel-${item.value}`}
-            onClick={() => setTab(item.value)}
-            className={cn(
-              '-mb-px inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2 text-sm transition-colors',
-              tab === item.value
-                ? 'border-primary font-medium text-foreground'
-                : 'border-transparent text-muted-foreground hover:text-foreground',
-            )}
-          >
-            <item.icon className="size-4" aria-hidden="true" />
-            {item.label}
-          </button>
-        ))}
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <p className="max-w-3xl text-sm text-muted-foreground">
+          {t('Send requests for your own models through your provider keys. Relays are tried top to bottom in the order they were created; when none can serve the request, the mapped platform model answers and may be billed. Calls served by a custom relay are recorded in your call log at no platform charge.')}
+        </p>
+        <Button onClick={openCreate}>
+          <Plus className="size-4" aria-hidden="true" />
+          {t('New relay')}
+        </Button>
       </div>
 
       {byok.isError ? (
@@ -423,247 +288,100 @@ export function PersonalBYOKPage() {
             action={<Button variant="outline" size="sm" onClick={() => void byok.refetch()}>{t('Retry')}</Button>}
           />
         </Card>
-      ) : tab === 'routes' ? (
-        <div id="byok-panel-routes" role="tabpanel" aria-labelledby="byok-tab-routes">
-          <Card>
-            {byok.isPending ? (
-              <div className="flex justify-center py-12"><Spinner /></div>
-            ) : routes.length === 0 ? (
-              <EmptyState
-                icon={<RouteIcon className="size-6" />}
-                title={t('No custom relays yet')}
-                description={t('Add a relay with your provider base URL, API key and model mappings. Requests for those models will use it first.')}
-                action={<Button size="sm" onClick={openCreate}><Plus className="size-4" aria-hidden="true" />{t('New relay')}</Button>}
-              />
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="border-b bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
-                    <tr>
-                      <th className="px-5 py-3 font-medium">{t('Relay')}</th>
-                      <th className="px-5 py-3 font-medium">{t('Models')}</th>
-                      <th className="px-5 py-3 font-medium">{t('Status')}</th>
-                      <th className="px-5 py-3 text-right font-medium">{t('Actions')}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {routes.map((route) => (
-                      <tr key={route.id}>
-                        <td className="px-5 py-3">
-                          <p className="font-medium">{route.name}</p>
-                          <p className="mt-0.5 text-xs text-muted-foreground">
-                            {channelProviderOption(route.provider).label} · {route.protocol}
-                          </p>
-                          <p className="mt-0.5 max-w-xs truncate font-mono text-xs text-muted-foreground" title={route.base_url}>{route.base_url}</p>
-                          <p className="mt-0.5 font-mono text-xs text-muted-foreground">…{route.api_key_suffix}</p>
-                        </td>
-                        <td className="px-5 py-3">
-                          <div className="flex max-w-xl flex-wrap gap-1.5">
-                            {route.models.map((model) => (
-                              <Badge key={model.name} tone="neutral">
-                                <span className="font-mono">{model.name}</span>
-                                <span className="inline-flex items-center gap-1">
-                                  <ArrowLeftRight className="size-3" aria-hidden="true" />
-                                  {model.fallback_model_display_name || model.fallback_model_name || `#${model.fallback_model_id}`}
-                                </span>
-                                <span>{t(billingModeLabel(model.billing_mode))}</span>
-                                {model.billing_mode === 'token' ? (
-                                  <span>
-                                    {t('In')} {formatPrice(model.input_price, model.currency, i18n.language)} / {t('Out')} {formatPrice(model.output_price, model.currency, i18n.language)}
-                                  </span>
-                                ) : (
-                                  <span>{formatPrice(model.unit_price, model.currency, i18n.language)}</span>
-                                )}
-                                {model.rpm > 0 ? <span>RPM {model.rpm}</span> : null}
-                                {model.tpm > 0 ? <span>TPM {model.tpm}</span> : null}
-                              </Badge>
-                            ))}
-                          </div>
-                        </td>
-                        <td className="px-5 py-3">
-                          <Badge tone={route.enabled ? 'success' : 'neutral'}>{route.enabled ? t('Enabled') : t('Disabled')}</Badge>
-                        </td>
-                        <td className="px-5 py-3">
-                          <div className="flex justify-end gap-1">
-                            <Button variant="ghost" size="sm" onClick={() => openEdit(route)} aria-label={t('Edit')}>
-                              <Pencil className="size-4" aria-hidden="true" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={setStatus.isPending}
-                              onClick={() => setStatus.mutate(route)}
-                              aria-label={route.enabled ? t('Disable') : t('Enable')}
-                            >
-                              {route.enabled
-                                ? <PowerOff className="size-4 text-warning" aria-hidden="true" />
-                                : <Power className="size-4 text-success" aria-hidden="true" />}
-                            </Button>
-                            <Button variant="ghost" size="sm" disabled={remove.isPending} onClick={() => setDeleting(route)} aria-label={t('Delete')}>
-                              <Trash2 className="size-4 text-danger" aria-hidden="true" />
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
-        </div>
       ) : (
-        <div id="byok-panel-strategy" role="tabpanel" aria-labelledby="byok-tab-strategy">
-          <Card>
-            <CardBody>
-              {byok.isPending ? (
-                <div className="py-6"><Spinner /></div>
-              ) : (
-                <form className="max-w-3xl space-y-5" onSubmit={submitStrategy} noValidate>
-                  <div>
-                    <h2 className="text-base font-semibold">{t('BYOK scheduling strategy')}</h2>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      {t('The gateway only uses the checked relays. Each strategy has its own options. Unavailable BYOK calls fall back to the mapped platform model when fallback is allowed.')}
-                    </p>
-                  </div>
-                  {strategyError ? <FieldError message={strategyError} /> : null}
-                  <Field
-                    label={t('Scheduling strategy')}
-                    htmlFor="byok-strategy"
-                    hint={t(byokStrategyHintKey[watchedStrategy])}
-                  >
-                    <Select id="byok-strategy" {...strategyForm.register('strategy')}>
-                      {byokStrategies.map((option) => (
-                        <option key={option} value={option}>{t(modelRoutingStrategyLabelKey[option])}</option>
-                      ))}
-                    </Select>
-                  </Field>
-                  <div className="rounded-lg border bg-muted/30 p-3">
-                    <label className="flex items-start gap-3 text-sm">
-                      <input type="checkbox" className="mt-0.5 size-4 rounded border accent-foreground" {...strategyForm.register('enabled')} />
-                      <span>
-                        <span className="font-medium">{t('Enabled')}</span>
-                        <span className="mt-1 block text-xs text-muted-foreground">
-                          {t('A disabled strategy keeps its strategy and relay selection, but skips BYOK relays until it is enabled again.')}
-                        </span>
-                      </span>
-                    </label>
-                  </div>
-
-                  <div className="space-y-2">
-                    <div>
-                      <p className="text-sm font-medium">{t('Relays')}</p>
-                      <p className="text-xs text-muted-foreground">{t(byokStrategyRelayHintKey[watchedStrategy])}</p>
-                    </div>
-                    {strategyTargetsError?.root?.message || strategyTargetsError?.message ? (
-                      <FieldError message={t(String(strategyTargetsError.root?.message ?? strategyTargetsError.message))} />
-                    ) : null}
-                    {routes.length === 0 ? (
-                      <p className="rounded-lg border border-dashed px-3 py-4 text-xs text-muted-foreground">
-                        {t('Add a relay in the first tab before choosing scheduling targets.')}
-                      </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {orderedTargets.map(({ target, index }) => {
-                          const route = routes.find((item) => item.id === target.byok_id)
-                          if (!route) return null
-                          const rowErrors = strategyForm.formState.errors.targets?.[index]
-                          return (
-                            <div
-                              key={target.byok_id}
-                              className={cn(
-                                'grid items-center gap-3 rounded-xl border p-3',
-                                showPriority || showWeight ? 'sm:grid-cols-[auto_minmax(0,1fr)_120px]' : 'sm:grid-cols-[auto_minmax(0,1fr)]',
-                                !target.selected && 'opacity-60',
+        <Card>
+          {byok.isPending ? (
+            <div className="flex justify-center py-12"><Spinner /></div>
+          ) : routes.length === 0 ? (
+            <EmptyState
+              icon={<RouteIcon className="size-6" />}
+              title={t('No custom relays yet')}
+              description={t('Add a relay with your provider base URL, API key and model mappings. Requests for those models will use it first.')}
+              action={<Button size="sm" onClick={openCreate}><Plus className="size-4" aria-hidden="true" />{t('New relay')}</Button>}
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
+                  <tr>
+                    <th className="px-5 py-3 font-medium">{t('Relay')}</th>
+                    <th className="px-5 py-3 font-medium">{t('Models')}</th>
+                    <th className="px-5 py-3 font-medium">{t('Status')}</th>
+                    <th className="px-5 py-3 text-right font-medium">{t('Actions')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {routes.map((route) => (
+                    <tr key={route.id}>
+                      <td className="px-5 py-3">
+                        <p className="font-medium">{route.name}</p>
+                        <p className="mt-0.5 text-xs text-muted-foreground">
+                          {channelProviderOption(route.provider).label} · {route.protocol}
+                        </p>
+                        <p className="mt-0.5 max-w-xs truncate font-mono text-xs text-muted-foreground" title={route.base_url}>{route.base_url}</p>
+                        <p className="mt-0.5 font-mono text-xs text-muted-foreground">…{route.api_key_suffix}</p>
+                      </td>
+                      <td className="px-5 py-3">
+                        <div className="flex max-w-xl flex-wrap gap-1.5">
+                          {route.models.map((model) => (
+                            <Badge key={model.name} tone="neutral">
+                              <span className="font-mono">{model.name}</span>
+                              <span className="inline-flex items-center gap-1">
+                                <ArrowLeftRight className="size-3" aria-hidden="true" />
+                                {model.fallback_model_display_name || model.fallback_model_name || `#${model.fallback_model_id}`}
+                              </span>
+                              <span>{t(billingModeLabel(model.billing_mode))}</span>
+                              {model.billing_mode === 'token' ? (
+                                <span>
+                                  {t('In')} {formatPrice(model.input_price, model.currency, i18n.language)} / {t('Out')} {formatPrice(model.output_price, model.currency, i18n.language)}
+                                </span>
+                              ) : (
+                                <span>{formatPrice(model.unit_price, model.currency, i18n.language)}</span>
                               )}
-                            >
-                              <input
-                                type="checkbox"
-                                className="size-4 accent-foreground"
-                                checked={target.selected}
-                                onChange={() => toggleStrategyTarget(index)}
-                                aria-label={route.name}
-                              />
-                              <div className="min-w-0">
-                                <p className="truncate text-sm font-medium">{route.name}</p>
-                                <p className="truncate font-mono text-xs text-muted-foreground">{route.base_url}</p>
-                                {!route.enabled ? (
-                                  <Badge tone="warning">{t('Disabled')}</Badge>
-                                ) : null}
-                              </div>
-                              {showPriority ? (
-                                <Field
-                                  label={t('Priority')}
-                                  htmlFor={`byok-target-priority-${index}`}
-                                  error={rowErrors?.priority?.message ? t(rowErrors.priority.message) : undefined}
-                                >
-                                  <Input
-                                    id={`byok-target-priority-${index}`}
-                                    type="number"
-                                    step="1"
-                                    min={0}
-                                    max={10000}
-                                    disabled={!target.selected}
-                                    {...strategyForm.register(`targets.${index}.priority`, { setValueAs: number })}
-                                  />
-                                </Field>
-                              ) : null}
-                              {showWeight ? (
-                                <Field
-                                  label={t('Weight')}
-                                  htmlFor={`byok-target-weight-${index}`}
-                                  error={rowErrors?.weight?.message ? t(rowErrors.weight.message) : undefined}
-                                >
-                                  <Input
-                                    id={`byok-target-weight-${index}`}
-                                    type="number"
-                                    step="1"
-                                    min={1}
-                                    max={10000}
-                                    disabled={!target.selected}
-                                    {...strategyForm.register(`targets.${index}.weight`, { setValueAs: number })}
-                                  />
-                                </Field>
-                              ) : null}
-                            </div>
-                          )
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  <label className="flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-sm">
-                    <input
-                      type="checkbox"
-                      className="mt-0.5 size-4 accent-primary"
-                      {...strategyForm.register('fallback_to_platform')}
-                    />
-                    <span>
-                      <span className="block font-medium">{t('Fallback to platform')}</span>
-                      <span className="mt-0.5 block text-xs text-muted-foreground">
-                        {strategyForm.watch('fallback_to_platform')
-                          ? t('When every BYOK relay is unavailable or fails, the mapped platform model is called and billed normally.')
-                          : t('When disabled, requests fail if no BYOK relay can serve them and no platform fallback is attempted.')}
-                      </span>
-                    </span>
-                  </label>
-                  <div className="flex justify-end">
-                    <Button type="submit" loading={updateSettings.isPending} disabled={byok.isPending}>
-                      {t('Save changes')}
-                    </Button>
-                  </div>
-                </form>
-              )}
-            </CardBody>
-          </Card>
-        </div>
+                              {model.rpm > 0 ? <span>RPM {model.rpm}</span> : null}
+                              {model.tpm > 0 ? <span>TPM {model.tpm}</span> : null}
+                            </Badge>
+                          ))}
+                        </div>
+                      </td>
+                      <td className="px-5 py-3">
+                        <Badge tone={route.enabled ? 'success' : 'neutral'}>{route.enabled ? t('Enabled') : t('Disabled')}</Badge>
+                      </td>
+                      <td className="px-5 py-3">
+                        <div className="flex justify-end gap-1">
+                          <Button variant="ghost" size="sm" onClick={() => openEdit(route)} aria-label={t('Edit')}>
+                            <Pencil className="size-4" aria-hidden="true" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={setStatus.isPending}
+                            onClick={() => setStatus.mutate(route)}
+                            aria-label={route.enabled ? t('Disable') : t('Enable')}
+                          >
+                            {route.enabled
+                              ? <PowerOff className="size-4 text-warning" aria-hidden="true" />
+                              : <Power className="size-4 text-success" aria-hidden="true" />}
+                          </Button>
+                          <Button variant="ghost" size="sm" disabled={remove.isPending} onClick={() => setDeleting(route)} aria-label={t('Delete')}>
+                            <Trash2 className="size-4 text-danger" aria-hidden="true" />
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
       )}
 
       <Modal
         open={formOpen}
         extraWide
         title={editing ? t('Edit custom relay') : t('New custom relay')}
-        description={t('Requests for the listed models use this relay before platform models. Choose relay priority and weight in the scheduling strategy tab.')}
+        description={t('Requests for the listed models use this relay before platform models. Relays are tried in the order they were created, and the mapped platform model takes over when every relay fails.')}
         onClose={() => setFormOpen(false)}
         footer={
           <>

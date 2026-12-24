@@ -4116,7 +4116,8 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	require.NoError(t, e.db.Create(&model.SystemSetting{Key: "role_menu_permissions_version", Value: "2"}).Error)
 	legacyPermissions := service.NewSettingsService(e.db, e.audit, 3, 100, 30, false, 24*time.Hour, 7*24*time.Hour, time.Minute)
 	// The merge adds every menu introduced since version 2, including the
-	// traffic-control and BYOK menus, while the retired model-comparison entry is gone.
+	// traffic-control menus, while the retired model-comparison and BYOK
+	// entries are gone.
 	require.ElementsMatch(t, []string{
 		service.MenuAdminOverview,
 		service.MenuAdminBranding,
@@ -4128,7 +4129,7 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 		service.MenuAdminSystemAlerts,
 	}, legacyPermissions.MenuPermissionsForRole(model.RoleOpsAdmin))
 	require.Contains(t, legacyPermissions.OrgMenuPermissions(), service.MenuOrgTraffic)
-	require.ElementsMatch(t, []string{service.MenuPersonalOverview, service.MenuPersonalBYOK}, legacyPermissions.MenuPermissionsForRole(model.RoleNormal))
+	require.Equal(t, []string{service.MenuPersonalOverview}, legacyPermissions.MenuPermissionsForRole(model.RoleNormal))
 
 	_, err = e.settings.UpdateMenuPermissions(alice, map[string][]string{
 		service.MenuRoleNormal: {}, service.MenuRoleOrgAdmin: {}, service.MenuRoleOpsAdmin: {},
@@ -5401,7 +5402,7 @@ func TestChannelModelRateLimitsAndFallback(t *testing.T) {
 
 // BYOK configuration is personal: credentials are encrypted at rest, names,
 // models, fallback mappings and BYOK-only limits are validated per user, and
-// scheduling follows the single strategy record (priority/weight/round robin).
+// candidates follow relay creation order and the platform is always the last resort.
 func TestBYOKConfigurationEncryptionAndMatching(t *testing.T) {
 	e := setupEnv(t)
 	user := e.register(t, "byok_user")
@@ -5423,25 +5424,14 @@ func TestBYOKConfigurationEncryptionAndMatching(t *testing.T) {
 	}, testMeta)
 	require.NoError(t, err)
 
-	boolPtr := func(value bool) *bool { return &value }
 	modelRow := func(name string) service.BYOKModelInput {
 		return service.BYOKModelInput{Name: name, FallbackModelID: platformModel.ID}
 	}
 
 	initial, err := e.llm.GetBYOK(user)
 	require.NoError(t, err)
-	assert.Equal(t, model.BYOKStrategyPriority, initial.Strategy)
-	assert.True(t, initial.Enabled, "BYOK routing is enabled by default")
-	assert.True(t, initial.FallbackToPlatform, "all unavailable calls fall back to the platform by default")
+	assert.True(t, initial.PlatformEnabled, "BYOK is offered by default")
 	assert.Empty(t, initial.Routes)
-
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{Strategy: "random"}, testMeta)
-	requireCode(t, err, "invalid_byok_strategy")
-	aliasView, err := e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{Strategy: "weighted"}, testMeta)
-	require.NoError(t, err)
-	assert.Equal(t, model.BYOKStrategyWeight, aliasView.Strategy)
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{Strategy: model.BYOKStrategyPriority}, testMeta)
-	require.NoError(t, err)
 
 	base := func(input service.BYOKRouteInput) service.BYOKRouteInput {
 		if input.Name == "" {
@@ -5558,10 +5548,6 @@ func TestBYOKConfigurationEncryptionAndMatching(t *testing.T) {
 	var auditEntry model.AuditLog
 	require.NoError(t, e.db.Where("action = ? AND metadata::jsonb->>'name' = ?", "byok.create", "Primary Relay").First(&auditEntry).Error)
 	assert.NotContains(t, auditEntry.Metadata, "sk-primary-secret", "BYOK credentials must never reach the audit log")
-	unenrolled, err := e.llm.GetBYOK(user)
-	require.NoError(t, err)
-	assert.Empty(t, unenrolled.Targets, "a new relay is not pre-selected in the scheduling record")
-
 	_, err = e.llm.CreateBYOKRoute(user, base(service.BYOKRouteInput{
 		Name: "primary relay", Models: []service.BYOKModelInput{modelRow("custom-model")},
 	}), testMeta)
@@ -5646,192 +5632,81 @@ func TestBYOKConfigurationEncryptionAndMatching(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, paused.Enabled)
 
-	target := func(byokID int64, priority, weight int) service.BYOKSettingTargetInput {
-		return service.BYOKSettingTargetInput{BYOKID: byokID, Priority: priority, Weight: weight}
-	}
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Targets: []service.BYOKSettingTargetInput{target(primary.ID, 0, 100), target(primary.ID, 1, 100)},
-	}, testMeta)
-	requireCode(t, err, "duplicate_byok_target")
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Targets: []service.BYOKSettingTargetInput{target(999999, 0, 100)},
-	}, testMeta)
-	requireCode(t, err, "invalid_byok_target")
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Targets: []service.BYOKSettingTargetInput{target(otherRoute.ID, 0, 100)},
-	}, testMeta)
-	requireCode(t, err, "invalid_byok_target")
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Targets: []service.BYOKSettingTargetInput{target(primary.ID, -1, 100)},
-	}, testMeta)
-	requireCode(t, err, "invalid_byok_priority")
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Targets: []service.BYOKSettingTargetInput{target(primary.ID, 10001, 100)},
-	}, testMeta)
-	requireCode(t, err, "invalid_byok_priority")
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Targets: []service.BYOKSettingTargetInput{target(primary.ID, 0, 0)},
-	}, testMeta)
-	requireCode(t, err, "invalid_byok_weight")
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Targets: []service.BYOKSettingTargetInput{target(primary.ID, 0, 10001)},
-	}, testMeta)
-	requireCode(t, err, "invalid_byok_weight")
-	tooManyTargets := make([]service.BYOKSettingTargetInput, 0, 21)
-	for i := range 21 {
-		tooManyTargets = append(tooManyTargets, target(int64(i+1), i, 100))
-	}
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{Targets: tooManyTargets}, testMeta)
-	requireCode(t, err, "too_many_byok_targets")
-
-	fullTokenView, err := e.llm.CreateUserToken(user, service.TokenInput{Name: "BYOK full"}, testMeta)
-	require.NoError(t, err)
-	fullToken, err := e.llm.ResolveToken(fullTokenView.Key)
-	require.NoError(t, err)
-
-	match, err := e.llm.MatchBYOK(fullToken, "custom-model")
-	require.NoError(t, err)
-	require.NotNil(t, match)
-	assert.True(t, match.FallbackToPlatform)
-	assert.Equal(t, platformModel.ID, match.FallbackModelID)
-	assert.Empty(t, match.Candidates, "relays are only scheduled after manual selection")
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Targets: []service.BYOKSettingTargetInput{
-			target(primary.ID, 20, 300),
-			target(secondary.ID, 5, 100),
-		},
-	}, testMeta)
-	require.NoError(t, err)
-	match, err = e.llm.MatchBYOK(fullToken, "custom-model")
-	require.NoError(t, err)
-	require.NotNil(t, match)
-	require.Len(t, match.Candidates, 2, "disabled relays are skipped")
-	assert.Equal(t, primary.ID, match.Candidates[0].Route.ID)
-	assert.Equal(t, secondary.ID, match.Candidates[1].Route.ID)
-
-	_, err = e.llm.SetBYOKRouteEnabled(user, paused.ID, true, testMeta)
-	require.NoError(t, err)
-	configured, err := e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Targets: []service.BYOKSettingTargetInput{
-			target(paused.ID, 0, 500),
-			target(secondary.ID, 5, 100),
-			target(primary.ID, 20, 300),
-		},
-	}, testMeta)
-	require.NoError(t, err)
-	require.Len(t, configured.Targets, 3)
-	assert.Equal(t, primary.ID, configured.Targets[0].BYOKID)
-	assert.Equal(t, secondary.ID, configured.Targets[1].BYOKID)
-	assert.Equal(t, paused.ID, configured.Targets[2].BYOKID)
-	assert.Equal(t, 500, configured.Targets[2].Weight)
-	match, err = e.llm.MatchBYOK(fullToken, "CUSTOM-MODEL")
-	require.NoError(t, err)
-	require.NotNil(t, match)
-	require.Len(t, match.Candidates, 3)
-	assert.Equal(t, primary.ID, match.Candidates[0].Route.ID, "higher priority number runs first")
-	assert.Equal(t, secondary.ID, match.Candidates[1].Route.ID)
-	assert.Equal(t, paused.ID, match.Candidates[2].Route.ID)
-
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{Strategy: model.BYOKStrategyRoundRobin}, testMeta)
-	require.NoError(t, err)
-	order := func(candidates []service.BYOKCandidate) []int64 {
+	candidateRouteIDs := func(candidates []service.BYOKCandidate) []int64 {
 		out := make([]int64, 0, len(candidates))
 		for _, candidate := range candidates {
 			out = append(out, candidate.Route.ID)
 		}
 		return out
 	}
-	match, err = e.llm.MatchBYOK(fullToken, "custom-model")
+
+	fullTokenView, err := e.llm.CreateUserToken(user, service.TokenInput{Name: "BYOK full"}, testMeta)
 	require.NoError(t, err)
-	assert.Equal(t, []int64{paused.ID, primary.ID, secondary.ID}, order(match.Candidates))
-	match, err = e.llm.MatchBYOK(fullToken, "custom-model")
+	fullToken, err := e.llm.ResolveToken(fullTokenView.Key)
 	require.NoError(t, err)
-	assert.Equal(t, []int64{primary.ID, secondary.ID, paused.ID}, order(match.Candidates))
-	match, err = e.llm.MatchBYOK(fullToken, "custom-model")
+
+	// Every enabled relay serving the model is a candidate, tried oldest first.
+	match, err := e.llm.MatchBYOK(fullToken, "custom-model")
 	require.NoError(t, err)
-	assert.Equal(t, []int64{secondary.ID, paused.ID, primary.ID}, order(match.Candidates))
+	require.NotNil(t, match)
+	assert.True(t, match.FallbackToPlatform, "the mapped platform model is always the last resort")
+	assert.Equal(t, platformModel.ID, match.FallbackModelID)
+	assert.Equal(t, []int64{primary.ID, secondary.ID}, candidateRouteIDs(match.Candidates), "relays run in creation order")
+
+	_, err = e.llm.SetBYOKRouteEnabled(user, paused.ID, true, testMeta)
+	require.NoError(t, err)
+	match, err = e.llm.MatchBYOK(fullToken, "CUSTOM-MODEL")
+	require.NoError(t, err)
+	require.NotNil(t, match)
+	assert.Equal(t, []int64{primary.ID, secondary.ID, paused.ID}, candidateRouteIDs(match.Candidates), "creation order never depends on names or status")
 
 	_, err = e.llm.SetBYOKRouteEnabled(user, paused.ID, false, testMeta)
 	require.NoError(t, err)
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Strategy: model.BYOKStrategyWeight,
-		Targets: []service.BYOKSettingTargetInput{
-			target(secondary.ID, 5, 1),
-			target(primary.ID, 20, 10000),
-		},
-	}, testMeta)
-	require.NoError(t, err)
-	firstPrimary := 0
-	for range 10 {
-		match, err = e.llm.MatchBYOK(fullToken, "custom-model")
-		require.NoError(t, err)
-		require.Len(t, match.Candidates, 2)
-		if match.Candidates[0].Route.ID == primary.ID {
-			firstPrimary++
-		}
-	}
-	assert.GreaterOrEqual(t, firstPrimary, 8, "weighted scheduling favors the higher weight relay")
-
-	now := time.Now()
-	require.NoError(t, e.db.Create(&[]model.UsageLog{
-		{UserID: user.ID, ModelName: "custom-model", ChannelName: "Secondary Relay", BillingSource: service.BillingSourceBYOK, Status: "error", CreatedAt: now},
-		{UserID: user.ID, ModelName: "custom-model", ChannelName: "Secondary Relay", BillingSource: service.BillingSourceBYOK, Status: "error", CreatedAt: now},
-		{UserID: user.ID, ModelName: "custom-model", ChannelName: "Primary Relay", BillingSource: service.BillingSourceBYOK, Status: "success", CreatedAt: now},
-	}).Error)
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Strategy: model.BYOKStrategyStability,
-		Targets: []service.BYOKSettingTargetInput{
-			target(secondary.ID, 20, 100),
-			target(primary.ID, 0, 100),
-		},
-	}, testMeta)
-	require.NoError(t, err)
 	match, err = e.llm.MatchBYOK(fullToken, "custom-model")
 	require.NoError(t, err)
-	require.Len(t, match.Candidates, 2)
-	assert.Equal(t, primary.ID, match.Candidates[0].Route.ID, "stability prefers the relay with the best recent success rate")
+	require.Len(t, match.Candidates, 2, "disabled relays are skipped")
 
-	cleared, err := e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{Targets: []service.BYOKSettingTargetInput{}}, testMeta)
+	// Turning the platform toggle off suspends BYOK routing entirely: the
+	// mapping still resolves so the platform model can serve the name.
+	current := e.settings.View()
+	_, err = e.settings.Update(e.platformAdmin, service.SettingsInput{
+		DefaultMaxOrgs:       current.DefaultMaxOrgs,
+		TrialDailyLimit:      current.TrialDailyLimit,
+		TrialRPM:             current.TrialRPM,
+		TrialRequireLogin:    current.TrialRequireLogin,
+		StoreRequestPayloads: current.StoreRequestPayloads,
+		TenantDefaultRPM:     current.TenantDefaultRPM,
+		TenantDefaultTPM:     current.TenantDefaultTPM,
+		UserDefaultRPM:       current.UserDefaultRPM,
+		UserDefaultTPM:       current.UserDefaultTPM,
+		BYOKEnabled:          false,
+	}, testMeta)
 	require.NoError(t, err)
-	assert.Empty(t, cleared.Targets, "an explicit empty target list clears selection")
 	match, err = e.llm.MatchBYOK(fullToken, "custom-model")
 	require.NoError(t, err)
 	require.NotNil(t, match)
-	assert.Empty(t, match.Candidates, "no selected targets skips BYOK relays")
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Strategy: model.BYOKStrategyPriority,
-		Targets: []service.BYOKSettingTargetInput{
-			target(primary.ID, 0, 100),
-			target(secondary.ID, 1, 100),
-		},
-	}, testMeta)
-	require.NoError(t, err)
-
-	view, err := e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Strategy: model.BYOKStrategyPriority, Enabled: boolPtr(false), FallbackToPlatform: boolPtr(true),
-	}, testMeta)
-	require.NoError(t, err)
-	assert.False(t, view.Enabled)
-	match, err = e.llm.MatchBYOK(fullToken, "custom-model")
-	require.NoError(t, err)
-	require.NotNil(t, match)
-	assert.Empty(t, match.Candidates, "disabled scheduling skips all BYOK relays")
+	assert.Empty(t, match.Candidates, "the platform toggle suspends BYOK relays")
+	assert.True(t, match.FallbackToPlatform)
 	assert.Equal(t, platformModel.ID, match.FallbackModelID)
-
-	view, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Strategy: model.BYOKStrategyPriority, Enabled: boolPtr(true), FallbackToPlatform: boolPtr(false),
+	suspended, err := e.llm.GetBYOK(user)
+	require.NoError(t, err)
+	assert.False(t, suspended.PlatformEnabled)
+	_, err = e.settings.Update(e.platformAdmin, service.SettingsInput{
+		DefaultMaxOrgs:       current.DefaultMaxOrgs,
+		TrialDailyLimit:      current.TrialDailyLimit,
+		TrialRPM:             current.TrialRPM,
+		TrialRequireLogin:    current.TrialRequireLogin,
+		StoreRequestPayloads: current.StoreRequestPayloads,
+		TenantDefaultRPM:     current.TenantDefaultRPM,
+		TenantDefaultTPM:     current.TenantDefaultTPM,
+		UserDefaultRPM:       current.UserDefaultRPM,
+		UserDefaultTPM:       current.UserDefaultTPM,
+		BYOKEnabled:          true,
 	}, testMeta)
 	require.NoError(t, err)
-	assert.False(t, view.FallbackToPlatform)
 	match, err = e.llm.MatchBYOK(fullToken, "custom-model")
 	require.NoError(t, err)
-	require.NotNil(t, match)
-	assert.False(t, match.FallbackToPlatform)
-	assert.Len(t, match.Candidates, 2)
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Strategy: model.BYOKStrategyPriority, Enabled: boolPtr(true), FallbackToPlatform: boolPtr(true),
-	}, testMeta)
-	require.NoError(t, err)
+	require.Len(t, match.Candidates, 2, "re-enabling the toggle restores the relays")
 
 	blockedTokenView, err := e.llm.CreateUserToken(user, service.TokenInput{
 		Name: "Other models only", AllowedModels: []string{"other-model"},
@@ -5878,10 +5753,6 @@ func TestBYOKConfigurationEncryptionAndMatching(t *testing.T) {
 	otherMatch, err := e.llm.MatchBYOK(otherToken, "custom-model")
 	require.NoError(t, err)
 	assert.Nil(t, otherMatch)
-	_, err = e.llm.UpdateBYOKSettings(other, service.BYOKSettingsInput{
-		Targets: []service.BYOKSettingTargetInput{{BYOKID: otherRoute.ID, Priority: 100, Weight: 100}},
-	}, testMeta)
-	require.NoError(t, err)
 	otherOwnMatch, err := e.llm.MatchBYOK(otherToken, "other-model")
 	require.NoError(t, err)
 	require.NotNil(t, otherOwnMatch)
@@ -6038,11 +5909,13 @@ func TestBYOKTokenChatLogsZeroChargeAndFallsBack(t *testing.T) {
 	require.NoError(t, err)
 	linkModels(t, e, platformChannel, platformModel.ID)
 
-	boolPtr := func(value bool) *bool { return &value }
 	modelRow := func(name string) service.BYOKModelInput {
 		return service.BYOKModelInput{Name: name, FallbackModelID: platformModel.ID}
 	}
+	// The failing relay is created first, so creation order tries it before
+	// the healthy one.
 	failingRoute, err := e.llm.CreateBYOKRoute(user, service.BYOKRouteInput{
+
 		Name: "Failing Relay", Provider: "openai", BaseURL: failing.URL + "/v1",
 		APIKey: "sk-byok-failing-secret",
 		Models: []service.BYOKModelInput{modelRow("custom-model")},
@@ -6054,13 +5927,7 @@ func TestBYOKTokenChatLogsZeroChargeAndFallsBack(t *testing.T) {
 		Models: []service.BYOKModelInput{modelRow("custom-model")},
 	}, testMeta)
 	require.NoError(t, err)
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Targets: []service.BYOKSettingTargetInput{
-			{BYOKID: failingRoute.ID, Priority: 20, Weight: 100},
-			{BYOKID: healthyRoute.ID, Priority: 10, Weight: 100},
-		},
-	}, testMeta)
-	require.NoError(t, err)
+	_ = failingRoute
 
 	tokenView, err := e.llm.CreateUserToken(user, service.TokenInput{Name: "BYOK caller"}, testMeta)
 	require.NoError(t, err)
@@ -6236,40 +6103,33 @@ func TestBYOKTokenChatLogsZeroChargeAndFallsBack(t *testing.T) {
 	assert.Equal(t, 2, entry.RoutingAttempts)
 	assert.Equal(t, service.MicrosPerCNY-4000, balance())
 
-	// Disabling platform fallback makes a failed BYOK call fail on its own.
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{FallbackToPlatform: boolPtr(false)}, testMeta)
-	require.NoError(t, err)
-	beforeLogs = usageCount()
-	failingBefore = failingHits
-	platformBefore = platformHits
-	rec = postChat(`{"model":"custom-model","messages":[{"role":"user","content":"hello"}]}`)
-	assert.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
-	assert.Equal(t, failingBefore+1, failingHits)
-	assert.Equal(t, platformBefore, platformHits, "disabled fallback never calls the platform")
-	assert.Equal(t, beforeLogs+1, usageCount())
-	entry = latestLog()
-	assert.Equal(t, service.BillingSourceBYOK, entry.BillingSource)
-	assert.Equal(t, service.CallStatusError, entry.Status)
-	assert.Equal(t, "upstream_error", entry.ErrorCode)
-	assert.Zero(t, entry.ChargedMicros)
-	assert.Equal(t, "Failing Relay", entry.ChannelName)
-	assert.Equal(t, 1, entry.RoutingAttempts)
-	assert.Equal(t, service.MicrosPerCNY-4000, balance())
-
-	// Re-enable fallback, then disable BYOK routing itself: requests skip the
-	// relays entirely and run the original platform flow.
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Enabled: boolPtr(true), FallbackToPlatform: boolPtr(true),
+	// Turning the platform toggle off stops BYOK routing entirely: requests
+	// skip the relays and the mapped platform model serves the name through
+	// the normal platform flow.
+	current := e.settings.View()
+	_, err = e.settings.Update(e.platformAdmin, service.SettingsInput{
+		DefaultMaxOrgs:       current.DefaultMaxOrgs,
+		TrialDailyLimit:      current.TrialDailyLimit,
+		TrialRPM:             current.TrialRPM,
+		TrialRequireLogin:    current.TrialRequireLogin,
+		StoreRequestPayloads: current.StoreRequestPayloads,
+		TenantDefaultRPM:     current.TenantDefaultRPM,
+		TenantDefaultTPM:     current.TenantDefaultTPM,
+		UserDefaultRPM:       current.UserDefaultRPM,
+		UserDefaultTPM:       current.UserDefaultTPM,
+		BYOKEnabled:          false,
 	}, testMeta)
 	require.NoError(t, err)
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{Enabled: boolPtr(false)}, testMeta)
-	require.NoError(t, err)
+	// The chat handler was built with its own settings service, which loaded
+	// the persisted values once at construction. Rebuild it so the toggle
+	// takes effect on the request path.
+	handler = portalapi.New(cfg, e.db).Handler()
 	beforeLogs = usageCount()
 	failingBefore = failingHits
 	platformBefore = platformHits
 	rec = postChat(`{"model":"custom-model","messages":[{"role":"user","content":"hello"}]}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, failingBefore, failingHits, "disabled BYOK routing skips relays")
+	assert.Equal(t, failingBefore, failingHits, "the platform toggle skips relays")
 	assert.Equal(t, platformBefore+1, platformHits)
 	assert.Equal(t, beforeLogs+1, usageCount())
 	entry = latestLog()
@@ -6279,17 +6139,9 @@ func TestBYOKTokenChatLogsZeroChargeAndFallsBack(t *testing.T) {
 	assert.Equal(t, 1, entry.RoutingAttempts)
 	assert.Equal(t, int64(2000), entry.ChargedMicros)
 	assert.Equal(t, service.MicrosPerCNY-6000, balance())
-
-	// With BYOK disabled and fallback disabled, the model is unavailable.
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{FallbackToPlatform: boolPtr(false)}, testMeta)
-	require.NoError(t, err)
-	platformBefore = platformHits
-	rec = postChat(`{"model":"custom-model","messages":[{"role":"user","content":"hello"}]}`)
-	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-	assert.Equal(t, platformBefore, platformHits)
 }
 
-// The personal online trial honors the selected key's BYOK configuration for
+// The personal online trial honors the selected key's BYOK configuration for// The personal online trial honors the selected key's BYOK configuration for
 // explicit BYOK models and for platform models shadowed by a BYOK model name.
 // BYOK calls are logged at zero cost; platform fallback and org token exclusion
 // keep the data-plane semantics.
@@ -6369,10 +6221,6 @@ func TestTrialChatUsesPersonalBYOK(t *testing.T) {
 		Name: "Trial Relay", Provider: "openai", BaseURL: byokUpstream.URL + "/v1",
 		APIKey: "sk-byok-trial-secret",
 		Models: []service.BYOKModelInput{modelRow("custom-model"), modelRow("platform-chat")},
-	}, testMeta)
-	require.NoError(t, err)
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Targets: []service.BYOKSettingTargetInput{{BYOKID: byokRoute.ID, Priority: 100, Weight: 100}},
 	}, testMeta)
 	require.NoError(t, err)
 
@@ -6549,15 +6397,6 @@ func TestTrialChatUsesPersonalBYOK(t *testing.T) {
 	assert.Equal(t, int64(2000), entry.ChargedMicros)
 	assert.Equal(t, service.MicrosPerCNY-2000, balance())
 
-	boolPtr := func(value bool) *bool { return &value }
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{FallbackToPlatform: boolPtr(false)}, testMeta)
-	require.NoError(t, err)
-	rec = personalTrial(fmt.Sprintf(`{"token_id":%d,"model_name":"custom-model","messages":[{"role":"user","content":"hello"}]}`, tokenView.Token.ID))
-	assert.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
-	assert.Equal(t, 1, platformHits, "disabled fallback never calls the platform")
-	assert.Equal(t, 3, byokHits)
-	assert.Equal(t, service.MicrosPerCNY-2000, balance())
-
 	// Duration billing uses the call latency when a chat response has no
 	// measured duration. The priced cost is logged while the platform balance
 	// stays untouched.
@@ -6633,10 +6472,7 @@ func TestBYOKModelLimitsAreIsolatedFromPlatformTraffic(t *testing.T) {
 		}},
 	}, testMeta)
 	require.NoError(t, err)
-	_, err = e.llm.UpdateBYOKSettings(user, service.BYOKSettingsInput{
-		Targets: []service.BYOKSettingTargetInput{{BYOKID: rpmRoute.ID, Priority: 100, Weight: 100}},
-	}, testMeta)
-	require.NoError(t, err)
+	_ = rpmRoute
 
 	tokenView, err := e.llm.CreateUserToken(user, service.TokenInput{Name: "BYOK limits"}, testMeta)
 	require.NoError(t, err)
@@ -6721,10 +6557,7 @@ func TestBYOKModelLimitsAreIsolatedFromPlatformTraffic(t *testing.T) {
 		}},
 	}, testMeta)
 	require.NoError(t, err)
-	_, err = e.llm.UpdateBYOKSettings(second, service.BYOKSettingsInput{
-		Targets: []service.BYOKSettingTargetInput{{BYOKID: tpmRoute.ID, Priority: 100, Weight: 100}},
-	}, testMeta)
-	require.NoError(t, err)
+	_ = tpmRoute
 	secondToken, err := e.llm.CreateUserToken(second, service.TokenInput{Name: "BYOK TPM"}, testMeta)
 	require.NoError(t, err)
 

@@ -145,8 +145,6 @@ func Migrate(gdb *gorm.DB) error {
 		&model.APIToken{},
 		&model.BYOKRoute{},
 		&model.BYOKModel{},
-		&model.BYOKSetting{},
-		&model.BYOKSettingTarget{},
 		&model.TrafficOrg{},
 		&model.TrafficUser{},
 		&model.TrafficToken{},
@@ -558,34 +556,12 @@ func migrateOrgUnitCodes(tx *gorm.DB, orgID int64) error {
 	return nil
 }
 
-// migrateLegacyBYOK upgrades older BYOK schemas: fallback_mode becomes
-// fallback_to_platform, user-level fallback mappings move onto BYOK models,
-// and per-relay priority/weight move into the single scheduling record's
-// selected targets before the old route columns are dropped.
+// migrateLegacyBYOK upgrades older BYOK schemas: user-level fallback
+// mappings move onto BYOK models. The retired byok_settings and
+// byok_setting_targets tables are left in place untouched; nothing reads
+// them anymore.
 func migrateLegacyBYOK(gdb *gorm.DB) error {
 	return gdb.Transaction(func(tx *gorm.DB) error {
-		// The previous schema stored a single fallback_mode on byok_settings.
-		// Translate it to the new scheduling record once, then drop the old
-		// column so it can no longer block inserts with its NOT NULL constraint.
-		hasSetting, err := tableExists(tx, "byok_settings")
-		if err != nil {
-			return fmt.Errorf("inspect legacy BYOK settings: %w", err)
-		}
-		if hasSetting {
-			count, err := tableColumns(tx, "byok_settings", "fallback_mode")
-			if err != nil {
-				return fmt.Errorf("inspect legacy BYOK fallback_mode column: %w", err)
-			}
-			if count > 0 {
-				if err := tx.Exec(`UPDATE byok_settings
-					SET fallback_to_platform = (fallback_mode = 'platform_fallback')`).Error; err != nil {
-					return fmt.Errorf("migrate legacy BYOK fallback mode: %w", err)
-				}
-				if err := tx.Exec(`ALTER TABLE byok_settings DROP COLUMN fallback_mode`).Error; err != nil {
-					return fmt.Errorf("drop legacy BYOK fallback_mode column: %w", err)
-				}
-			}
-		}
 		// Copy the old user-level model -> platform model map onto each BYOK
 		// model row. New rows always carry an explicit fallback_model_id.
 		hasMappings, err := tableExists(tx, "byok_mappings")
@@ -602,8 +578,9 @@ func migrateLegacyBYOK(gdb *gorm.DB) error {
 				return fmt.Errorf("migrate legacy BYOK model mappings: %w", err)
 			}
 		}
-		// Per-relay scheduling fields now live in the scheduling record's
-		// selected targets. Copy each legacy relay before removing the columns.
+		// Legacy byok_routes rows carried per-relay priority/weight columns for
+		// the retired scheduling strategies; drop them so stale values cannot
+		// resurface.
 		hasRoutes, err := tableExists(tx, "byok_routes")
 		if err != nil {
 			return fmt.Errorf("inspect legacy BYOK routes: %w", err)
@@ -618,27 +595,6 @@ func migrateLegacyBYOK(gdb *gorm.DB) error {
 				return fmt.Errorf("inspect legacy BYOK route weight column: %w", err)
 			}
 			if hasPriority > 0 || hasWeight > 0 {
-				// Legacy route priority ordered relays from low to high. The
-				// scheduling record follows smart scheduling where higher
-				// numbers run first, so invert the value to preserve the order.
-				priorityExpr := "0"
-				if hasPriority > 0 {
-					priorityExpr = "10000 - r.priority"
-				}
-				weightExpr := "100"
-				if hasWeight > 0 {
-					weightExpr = "r.weight"
-				}
-				if err := tx.Exec(`INSERT INTO byok_setting_targets
-					(user_id, byok_id, priority, weight, created_at, updated_at)
-					SELECT r.user_id, r.id, ` + priorityExpr + `, ` + weightExpr + `, NOW(), NOW()
-					FROM byok_routes AS r
-					WHERE NOT EXISTS (
-						SELECT 1 FROM byok_setting_targets AS t
-						WHERE t.user_id = r.user_id AND t.byok_id = r.id
-					)`).Error; err != nil {
-					return fmt.Errorf("migrate legacy BYOK route scheduling: %w", err)
-				}
 				if err := tx.Exec(`ALTER TABLE byok_routes
 					DROP COLUMN IF EXISTS priority,
 					DROP COLUMN IF EXISTS weight`).Error; err != nil {

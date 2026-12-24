@@ -502,8 +502,6 @@ export interface TokenCreated {
   key: string
 }
 
-export type BYOKStrategy = 'priority' | 'weight' | 'round_robin' | 'stability'
-
 export interface BYOKModel {
   id: number
   name: string
@@ -532,21 +530,20 @@ export interface BYOKRoute {
   updated_at: string
 }
 
-export interface BYOKSettingTarget {
-  byok_id: number
-  name: string
-  provider: string
-  enabled: boolean
-  priority: number
-  weight: number
+export interface BYOKView {
+  platform_enabled: boolean
+  routes: BYOKRoute[]
 }
 
-export interface BYOKView {
-  strategy: BYOKStrategy
-  enabled: boolean
-  fallback_to_platform: boolean
-  targets: BYOKSettingTarget[]
-  routes: BYOKRoute[]
+// One leg of a routed call, stored on the usage log so the detail view can
+// show every retry and the platform fallback separately.
+export interface RoutingAttempt {
+  stage: 'byok' | 'platform'
+  name: string
+  provider?: string
+  status: 'success' | 'error' | 'rate_limited'
+  error_code?: string
+  latency_millis?: number
 }
 
 export interface PublicSession {
@@ -643,6 +640,7 @@ export interface UsageEntry {
   model_display_name?: string
   requested_model?: string
   routing_attempts: number
+  routing_chain?: RoutingAttempt[]
   channel_id: number
   channel_name?: string
   channel_provider?: string
@@ -1042,6 +1040,7 @@ export interface Settings {
   trial_rpm: number
   trial_require_login: boolean
   store_request_payloads: boolean
+  byok_enabled: boolean
   tenant_default_rpm: number
   tenant_default_tpm: number
   user_default_rpm: number

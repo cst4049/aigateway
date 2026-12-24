@@ -53,7 +53,11 @@ type UsageLog struct {
 	RequestedModel string `json:"requested_model" gorm:"size:128;not null;default:''"`
 	// RoutingAttempts counts the candidate models the gateway tried. It is at
 	// least one and greater than one when a smart route fell back.
-	RoutingAttempts  int    `json:"routing_attempts" gorm:"not null;default:1"`
+	RoutingAttempts int `json:"routing_attempts" gorm:"not null;default:1"`
+	// RoutingChain is the JSON array of per-attempt records behind
+	// RoutingAttempts (relay, status, error) so the detail view can show the
+	// full retry and fallback path. Empty for single-channel calls.
+	RoutingChain     string `json:"routing_chain" gorm:"type:text;not null;default:''"`
 	ChannelID        int64  `json:"channel_id" gorm:"not null;default:0;index"`
 	ChannelName      string `json:"channel_name" gorm:"size:64;not null;default:''"`
 	ChannelProvider  string `json:"channel_provider" gorm:"size:32;not null;default:''"`
