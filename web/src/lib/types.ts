@@ -939,6 +939,15 @@ export interface ModelUsage {
   charged_micros: number
 }
 
+export interface TokenUsage {
+  token_id: number
+  token_name: string
+  calls: number
+  tokens: number
+  cost_micros: number
+  charged_micros: number
+}
+
 export interface ChannelUsage {
   channel_id: number
   channel_name: string
@@ -1002,6 +1011,7 @@ export interface Overview {
   distinct_models: number
   series: UsagePoint[]
   top_models: ModelUsage[]
+  top_tokens?: TokenUsage[]
   top_channels?: ChannelUsage[]
   top_organizations?: OrganizationUsage[]
   top_organizations_by_amount?: OrganizationUsage[]

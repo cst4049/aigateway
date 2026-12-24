@@ -10,14 +10,14 @@ import { notifyInfo } from '@/lib/notify'
 import type { Application, Overview, Wallet as WalletView } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, EmptyState, PageHeader, Spinner, statusTone } from '@/components/ui'
 import { OverviewPanel } from '@/components/overview/overview-panel'
-import { OverviewRangeFilter, currentMonthRange, type OverviewGranularity, type OverviewRangeValue } from '@/components/overview/overview-range-filter'
+import { GranularityTabs, OverviewRangeFilter, todayRange, type OverviewGranularity, type OverviewRangeValue } from '@/components/overview/overview-range-filter'
 import { capitalize } from '@/lib/utils'
 
 export function DashboardPage() {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const session = useSession()
-  const [range, setRange] = useState<OverviewRangeValue>(currentMonthRange)
+  const [range, setRange] = useState<OverviewRangeValue>(todayRange)
   const [granularity, setGranularity] = useState<OverviewGranularity>('auto')
 
   const overview = useQuery({
@@ -42,6 +42,16 @@ export function DashboardPage() {
 
   const memberships = session.data.memberships
   const pendingApplications = applications.data?.filter((application) => application.status === 'pending') ?? []
+  // All-time spans have empty inputs; the loaded overview's actual bounds
+  // decide which granularities are offered.
+  const granularityTabs = (
+    <GranularityTabs
+      value={overview.data?.granularity ?? granularity}
+      from={range.from || overview.data?.range_start || ''}
+      to={range.to || overview.data?.range_end || ''}
+      onChange={setGranularity}
+    />
+  )
 
   return (
     <div>
@@ -60,6 +70,7 @@ export function DashboardPage() {
         overview={overview.data}
         isPending={overview.isPending}
         variant="personal"
+        granularityTabs={granularityTabs}
         filter={
           <OverviewRangeFilter
             range={range}

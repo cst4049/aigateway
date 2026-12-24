@@ -29,6 +29,7 @@
   /* Chart palette: a single sequential blue hue for magnitude and trend. */
   --chart-series-1: #2a78d6;
   --chart-series-2: #eb6834;
+  --chart-series-3: #2f9e63;
   --chart-surface: #ffffff;
   --chart-grid: #e1e0d9;
   --chart-axis: #c3c2b7;
@@ -60,6 +61,7 @@
   --popover-foreground: #e2e8f0;
   --chart-series-1: #3987e5;
   --chart-series-2: #d95926;
+  --chart-series-3: #3dbd8a;
   --chart-surface: #111a2e;
   --chart-grid: #24314d;
   --chart-axis: #475569;

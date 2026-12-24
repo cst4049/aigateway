@@ -11,7 +11,7 @@ import { orgRoleLabel } from '@/lib/roles'
 import type { Overview } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, Modal, PageHeader } from '@/components/ui'
 import { OverviewPanel } from '@/components/overview/overview-panel'
-import { OverviewRangeFilter, currentMonthRange, type OverviewGranularity, type OverviewRangeValue } from '@/components/overview/overview-range-filter'
+import { GranularityTabs, OverviewRangeFilter, todayRange, type OverviewGranularity, type OverviewRangeValue } from '@/components/overview/overview-range-filter'
 import { useOrg } from './layout'
 
 // OrgMemberOverviewPage is the caller's own view of this organization: their
@@ -23,7 +23,7 @@ export function OrgMemberOverviewPage() {
   const queryClient = useQueryClient()
   const session = useSession()
   const { org } = useOrg()
-  const [range, setRange] = useState<OverviewRangeValue>(currentMonthRange)
+  const [range, setRange] = useState<OverviewRangeValue>(todayRange)
   const [granularity, setGranularity] = useState<OverviewGranularity>('auto')
   const [leaveOpen, setLeaveOpen] = useState(false)
 
@@ -55,6 +55,16 @@ export function OrgMemberOverviewPage() {
   const used = overview.data?.used_micros ?? org.used_micros
   const remaining = overview.data?.remaining_micros ?? org.remaining_micros
   const percent = quota > 0 ? Math.min(100, Math.round((used / quota) * 100)) : 0
+  // All-time spans have empty inputs; the loaded overview's actual bounds
+  // decide which granularities are offered.
+  const granularityTabs = (
+    <GranularityTabs
+      value={overview.data?.granularity ?? granularity}
+      from={range.from || overview.data?.range_start || ''}
+      to={range.to || overview.data?.range_end || ''}
+      onChange={setGranularity}
+    />
+  )
 
   return (
     <div className="space-y-6">
@@ -83,6 +93,7 @@ export function OrgMemberOverviewPage() {
         overview={overview.data}
         isPending={overview.isPending}
         variant="personal"
+        granularityTabs={granularityTabs}
         filter={
           <OverviewRangeFilter
             range={range}

@@ -8,7 +8,6 @@ import { queryKeys, useSession } from '@/lib/queries'
 import type {
   Application,
   Overview,
-  OverviewWindow,
   SystemAlertEntry,
   SystemResources,
 } from '@/lib/types'
@@ -16,20 +15,18 @@ import { MenuKeys } from '@/lib/menus'
 import { Card, CardBody, PageHeader } from '@/components/ui'
 import { OverviewPanel } from '@/components/overview/overview-panel'
 import { OpsOverviewPanel } from '@/components/overview/ops-overview-panel'
-import { OverviewRangeFilter, currentMonthRange, type OverviewGranularity, type OverviewRangeValue } from '@/components/overview/overview-range-filter'
+import { GranularityTabs, OverviewRangeFilter, todayRange, type OverviewGranularity, type OverviewRangeValue } from '@/components/overview/overview-range-filter'
 
 export function AdminOverviewPage() {
   const { t } = useTranslation()
   const session = useSession()
   const isOpsAdmin = session.data?.user.role === 'ops_admin'
   const permissions = session.data?.menu_permissions ?? []
-  const [window, setWindow] = useState<OverviewWindow>('7d')
-  const [range, setRange] = useState<OverviewRangeValue>(currentMonthRange)
+  const [range, setRange] = useState<OverviewRangeValue>(todayRange)
   const [granularity, setGranularity] = useState<OverviewGranularity>('auto')
   const overview = useQuery({
-    queryKey: queryKeys.adminOverview(isOpsAdmin ? `${range.from}:${range.to}:${granularity}` : window),
+    queryKey: queryKeys.adminOverview(`${range.from}:${range.to}:${granularity}`),
     queryFn: () => {
-      if (!isOpsAdmin) return api<Overview>(`/admin/overview?window=${window}`)
       const params = new URLSearchParams({ from: range.from, to: range.to })
       if (granularity !== 'auto') params.set('granularity', granularity)
       return api<Overview>(`/admin/overview?${params.toString()}`)
@@ -62,14 +59,24 @@ export function AdminOverviewPage() {
       }
     : undefined
 
-  const rangeFilter = isOpsAdmin ? (
+  const rangeFilter = (
     <OverviewRangeFilter
       range={range}
       granularity={granularity}
       onRangeChange={setRange}
       onGranularityChange={setGranularity}
     />
-  ) : undefined
+  )
+  // All-time spans have empty inputs; the loaded overview's actual bounds
+  // decide which granularities are offered.
+  const granularityTabs = (
+    <GranularityTabs
+      value={overview.data?.granularity ?? granularity}
+      from={range.from || overview.data?.range_start || ''}
+      to={range.to || overview.data?.range_end || ''}
+      onChange={setGranularity}
+    />
+  )
 
   const pendingApplicationsCard = pendingApplications.data && pendingApplications.data.meta.total > 0 ? (
     <Card className={isOpsAdmin ? 'mt-6 border-amber-500/30 bg-amber-500/5' : 'mb-6 border-amber-500/30 bg-amber-500/5'}>
@@ -107,13 +114,13 @@ export function AdminOverviewPage() {
       {!isOpsAdmin ? pendingApplicationsCard : null}
 
       {isOpsAdmin ? (
-        <OpsOverviewPanel overview={overview.data} isPending={overview.isPending} filter={rangeFilter} />
+        <OpsOverviewPanel overview={overview.data} isPending={overview.isPending} filter={rangeFilter} granularityTabs={granularityTabs} />
       ) : (
         <OverviewPanel
           overview={overview.data}
           isPending={overview.isPending}
-          window={window}
-          onWindowChange={setWindow}
+          filter={rangeFilter}
+          granularityTabs={granularityTabs}
           variant="admin"
           overviewRole="administrator"
           systemResources={systemResources.data}

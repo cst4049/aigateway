@@ -434,7 +434,7 @@ function UsageOverviewTab(props: { orgId: number; canManage: boolean }) {
         <CardHeader title={t('Usage trend')} description={t('Daily totals over the selected period.')} />
         <CardBody>
           <TrendChart
-            points={data.series.map((point) => ({ date: point.date, value: point.charged_micros }))}
+            series={[{ points: data.series.map((point) => ({ date: point.date, value: point.charged_micros })) }]}
             title={t('Amount used')}
             formatValue={(value) => formatMicros(value, i18n.language)}
             formatAxis={(value) => `¥${formatCompactNumber(value / 1_000_000, i18n.language)}`}

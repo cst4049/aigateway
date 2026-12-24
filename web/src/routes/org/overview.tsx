@@ -14,7 +14,7 @@ import { orgRoleLabel } from '@/lib/roles'
 import type { OrgMember, OrgView, Overview, Unit } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, Field, Input, Modal } from '@/components/ui'
 import { OrgOverviewPanel } from '@/components/overview/org-overview-panel'
-import { OverviewRangeFilter, currentMonthRange, type OverviewGranularity, type OverviewRangeValue } from '@/components/overview/overview-range-filter'
+import { GranularityTabs, OverviewRangeFilter, todayRange, type OverviewGranularity, type OverviewRangeValue } from '@/components/overview/overview-range-filter'
 import { useOrg } from './layout'
 
 const settingsSchema = z.object({
@@ -33,7 +33,7 @@ export function OrgOverviewPage() {
   const [leaveOpen, setLeaveOpen] = useState(false)
   const [transferOpen, setTransferOpen] = useState(false)
   const [transferTo, setTransferTo] = useState('')
-  const [range, setRange] = useState<OverviewRangeValue>(currentMonthRange)
+  const [range, setRange] = useState<OverviewRangeValue>(todayRange)
   const [granularity, setGranularity] = useState<OverviewGranularity>('auto')
 
   const overview = useQuery({
@@ -113,6 +113,16 @@ export function OrgOverviewPage() {
       onGranularityChange={setGranularity}
     />
   )
+  // All-time spans have empty inputs; the loaded overview's actual bounds
+  // decide which granularities are offered.
+  const granularityTabs = (
+    <GranularityTabs
+      value={overview.data?.granularity ?? granularity}
+      from={range.from || overview.data?.range_start || ''}
+      to={range.to || overview.data?.range_end || ''}
+      onChange={setGranularity}
+    />
+  )
 
   return (
     <div className="space-y-6">
@@ -120,6 +130,7 @@ export function OrgOverviewPage() {
         overview={overview.data}
         isPending={overview.isPending}
         filter={rangeFilter}
+        granularityTabs={granularityTabs}
         canManageOrg={canManage}
       />
 

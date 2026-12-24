@@ -27,9 +27,10 @@ interface OpsOverviewPanelProps {
   overview?: Overview
   isPending: boolean
   filter?: ReactNode
+  granularityTabs?: ReactNode
 }
 
-export function OpsOverviewPanel({ overview, isPending, filter }: OpsOverviewPanelProps) {
+export function OpsOverviewPanel({ overview, isPending, filter, granularityTabs }: OpsOverviewPanelProps) {
   const { t, i18n } = useTranslation()
   const [orgMetric, setOrgMetric] = useState<OrgMetric>('charged')
   const [userMetric, setUserMetric] = useState<OrgMetric>('charged')
@@ -165,10 +166,10 @@ export function OpsOverviewPanel({ overview, isPending, filter }: OpsOverviewPan
 
       <div className="grid gap-6 xl:grid-cols-3">
         <Card>
-          <CardHeader title={t('Calls trend')} />
+          <CardHeader title={t('Calls trend')} actions={granularityTabs} />
           <CardBody>
             <TrendChart
-              points={callsPoints}
+              series={[{ points: callsPoints }]}
               title={t('Calls trend')}
               formatValue={num}
               formatAxis={num}
@@ -178,10 +179,10 @@ export function OpsOverviewPanel({ overview, isPending, filter }: OpsOverviewPan
           </CardBody>
         </Card>
         <Card>
-          <CardHeader title={t('Daily token usage')} />
+          <CardHeader title={t('Daily token usage')} actions={granularityTabs} />
           <CardBody>
             <TrendChart
-              points={tokenPoints}
+              series={[{ points: tokenPoints }]}
               title={t('Daily token usage')}
               formatValue={num}
               formatAxis={num}
@@ -191,10 +192,10 @@ export function OpsOverviewPanel({ overview, isPending, filter }: OpsOverviewPan
           </CardBody>
         </Card>
         <Card>
-          <CardHeader title={t('Spend trend')} />
+          <CardHeader title={t('Spend trend')} actions={granularityTabs} />
           <CardBody>
             <TrendChart
-              points={spendPoints}
+              series={[{ points: spendPoints }]}
               title={t('Spend trend')}
               formatValue={money}
               formatAxis={(value) => `¥${formatCompactNumber(value / 1_000_000, i18n.language)}`}

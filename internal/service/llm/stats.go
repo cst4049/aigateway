@@ -40,6 +40,17 @@ type ModelUsageView struct {
 	ChargedMicros int64  `json:"charged_micros"`
 }
 
+// TokenUsageView is one row of the API-key ranking, keyed by the token that
+// authenticated the request.
+type TokenUsageView struct {
+	TokenID       int64  `json:"token_id"`
+	TokenName     string `json:"token_name"`
+	Calls         int64  `json:"calls"`
+	Tokens        int64  `json:"tokens"`
+	CostMicros    int64  `json:"cost_micros"`
+	ChargedMicros int64  `json:"charged_micros"`
+}
+
 // ChannelUsageView is one row of the channel ranking. Calls includes every
 // routed attempt while SuccessCalls counts only successful calls.
 type ChannelUsageView struct {
@@ -87,6 +98,7 @@ type OverviewView struct {
 	DistinctModels   int64                   `json:"distinct_models"`
 	Series           []UsagePoint            `json:"series"`
 	TopModels        []ModelUsageView        `json:"top_models"`
+	TopTokens        []TokenUsageView        `json:"top_tokens"`
 	TopChannels      []ChannelUsageView      `json:"top_channels"`
 	TopOrganizations []OrganizationUsageView `json:"top_organizations"`
 	// TopOrganizationsBy* rank the same organization totals by the selected
@@ -399,8 +411,9 @@ func (s *Service) OrgOverview(userID, orgID int64, window string) (*OverviewView
 }
 
 // OrgOverviewRange summarizes organization activity over an inclusive UTC
-// range. The range may be dates or datetimes; granularity is minute, hour, day
-// or month, and defaults from the range length when empty or "auto".
+// range. The range may be dates or datetimes; granularity is minute, hour,
+// day, month or year, and defaults from the range length when empty or
+// "auto".
 func (s *Service) OrgOverviewRange(userID, orgID int64, from, to, granularity string) (*OverviewView, error) {
 	org, member, err := s.orgs.Access(userID, orgID)
 	if err != nil {
@@ -807,6 +820,42 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, window string, start, endE
 	for _, row := range modelRows {
 		overview.TopModels = append(overview.TopModels, ModelUsageView{
 			ModelName:     row.ModelName,
+			Calls:         row.Calls,
+			Tokens:        row.Tokens,
+			CostMicros:    row.CostMicros,
+			ChargedMicros: row.ChargedMicros,
+		})
+	}
+
+	// Top API keys by spend. Grouping by id and name together keeps unnamed or
+	// deleted tokens from collapsing into a single row.
+	var tokenRows []struct {
+		TokenID       int64
+		TokenName     string
+		Calls         int64
+		Tokens        int64
+		CostMicros    int64
+		ChargedMicros int64
+	}
+	if err := query.Session(&gorm.Session{}).
+		Select(`token_id,
+			MAX(token_name) AS token_name,
+			COUNT(*) AS calls,
+			COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
+			COALESCE(SUM(cost_micros), 0) AS cost_micros,
+			COALESCE(SUM(charged_micros), 0) AS charged_micros`).
+		Where("created_at >= ?", start).
+		Group("token_id").
+		Order("charged_micros DESC").
+		Limit(maxTopModels).
+		Scan(&tokenRows).Error; err != nil {
+		return nil, err
+	}
+	overview.TopTokens = make([]TokenUsageView, 0, len(tokenRows))
+	for _, row := range tokenRows {
+		overview.TopTokens = append(overview.TopTokens, TokenUsageView{
+			TokenID:       row.TokenID,
+			TokenName:     row.TokenName,
 			Calls:         row.Calls,
 			Tokens:        row.Tokens,
 			CostMicros:    row.CostMicros,

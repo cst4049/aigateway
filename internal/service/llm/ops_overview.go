@@ -21,6 +21,7 @@ const (
 	overviewGranularityHour   = "hour"
 	overviewGranularityDay    = "day"
 	overviewGranularityMonth  = "month"
+	overviewGranularityYear   = "year"
 )
 
 type overviewRange struct {
@@ -59,8 +60,9 @@ type ChannelHealthSummary struct {
 
 // AdminOverviewRange summarizes the platform over an inclusive UTC range and
 // compares its key metrics with the matching range in the previous calendar
-// month. The range may be dates or datetimes; granularity is minute, hour, day
-// or month, and defaults from the range length when empty or "auto".
+// month. The range may be dates or datetimes; granularity is minute, hour,
+// day, month or year, and defaults from the range length when empty or
+// "auto".
 func (s *Service) AdminOverviewRange(actor *model.User, from, to, granularity string) (*OverviewView, error) {
 	if actor == nil || !actor.IsStaff() {
 		return nil, common.ErrForbidden
@@ -279,7 +281,7 @@ func resolveOverviewGranularity(raw string, duration time.Duration) (string, err
 	switch value {
 	case "", "auto":
 		return defaultOverviewGranularity(duration), nil
-	case overviewGranularityMinute, overviewGranularityHour, overviewGranularityDay, overviewGranularityMonth:
+	case overviewGranularityMinute, overviewGranularityHour, overviewGranularityDay, overviewGranularityMonth, overviewGranularityYear:
 		return value, nil
 	default:
 		return "", invalidOverviewGranularityError()
@@ -287,14 +289,17 @@ func resolveOverviewGranularity(raw string, duration time.Duration) (string, err
 }
 
 // defaultOverviewGranularity picks the bucket size that keeps a trend chart
-// readable: under a day uses minutes, a day uses hours, a month uses days and
-// a half-year or more uses months.
+// readable and matches the span: hour-scale spans use minutes, day-scale spans
+// use hours, month-scale spans use days, year-scale spans use months and
+// multi-year spans use years.
 func defaultOverviewGranularity(duration time.Duration) string {
 	switch {
 	case duration < 24*time.Hour:
 		return overviewGranularityMinute
 	case duration <= 3*24*time.Hour:
 		return overviewGranularityHour
+	case duration >= 2*365*24*time.Hour:
+		return overviewGranularityYear
 	case duration >= 180*24*time.Hour:
 		return overviewGranularityMonth
 	default:
@@ -313,6 +318,8 @@ func overviewBucketSQL(granularity string, clickhouse bool) string {
 			return "formatDateTime(created_at, '%Y-%m-%d %H:00', 'UTC')"
 		case overviewGranularityMonth:
 			return "formatDateTime(created_at, '%Y-%m', 'UTC')"
+		case overviewGranularityYear:
+			return "formatDateTime(created_at, '%Y', 'UTC')"
 		default:
 			return "formatDateTime(created_at, '%Y-%m-%d', 'UTC')"
 		}
@@ -324,6 +331,8 @@ func overviewBucketSQL(granularity string, clickhouse bool) string {
 		return "TO_CHAR(date_trunc('hour', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD HH24') || ':00'"
 	case overviewGranularityMonth:
 		return "TO_CHAR(date_trunc('month', created_at AT TIME ZONE 'UTC'), 'YYYY-MM')"
+	case overviewGranularityYear:
+		return "TO_CHAR(date_trunc('year', created_at AT TIME ZONE 'UTC'), 'YYYY')"
 	default:
 		return "TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')"
 	}
@@ -338,6 +347,8 @@ func truncateOverviewTime(value time.Time, granularity string) time.Time {
 		return time.Date(value.Year(), value.Month(), value.Day(), value.Hour(), 0, 0, 0, time.UTC)
 	case overviewGranularityMonth:
 		return time.Date(value.Year(), value.Month(), 1, 0, 0, 0, 0, time.UTC)
+	case overviewGranularityYear:
+		return time.Date(value.Year(), 1, 1, 0, 0, 0, 0, time.UTC)
 	default:
 		return time.Date(value.Year(), value.Month(), value.Day(), 0, 0, 0, 0, time.UTC)
 	}
@@ -351,6 +362,8 @@ func nextOverviewBucket(value time.Time, granularity string) time.Time {
 		return value.Add(time.Hour)
 	case overviewGranularityMonth:
 		return value.AddDate(0, 1, 0)
+	case overviewGranularityYear:
+		return value.AddDate(1, 0, 0)
 	default:
 		return value.AddDate(0, 0, 1)
 	}
@@ -365,6 +378,8 @@ func overviewBucketLabel(value time.Time, granularity string) string {
 		return value.Format("2006-01-02 15:00")
 	case overviewGranularityMonth:
 		return value.Format("2006-01")
+	case overviewGranularityYear:
+		return value.Format("2006")
 	default:
 		return value.Format("2006-01-02")
 	}

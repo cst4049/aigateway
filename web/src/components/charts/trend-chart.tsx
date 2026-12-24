@@ -6,8 +6,14 @@ export interface TrendPoint {
   value: number
 }
 
-interface TrendChartProps {
+export interface TrendSeries {
   points: TrendPoint[]
+  // Legend / table label; defaults to the chart title for the first series.
+  label?: string
+}
+
+interface TrendChartProps {
+  series: TrendSeries[]
   title: string
   formatValue: (value: number) => string
   formatAxis?: (value: number) => string
@@ -18,6 +24,10 @@ interface TrendChartProps {
 const WIDTH = 720
 const HEIGHT = 240
 const PADDING = { top: 16, right: 18, bottom: 30, left: 58 }
+
+// Mark colors follow the fixed chart palette order and are never cycled past
+// it; charts with more than three series are folded by the caller.
+const SERIES_COLORS = ['var(--chart-series-1)', 'var(--chart-series-2)', 'var(--chart-series-3)']
 
 function niceMax(value: number) {
   if (!Number.isFinite(value) || value <= 0) return 1
@@ -35,28 +45,32 @@ export function TrendChart(props: TrendChartProps) {
   const { t } = useTranslation()
   const gradientId = useId().replace(/:/g, '')
   const [hover, setHover] = useState<number | null>(null)
-  const points = props.points
+  const series = props.series.filter((item) => item.points.length > 0)
   const formatAxis = props.formatAxis ?? props.formatValue
   const width = props.width ?? WIDTH
+  const primary = series[0]
+  const points = primary?.points ?? []
 
   const innerWidth = width - PADDING.left - PADDING.right
   const innerHeight = HEIGHT - PADDING.top - PADDING.bottom
-  const maximum = niceMax(Math.max(0, ...points.map((point) => point.value)))
+  const maximum = niceMax(Math.max(
+    0,
+    ...series.flatMap((item) => item.points.map((point) => point.value)),
+  ))
   const step = points.length > 1 ? innerWidth / (points.length - 1) : 0
   const x = (index: number) => PADDING.left + (points.length > 1 ? index * step : innerWidth / 2)
   const y = (value: number) => PADDING.top + innerHeight - (value / maximum) * innerHeight
 
-  const linePath = points.length === 0
+  const linePath = (seriePoints: TrendPoint[]) => seriePoints.length === 0
     ? ''
-    : points.map((point, index) => `${index === 0 ? 'M' : 'L'} ${x(index).toFixed(2)} ${y(point.value).toFixed(2)}`).join(' ')
+    : seriePoints.map((point, index) => `${index === 0 ? 'M' : 'L'} ${x(index).toFixed(2)} ${y(point.value).toFixed(2)}`).join(' ')
   const areaPath = points.length === 0
     ? ''
-    : `${linePath} L ${x(points.length - 1).toFixed(2)} ${(PADDING.top + innerHeight).toFixed(2)} L ${x(0).toFixed(2)} ${(PADDING.top + innerHeight).toFixed(2)} Z`
+    : `${linePath(points)} L ${x(points.length - 1).toFixed(2)} ${(PADDING.top + innerHeight).toFixed(2)} L ${x(0).toFixed(2)} ${(PADDING.top + innerHeight).toFixed(2)} Z`
 
   const ticks = [0, 1, 2, 3, 4].map((index) => (maximum / 4) * index)
   const labelEvery = Math.max(1, Math.ceil(points.length / 6))
   const active = hover !== null && points[hover] ? hover : null
-  const activePoint = active !== null ? points[active] : null
 
   function handlePointerMove(event: PointerEvent<SVGRectElement>) {
     if (points.length === 0) return
@@ -119,27 +133,33 @@ export function TrendChart(props: TrendChartProps) {
           ) : null,
         )}
 
-        <path d={areaPath} fill={`url(#${gradientId})`} stroke="none" />
-        <path
-          d={linePath}
-          fill="none"
-          strokeWidth={2}
-          strokeLinejoin="round"
-          strokeLinecap="round"
-          style={{ stroke: 'var(--chart-series-1)' }}
-        />
-
-        {points.length > 0 ? (
-          <circle
-            cx={x(points.length - 1)}
-            cy={y(points[points.length - 1].value)}
-            r={4}
+        {points.length > 0 ? <path d={areaPath} fill={`url(#${gradientId})`} stroke="none" /> : null}
+        {series.map((item, seriesIndex) => (
+          <path
+            key={seriesIndex}
+            d={linePath(item.points)}
+            fill="none"
             strokeWidth={2}
-            style={{ fill: 'var(--chart-series-1)', stroke: 'var(--chart-surface)' }}
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            style={{ stroke: SERIES_COLORS[seriesIndex % SERIES_COLORS.length] }}
           />
-        ) : null}
+        ))}
 
-        {active !== null && activePoint ? (
+        {series.map((item, seriesIndex) =>
+          item.points.length > 0 ? (
+            <circle
+              key={seriesIndex}
+              cx={x(item.points.length - 1)}
+              cy={y(item.points[item.points.length - 1].value)}
+              r={4}
+              strokeWidth={2}
+              style={{ fill: SERIES_COLORS[seriesIndex % SERIES_COLORS.length], stroke: 'var(--chart-surface)' }}
+            />
+          ) : null,
+        )}
+
+        {active !== null ? (
           <g>
             <line
               x1={x(active)}
@@ -149,13 +169,18 @@ export function TrendChart(props: TrendChartProps) {
               strokeWidth={1}
               style={{ stroke: 'var(--chart-axis)' }}
             />
-            <circle
-              cx={x(active)}
-              cy={y(activePoint.value)}
-              r={4}
-              strokeWidth={2}
-              style={{ fill: 'var(--chart-series-1)', stroke: 'var(--chart-surface)' }}
-            />
+            {series.map((item, seriesIndex) =>
+              item.points[active] ? (
+                <circle
+                  key={seriesIndex}
+                  cx={x(active)}
+                  cy={y(item.points[active].value)}
+                  r={4}
+                  strokeWidth={2}
+                  style={{ fill: SERIES_COLORS[seriesIndex % SERIES_COLORS.length], stroke: 'var(--chart-surface)' }}
+                />
+              ) : null,
+            )}
           </g>
         ) : null}
 
@@ -170,16 +195,42 @@ export function TrendChart(props: TrendChartProps) {
         />
       </svg>
 
-      {active !== null && activePoint ? (
+      {series.length > 1 ? (
+        <div className="absolute left-[68px] top-0 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+          {series.map((item, seriesIndex) => (
+            <span key={seriesIndex} className="flex items-center gap-1">
+              <span
+                className="size-2 rounded-full"
+                style={{ backgroundColor: SERIES_COLORS[seriesIndex % SERIES_COLORS.length] }}
+                aria-hidden="true"
+              />
+              {item.label ?? props.title}
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      {active !== null ? (
         <div
           className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-[calc(100%+10px)] whitespace-nowrap rounded-lg border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground shadow-lg"
           style={{
             left: `${Math.min(92, Math.max(8, (x(active) / width) * 100))}%`,
-            top: `${(y(activePoint.value) / HEIGHT) * 100}%`,
+            top: `${(y(Math.max(...series.map((item) => item.points[active]?.value ?? 0))) / HEIGHT) * 100}%`,
           }}
         >
-          <p className="text-muted-foreground">{activePoint.date}</p>
-          <p className="font-medium tabular-nums">{props.formatValue(activePoint.value)}</p>
+          <p className="text-muted-foreground">{points[active]?.date}</p>
+          {series.map((item, seriesIndex) =>
+            item.points[active] ? (
+              <p key={seriesIndex} className="flex items-center gap-1.5 font-medium tabular-nums">
+                <span
+                  className="size-2 rounded-full"
+                  style={{ backgroundColor: SERIES_COLORS[seriesIndex % SERIES_COLORS.length] }}
+                  aria-hidden="true"
+                />
+                {props.formatValue(item.points[active].value)}
+              </p>
+            ) : null,
+          )}
         </div>
       ) : null}
 
@@ -192,14 +243,22 @@ export function TrendChart(props: TrendChartProps) {
             <thead className="sticky top-0 border-b bg-muted/60 text-muted-foreground">
               <tr>
                 <th className="px-3 py-1.5 font-medium">{t('Date')}</th>
-                <th className="px-3 py-1.5 text-right font-medium">{props.title}</th>
+                {series.map((item, seriesIndex) => (
+                  <th key={seriesIndex} className="px-3 py-1.5 text-right font-medium">
+                    {item.label ?? props.title}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody className="divide-y">
-              {points.map((point) => (
+              {points.map((point, index) => (
                 <tr key={point.date}>
                   <td className="px-3 py-1.5 text-muted-foreground">{point.date}</td>
-                  <td className="px-3 py-1.5 text-right tabular-nums">{props.formatValue(point.value)}</td>
+                  {series.map((item, seriesIndex) => (
+                    <td key={seriesIndex} className="px-3 py-1.5 text-right tabular-nums">
+                      {props.formatValue(item.points[index]?.value ?? 0)}
+                    </td>
+                  ))}
                 </tr>
               ))}
             </tbody>

@@ -1,22 +1,19 @@
-import { useState, type ReactNode } from 'react'
+import { type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Activity, BellRing, Boxes, Building2, Coins, Cpu, Database, HardDrive, Layers, MemoryStick, Network, UsersRound, Wallet } from 'lucide-react'
 import { formatBytes, formatCompactNumber, formatMicros, formatNumber } from '@/lib/format'
-import type { Overview, OverviewWindow, Settings, SystemResources } from '@/lib/types'
+import type { Overview, Settings, SystemResources } from '@/lib/types'
 import { Card, CardBody, CardHeader, EmptyState, Spinner } from '@/components/ui'
 import { TrendChart } from '@/components/charts/trend-chart'
 import { overviewDateLabel } from '@/components/overview/overview-range-filter'
 import { cn } from '@/lib/utils'
 
-type Metric = 'calls' | 'tokens' | 'spend'
-
 interface OverviewPanelProps {
   overview?: Overview
   isPending: boolean
-  window?: OverviewWindow
-  onWindowChange?: (window: OverviewWindow) => void
   variant: 'personal' | 'org' | 'admin'
   filter?: ReactNode
+  granularityTabs?: ReactNode
   canManageOrg?: boolean
   overviewRole?: 'administrator' | 'operations'
   systemResources?: SystemResources
@@ -27,12 +24,8 @@ interface OverviewPanelProps {
   recharge?: { amountMicros: number; loaded: number; total: number; complete: boolean }
 }
 
-const windows: OverviewWindow[] = ['7d', '30d', '90d']
-const metrics: Metric[] = ['calls', 'tokens', 'spend']
-
 export function OverviewPanel(props: OverviewPanelProps) {
   const { t, i18n } = useTranslation()
-  const [metric, setMetric] = useState<Metric>('calls')
   const overview = props.overview
   const totalTokens = (overview?.prompt_tokens ?? 0) + (overview?.completion_tokens ?? 0)
 
@@ -53,27 +46,16 @@ export function OverviewPanel(props: OverviewPanelProps) {
     )
   }
 
-  const formatMetric = (value: number) => {
-    if (metric === 'spend') return formatMicros(value, i18n.language)
-    return formatCompactNumber(value, i18n.language)
-  }
-  const formatAxis = (value: number) => {
-    if (metric === 'spend') return `¥${formatCompactNumber(value / 1_000_000, i18n.language)}`
-    return formatCompactNumber(value, i18n.language)
-  }
-  const points = overview.series.map((point) => ({
-    date: point.date,
-    value: metric === 'calls'
-      ? point.calls
-      : metric === 'tokens'
-        ? point.prompt_tokens + point.completion_tokens
-        : point.charged_micros,
-  }))
-  const metricTitle = metric === 'calls'
-    ? t('Calls')
-    : metric === 'tokens'
-      ? t('Tokens')
-      : t('Amount used')
+  const num = (value: number) => formatCompactNumber(value, i18n.language)
+  const money = (value: number) => formatMicros(value, i18n.language)
+  const callsPoints = overview.series.map((point) => ({ date: point.date, value: point.calls }))
+  const inputPoints = overview.series.map((point) => ({ date: point.date, value: point.prompt_tokens }))
+  const outputPoints = overview.series.map((point) => ({ date: point.date, value: point.completion_tokens }))
+  const totalPoints = overview.series.map((point) => ({ date: point.date, value: point.prompt_tokens + point.completion_tokens }))
+  const spendPoints = overview.series.map((point) => ({ date: point.date, value: point.charged_micros }))
+  const formatDateLabel = overview.granularity
+    ? (value: string) => overviewDateLabel(value, overview.granularity)
+    : undefined
 
   const topMax = Math.max(1, ...overview.top_models.map((model) => model.calls))
 
@@ -213,83 +195,123 @@ export function OverviewPanel(props: OverviewPanelProps) {
         )
       ) : null}
 
-      <div className="grid gap-6 xl:grid-cols-[1.6fr_1fr]">
+      <div className="grid gap-6 xl:grid-cols-3">
         <Card>
-          <CardHeader
-            title={t('Usage trend')}
-            description={props.filter ? t('Totals over the selected period.') : t('Daily totals over the selected period.')}
-            actions={
-              <div className="flex flex-wrap items-center gap-2">
-                <Segmented
-                  value={metric}
-                  options={metrics.map((item) => ({
-                    value: item,
-                    label: item === 'calls' ? t('Calls') : item === 'tokens' ? t('Tokens') : t('Amount used'),
-                  }))}
-                  onChange={(value) => setMetric(value as Metric)}
-                />
-                {props.window && props.onWindowChange ? (
-                  <Segmented
-                    value={props.window}
-                    options={windows.map((item) => ({ value: item, label: t(item === '7d' ? '7 days' : item === '30d' ? '30 days' : '90 days') }))}
-                    onChange={(value) => props.onWindowChange?.(value as OverviewWindow)}
-                  />
-                ) : null}
-              </div>
-            }
-          />
+          <CardHeader title={t('Calls trend')} actions={props.granularityTabs} />
           <CardBody>
             <TrendChart
-              points={points}
-              title={metricTitle}
-              formatValue={formatMetric}
-              formatAxis={formatAxis}
-              formatDateLabel={overview.granularity ? (value) => overviewDateLabel(value, overview.granularity) : undefined}
+              series={[{ points: callsPoints }]}
+              title={t('Calls trend')}
+              formatValue={num}
+              formatDateLabel={formatDateLabel}
             />
           </CardBody>
         </Card>
 
         <Card>
-          <CardHeader title={t('Most used models')} description={t('Ranked by call count in this period.')} />
-          {overview.top_models.length === 0 ? (
-            <EmptyState title={t('No usage yet')} description={t('Usage appears here after the first request.')} />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
-                  <tr>
-                    <th className="px-5 py-3 font-medium">{t('Model')}</th>
-                    <th className="px-5 py-3 font-medium">{t('Calls')}</th>
-                    <th className="px-5 py-3 text-right font-medium">{t('Amount used')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {overview.top_models.map((model) => (
-                    <tr key={model.model_name}>
-                      <td className="px-5 py-3">
-                        <p className="max-w-44 truncate font-mono text-xs" title={model.model_name}>{model.model_name}</p>
-                        <p className="text-xs text-muted-foreground">{formatCompactNumber(model.tokens, i18n.language)} {t('tokens')}</p>
-                      </td>
-                      <td className="px-5 py-3">
-                        <div className="flex items-center gap-2">
-                          <span className="h-1.5 w-16 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-                            <span
-                              className="block h-full rounded-r-[4px]"
-                              style={{ width: `${Math.max(4, (model.calls / topMax) * 100)}%`, backgroundColor: 'var(--chart-series-1)' }}
-                            />
-                          </span>
-                          <span className="tabular-nums">{formatCompactNumber(model.calls, i18n.language)}</span>
-                        </div>
-                      </td>
-                      <td className="px-5 py-3 text-right tabular-nums">{formatMicros(model.charged_micros, i18n.language)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <CardHeader title={t('Token usage trend')} actions={props.granularityTabs} />
+          <CardBody>
+            <TrendChart
+              series={[
+                { points: inputPoints, label: t('Input') },
+                { points: outputPoints, label: t('Output') },
+                { points: totalPoints, label: t('Total') },
+              ]}
+              title={t('Token usage trend')}
+              formatValue={num}
+              formatDateLabel={formatDateLabel}
+            />
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader title={t('Spend trend')} actions={props.granularityTabs} />
+          <CardBody>
+            <TrendChart
+              series={[{ points: spendPoints }]}
+              title={t('Spend trend')}
+              formatValue={money}
+              formatAxis={(value) => `¥${formatCompactNumber(value / 1_000_000, i18n.language)}`}
+              formatDateLabel={formatDateLabel}
+            />
+          </CardBody>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader title={t('Most used models')} description={t('Ranked by call count in this period.')} />
+        {overview.top_models.length === 0 ? (
+          <EmptyState title={t('No usage yet')} description={t('Usage appears here after the first request.')} />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
+                <tr>
+                  <th className="px-5 py-3 font-medium">{t('Model')}</th>
+                  <th className="px-5 py-3 font-medium">{t('Calls')}</th>
+                  <th className="px-5 py-3 text-right font-medium">{t('Amount used')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {overview.top_models.map((model) => (
+                  <tr key={model.model_name}>
+                    <td className="px-5 py-3">
+                      <p className="max-w-44 truncate font-mono text-xs" title={model.model_name}>{model.model_name}</p>
+                      <p className="text-xs text-muted-foreground">{formatCompactNumber(model.tokens, i18n.language)} {t('tokens')}</p>
+                    </td>
+                    <td className="px-5 py-3">
+                      <div className="flex items-center gap-2">
+                        <span className="h-1.5 w-16 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                          <span
+                            className="block h-full rounded-r-[4px]"
+                            style={{ width: `${Math.max(4, (model.calls / topMax) * 100)}%`, backgroundColor: 'var(--chart-series-1)' }}
+                          />
+                        </span>
+                        <span className="tabular-nums">{formatCompactNumber(model.calls, i18n.language)}</span>
+                      </div>
+                    </td>
+                    <td className="px-5 py-3 text-right tabular-nums">{formatMicros(model.charged_micros, i18n.language)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Card>
+        <CardHeader title={t('Top 10 API keys by spend')} description={t('Ranked by amount used in this period.')} />
+        {(overview.top_tokens ?? []).length === 0 ? (
+          <EmptyState title={t('No usage yet')} description={t('Usage appears here after the first request.')} />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
+                <tr>
+                  <th className="px-5 py-3 font-medium">{t('API key')}</th>
+                  <th className="px-5 py-3 font-medium">{t('Calls')}</th>
+                  <th className="px-5 py-3 text-right font-medium">{t('Tokens')}</th>
+                  <th className="px-5 py-3 text-right font-medium">{t('Amount used')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {(overview.top_tokens ?? []).map((token) => (
+                  <tr key={token.token_id}>
+                    <td className="px-5 py-3">
+                      <p className="max-w-44 truncate font-mono text-xs" title={token.token_name}>
+                        {token.token_name || `#${token.token_id}`}
+                      </p>
+                    </td>
+                    <td className="px-5 py-3 tabular-nums">{formatCompactNumber(token.calls, i18n.language)}</td>
+                    <td className="px-5 py-3 text-right tabular-nums">{formatCompactNumber(token.tokens, i18n.language)}</td>
+                    <td className="px-5 py-3 text-right tabular-nums">{formatMicros(token.charged_micros, i18n.language)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
 
       {props.variant === 'admin' && props.overviewRole === 'operations' ? (
         <div className="grid gap-6 xl:grid-cols-3">
@@ -416,30 +438,5 @@ function KpiTile(props: { icon: ReactNode; label: string; value: string; caption
         </div>
       </CardBody>
     </Card>
-  )
-}
-
-function Segmented(props: {
-  value: string
-  options: { value: string; label: string }[]
-  onChange: (value: string) => void
-}) {
-  return (
-    <div className="flex rounded-lg border bg-muted/40 p-0.5">
-      {props.options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          aria-pressed={props.value === option.value}
-          onClick={() => props.onChange(option.value)}
-          className={cn(
-            'rounded-md px-2 py-1 text-xs transition-colors',
-            props.value === option.value ? 'bg-card font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
-          )}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
   )
 }

@@ -14,12 +14,13 @@ interface OrgOverviewPanelProps {
   overview?: Overview
   isPending: boolean
   filter?: ReactNode
+  granularityTabs?: ReactNode
   canManageOrg?: boolean
 }
 
 const metrics: OrgMetric[] = ['charged', 'tokens', 'calls']
 
-export function OrgOverviewPanel({ overview, isPending, filter, canManageOrg }: OrgOverviewPanelProps) {
+export function OrgOverviewPanel({ overview, isPending, filter, granularityTabs, canManageOrg }: OrgOverviewPanelProps) {
   const { t, i18n } = useTranslation()
   const [metric, setMetric] = useState<OrgMetric>('calls')
   const [memberMetric, setMemberMetric] = useState<OrgMetric>('charged')
@@ -96,19 +97,22 @@ export function OrgOverviewPanel({ overview, isPending, filter, canManageOrg }: 
             title={t('Usage trend')}
             description={t('Totals over the selected period.')}
             actions={
-              <Segmented
-                value={metric}
-                options={metrics.map((item) => ({
-                  value: item,
-                  label: item === 'calls' ? t('Calls') : item === 'tokens' ? t('Tokens') : t('Amount used'),
-                }))}
-                onChange={(value) => setMetric(value as OrgMetric)}
-              />
+              <>
+                <Segmented
+                  value={metric}
+                  options={metrics.map((item) => ({
+                    value: item,
+                    label: item === 'calls' ? t('Calls') : item === 'tokens' ? t('Tokens') : t('Amount used'),
+                  }))}
+                  onChange={(value) => setMetric(value as OrgMetric)}
+                />
+                {granularityTabs}
+              </>
             }
           />
           <CardBody>
             <TrendChart
-              points={points}
+              series={[{ points }]}
               title={metricTitle}
               formatValue={(value) => (metric === 'charged' ? money(value) : num(value))}
               formatAxis={(value) => (metric === 'charged' ? `¥${formatCompactNumber(value / 1_000_000, i18n.language)}` : num(value))}
