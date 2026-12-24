@@ -61,23 +61,6 @@ export function OverviewPanel(props: OverviewPanelProps) {
 
   return (
     <div className="space-y-6">
-      {props.filter}
-
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiTile icon={<Activity className="size-5" />} label={t('Calls')} value={formatCompactNumber(overview.calls, i18n.language)} />
-        <KpiTile
-          icon={<Layers className="size-5" />}
-          label={t('Tokens')}
-          value={formatCompactNumber(totalTokens, i18n.language)}
-          caption={t('Input {{input}} · Output {{output}}', {
-            input: formatNumber(overview.prompt_tokens, i18n.language),
-            output: formatNumber(overview.completion_tokens, i18n.language),
-          })}
-        />
-        <KpiTile icon={<Coins className="size-5" />} label={t('Amount used')} value={formatMicros(overview.charged_micros, i18n.language)} />
-        <KpiTile icon={<Cpu className="size-5" />} label={t('Models used')} value={formatCompactNumber(overview.distinct_models, i18n.language)} />
-      </div>
-
       {props.variant === 'org' ? (
         <div className={cn('grid gap-4 sm:grid-cols-2', props.canManageOrg ? 'xl:grid-cols-3' : 'xl:grid-cols-2')}>
           {props.canManageOrg ? (
@@ -195,9 +178,29 @@ export function OverviewPanel(props: OverviewPanelProps) {
         )
       ) : null}
 
-      <div className="grid gap-6 xl:grid-cols-3">
-        <Card>
-          <CardHeader title={t('Calls trend')} actions={props.granularityTabs} />
+      {/* One scope box: the range filter and every chart it drives share the
+          same surface, so the grouping is obvious at a glance. */}
+      <section className="space-y-6 rounded-2xl border bg-muted/30 p-4">
+        {props.filter}
+
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <KpiTile icon={<Activity className="size-5" />} label={t('Calls')} value={formatCompactNumber(overview.calls, i18n.language)} />
+          <KpiTile
+            icon={<Layers className="size-5" />}
+            label={t('Tokens')}
+            value={formatCompactNumber(totalTokens, i18n.language)}
+            caption={t('Input {{input}} · Output {{output}}', {
+              input: formatNumber(overview.prompt_tokens, i18n.language),
+              output: formatNumber(overview.completion_tokens, i18n.language),
+            })}
+          />
+          <KpiTile icon={<Coins className="size-5" />} label={t('Amount used')} value={formatMicros(overview.charged_micros, i18n.language)} />
+          <KpiTile icon={<Cpu className="size-5" />} label={t('Models used')} value={formatCompactNumber(overview.distinct_models, i18n.language)} />
+        </div>
+
+        <div className="grid gap-6 xl:grid-cols-3">
+          <Card>
+            <CardHeader title={t('Calls trend')} actions={props.granularityTabs} />
           <CardBody>
             <TrendChart
               series={[{ points: callsPoints }]}
@@ -360,6 +363,7 @@ export function OverviewPanel(props: OverviewPanelProps) {
           />
         </div>
       ) : null}
+      </section>
     </div>
   )
 }

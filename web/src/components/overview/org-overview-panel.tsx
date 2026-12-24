@@ -24,17 +24,13 @@ export function OrgOverviewPanel({ overview, isPending, filter, granularityTabs,
   const { t, i18n } = useTranslation()
   const [metric, setMetric] = useState<OrgMetric>('calls')
   const [memberMetric, setMemberMetric] = useState<OrgMetric>('charged')
-  const header = (
-    <>
-      <GlobalStatsRow overview={overview} canManageOrg={canManageOrg} />
-      {filter}
-    </>
-  )
+  const header = <GlobalStatsRow overview={overview} canManageOrg={canManageOrg} />
 
   if (isPending && !overview) {
     return (
       <div className="space-y-6">
         {header}
+        {filter}
         <div className="flex justify-center py-20"><Spinner /></div>
       </div>
     )
@@ -43,6 +39,7 @@ export function OrgOverviewPanel({ overview, isPending, filter, granularityTabs,
     return (
       <div className="space-y-6">
         {header}
+        {filter}
         <EmptyState icon={<Activity className="size-6" />} title={t('Could not load usage statistics')} />
       </div>
     )
@@ -91,7 +88,12 @@ export function OrgOverviewPanel({ overview, isPending, filter, granularityTabs,
         <KpiTile icon={<Cpu className="size-5" />} label={t('Models used')} value={num(overview.distinct_models)} />
       </div>
 
-      <div className="grid gap-6 xl:grid-cols-[1.6fr_1fr]">
+      {/* One scope box: the range filter and every chart it drives share the
+          same surface, so the grouping is obvious at a glance. */}
+      <section className="space-y-6 rounded-2xl border bg-muted/30 p-4">
+        {filter}
+
+        <div className="grid gap-6 xl:grid-cols-[1.6fr_1fr]">
         <Card>
           <CardHeader
             title={t('Usage trend')}
@@ -218,6 +220,7 @@ export function OrgOverviewPanel({ overview, isPending, filter, granularityTabs,
           </div>
         )}
       </Card>
+      </section>
     </div>
   )
 }

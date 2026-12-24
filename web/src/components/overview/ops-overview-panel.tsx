@@ -34,17 +34,13 @@ export function OpsOverviewPanel({ overview, isPending, filter, granularityTabs 
   const { t, i18n } = useTranslation()
   const [orgMetric, setOrgMetric] = useState<OrgMetric>('charged')
   const [userMetric, setUserMetric] = useState<OrgMetric>('charged')
-  const header = (
-    <>
-      <GlobalStatsRow overview={overview} />
-      {filter}
-    </>
-  )
+  const header = <GlobalStatsRow overview={overview} />
 
   if (isPending && !overview) {
     return (
       <div className="space-y-6">
         {header}
+        {filter}
         <div className="flex justify-center py-20"><Spinner /></div>
       </div>
     )
@@ -53,6 +49,7 @@ export function OpsOverviewPanel({ overview, isPending, filter, granularityTabs 
     return (
       <div className="space-y-6">
         {header}
+        {filter}
         <EmptyState icon={<Activity className="size-6" />} title={t('Could not load usage statistics')} />
       </div>
     )
@@ -170,20 +167,25 @@ export function OpsOverviewPanel({ overview, isPending, filter, granularityTabs 
         />
       </div>
 
-      <div className="grid gap-6 xl:grid-cols-3">
-        <Card>
-          <CardHeader title={t('Calls trend')} actions={granularityTabs} />
-          <CardBody>
-            <TrendChart
-              series={[{ points: callsPoints }]}
-              title={t('Calls trend')}
-              formatValue={num}
-              formatAxis={num}
-              formatDateLabel={formatDateLabel}
-              width={420}
-            />
-          </CardBody>
-        </Card>
+      {/* One scope box: the range filter and every chart it drives share the
+          same surface, so the grouping is obvious at a glance. */}
+      <section className="space-y-6 rounded-2xl border bg-muted/30 p-4">
+        {filter}
+
+        <div className="grid gap-6 xl:grid-cols-3">
+          <Card>
+            <CardHeader title={t('Calls trend')} actions={granularityTabs} />
+            <CardBody>
+              <TrendChart
+                series={[{ points: callsPoints }]}
+                title={t('Calls trend')}
+                formatValue={num}
+                formatAxis={num}
+                formatDateLabel={formatDateLabel}
+                width={420}
+              />
+            </CardBody>
+          </Card>
         <Card>
           <CardHeader title={t('Token usage trend')} actions={granularityTabs} />
           <CardBody>
@@ -370,6 +372,7 @@ export function OpsOverviewPanel({ overview, isPending, filter, granularityTabs 
           </div>
         )}
       </Card>
+      </section>
     </div>
   )
 }
