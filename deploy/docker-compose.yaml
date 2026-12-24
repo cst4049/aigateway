@@ -1,0 +1,100 @@
+# org-portal full stack: nginx frontend, Go backend, and the external
+# dependencies (PostgreSQL, ClickHouse, Redis). Copy .env.example to .env and
+# set the secrets before the first start.
+
+name: org-portal
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-org_portal}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-org_portal_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-org_portal}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-org_portal} -d ${POSTGRES_DB:-org_portal}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-org_portal}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-org_portal_ch}
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-org_portal_logs}
+    volumes:
+      - chdata:/var/lib/clickhouse
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user ${CLICKHOUSE_USER:-org_portal} --password ${CLICKHOUSE_PASSWORD:-org_portal_ch} --query 'SELECT 1'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  backend:
+    image: org-portal/backend:latest
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: backend
+    environment:
+      ORG_PORTAL_APP_ENV: production
+      ORG_PORTAL_ADDR: ":8080"
+      ORG_PORTAL_DATABASE_URL: postgres://${POSTGRES_USER:-org_portal}:${POSTGRES_PASSWORD:-org_portal_pass}@postgres:5432/${POSTGRES_DB:-org_portal}?sslmode=disable
+      # Call logs live in ClickHouse; billing stays in PostgreSQL.
+      ORG_PORTAL_LOG_URL: clickhouse://clickhouse:9000/${CLICKHOUSE_DB:-org_portal_logs}?username=${CLICKHOUSE_USER:-org_portal}&password=${CLICKHOUSE_PASSWORD:-org_portal_ch}&dial_timeout=10s&connection_open_strategy=in_order
+      ORG_PORTAL_REDIS_ADDR: redis:6379
+      ORG_PORTAL_ADMIN_USERNAME: ${ORG_PORTAL_ADMIN_USERNAME:-admin}
+      ORG_PORTAL_ADMIN_PASSWORD: ${ORG_PORTAL_ADMIN_PASSWORD:?set ORG_PORTAL_ADMIN_PASSWORD in .env}
+      # A fixed secret keeps channel API keys readable across restarts.
+      ORG_PORTAL_CSRF_SECRET: ${ORG_PORTAL_CSRF_SECRET:?set ORG_PORTAL_CSRF_SECRET in .env}
+      ORG_PORTAL_SECRET_KEY: ${ORG_PORTAL_SECRET_KEY:?set ORG_PORTAL_SECRET_KEY in .env}
+      ORG_PORTAL_ALLOWED_ORIGINS: ${ORG_PORTAL_ALLOWED_ORIGINS:-http://localhost}
+      # nginx fronts the backend, so the proxy network ranges are trusted.
+      ORG_PORTAL_TRUSTED_PROXIES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      ORG_PORTAL_SNOWFLAKE_NODE_ID: ${ORG_PORTAL_SNOWFLAKE_NODE_ID:-0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    image: org-portal/frontend:latest
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: frontend
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  chdata:
+  redisdata:

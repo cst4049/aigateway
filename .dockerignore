@@ -1,0 +1,11 @@
+# Keep the build context small: the Dockerfile only needs source files and
+# the deploy configs.
+.git
+.gitignore
+web/node_modules
+web/dist
+web/tsconfig.tsbuildinfo
+**/node_modules
+*.md
+deploy/.env
+deploy/.env.example
