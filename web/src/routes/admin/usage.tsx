@@ -5,9 +5,10 @@ import { ClipboardList, Search } from 'lucide-react'
 import { api, apiList } from '@/lib/api'
 import { buildQuery, queryKeys } from '@/lib/queries'
 import { formatDateTime, formatMicrosExact } from '@/lib/format'
-import type { RoutingAttempt, UsageEntry, UsagePayload } from '@/lib/types'
+import type { UsageChainView, UsageEntry, UsagePayload } from '@/lib/types'
 import { Badge, Button, Card, CardHeader, CopyButton, EmptyState, Input, Modal, PageHeader, Pagination, Spinner } from '@/components/ui'
 import { UsageTable } from '@/components/llm/usage-table'
+import { RoutingChainPanel } from '@/components/llm/routing-chain-panel'
 
 const PAGE_SIZE = 20
 
@@ -35,55 +36,6 @@ function PayloadPanel(props: { title: string; value: string; truncated: boolean 
   )
 }
 
-function attemptStatusTone(status: RoutingAttempt['status']) {
-  if (status === 'success') return 'success' as const
-  if (status === 'rate_limited') return 'warning' as const
-  return 'danger' as const
-}
-
-// Shows the per-attempt routing chain: BYOK relays tried in order, each
-// fallback/retry, and the platform leg that finally served the call.
-function RoutingChainPanel(props: { attempts: RoutingAttempt[] }) {
-  const { t } = useTranslation()
-  return (
-    <section>
-      <h3 className="mb-2 text-sm font-semibold">{t('Routing chain')}</h3>
-      <ol className="space-y-2">
-        {props.attempts.map((attempt, index) => (
-          <li key={`${attempt.stage}-${attempt.name}-${index}`} className="rounded-lg border bg-muted/30 p-3 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono text-muted-foreground">{index + 1}.</span>
-              <Badge tone={attempt.stage === 'platform' ? 'neutral' : 'accent'}>
-                {attempt.stage === 'platform' ? t('Platform fallback') : t('Custom relay')}
-              </Badge>
-              <span className="font-medium">{attempt.name || '—'}</span>
-              {attempt.provider ? <span className="text-muted-foreground">{attempt.provider}</span> : null}
-              {index > 0 ? (
-                <span className="text-muted-foreground">
-                  {attempt.status === 'rate_limited' ? t('Retried after rate limit') : t('Fallback retry')}
-                </span>
-              ) : null}
-              <Badge tone={attemptStatusTone(attempt.status)}>
-                {attempt.status === 'success'
-                  ? t('Success')
-                  : attempt.status === 'rate_limited'
-                    ? t('Rate limited')
-                    : t('Failed')}
-              </Badge>
-              {attempt.latency_millis !== undefined ? (
-                <span className="tabular-nums text-muted-foreground">{t('{{count}} ms', { count: attempt.latency_millis })}</span>
-              ) : null}
-            </div>
-            {attempt.error_code ? (
-              <p className="mt-1 break-all font-mono text-danger">{attempt.error_code}</p>
-            ) : null}
-          </li>
-        ))}
-      </ol>
-    </section>
-  )
-}
-
 export function AdminUsagePage() {
   const { t, i18n } = useTranslation()
   const [model, setModel] = useState('')
@@ -99,6 +51,15 @@ export function AdminUsagePage() {
   const payload = useQuery({
     queryKey: queryKeys.adminUsagePayload(selected?.id ?? 0),
     queryFn: () => api<UsagePayload>(`/admin/usage/${selected?.id}/payload`),
+    enabled: selected !== null && selected.has_payload,
+    retry: false,
+  })
+
+  // The routing chain is fetched only when the detail view opens: usage lists
+  // leave it out so a page of rows never carries every call's chain JSON.
+  const chain = useQuery({
+    queryKey: queryKeys.adminUsageChain(selected?.id ?? 0),
+    queryFn: () => api<UsageChainView>(`/admin/usage/${selected?.id}/chain`),
     enabled: selected !== null,
     retry: false,
   })
@@ -262,23 +223,22 @@ export function AdminUsagePage() {
               </div>
             </dl>
 
-            {(selected.routing_chain?.length ?? 0) > 0 ? (
-              <RoutingChainPanel attempts={selected.routing_chain!} />
+            {/* Only calls that actually fell back or retried carry a chain;
+                a first-try success is not a fallback. */}
+            {(chain.data?.routing_chain.length ?? 0) > 1 ? (
+              <RoutingChainPanel attempts={chain.data!.routing_chain} />
             ) : null}
 
-            {payload.isPending ? (
-              <div className="flex justify-center py-8"><Spinner /></div>
-            ) : payload.isError || !payload.data ? (
-              <EmptyState
-                title={t('No recorded content')}
-                description={t('Input and output were not recorded for this call.')}
-              />
-            ) : (
-              <div className="space-y-4">
-                <PayloadPanel title={t('Input')} value={payload.data.input} truncated={payload.data.input_truncated} />
-                <PayloadPanel title={t('Output')} value={payload.data.output} truncated={payload.data.output_truncated} />
-              </div>
-            )}
+            {selected.has_payload ? (
+              payload.isPending ? (
+                <div className="flex justify-center py-8"><Spinner /></div>
+              ) : payload.data ? (
+                <div className="space-y-4">
+                  <PayloadPanel title={t('Input')} value={payload.data.input} truncated={payload.data.input_truncated} />
+                  <PayloadPanel title={t('Output')} value={payload.data.output} truncated={payload.data.output_truncated} />
+                </div>
+              ) : null
+            ) : null}
           </div>
         ) : null}
       </Modal>

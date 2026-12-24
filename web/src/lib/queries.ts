@@ -32,6 +32,7 @@ export const queryKeys = {
   trialModels: ['me', 'trial', 'models'] as const,
   personalOverview: (window: string) => ['me', 'overview', window] as const,
   personalUsage: (model: string, page: number) => ['me', 'usage', model, page] as const,
+  personalUsageChain: (usageId: number) => ['me', 'usage', usageId, 'chain'] as const,
   orgOverview: (orgId: number, window: string) => ['org', orgId, 'overview', window] as const,
   orgUsage: (orgId: number, model: string, page: number) => ['org', orgId, 'usage', model, page] as const,
   // Member-view keys always describe the caller's own data inside one
@@ -40,6 +41,7 @@ export const queryKeys = {
   orgMemberUsage: (orgId: number, model: string, page: number) => ['org', orgId, 'me', 'usage', model, page] as const,
   adminOverview: (window: string) => ['admin', 'overview', window] as const,
   adminUsage: (model: string, page: number) => ['admin', 'usage', model, page] as const,
+  adminUsageChain: (usageId: number) => ['admin', 'usage', usageId, 'chain'] as const,
   adminUsagePayload: (usageId: number) => ['admin', 'usage', usageId, 'payload'] as const,
   settings: ['admin', 'settings'] as const,
   securitySettings: ['admin', 'security'] as const,

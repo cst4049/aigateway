@@ -88,6 +88,21 @@ func (a *App) handleAdminUsagePayload(c *gin.Context) {
 	respond(c, http.StatusOK, view)
 }
 
+// handleMyUsageChain returns the routing chain of one of the caller's own
+// personal-space calls; handleAdminUsageChain returns any call's chain.
+func (a *App) handleMyUsageChain(c *gin.Context) {
+	usageID, ok := pathID(c, "usageId")
+	if !ok {
+		return
+	}
+	view, err := a.llm.UsageRoutingChain(currentUser(c), usageID)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	respond(c, http.StatusOK, view)
+}
+
 func (a *App) handleMyOverview(c *gin.Context) {
 	from, to := c.Query("from"), c.Query("to")
 	_, hasFrom := c.GetQuery("from")

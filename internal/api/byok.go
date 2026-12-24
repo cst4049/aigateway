@@ -304,7 +304,13 @@ func (a *App) runBYOKFallback(c *gin.Context, token *model.APIToken, match *serv
 	if platformItem != nil {
 		usedItem = platformItem
 	}
-	chain = append(chain, byokPlatformAttempt(channel, routeErr, time.Since(platformStarted).Milliseconds()))
+	// The platform leg joins the chain only when the BYOK stage actually
+	// recorded something (a tried or rate-limited relay). With an empty chain
+	// no relay was involved at all: the platform call is the whole call, not a
+	// fallback, and the chain stays empty like any direct platform call.
+	if len(chain) > 0 {
+		chain = append(chain, byokPlatformAttempt(channel, routeErr, time.Since(platformStarted).Milliseconds()))
+	}
 	trace := byokTrace(c, channel, nil, requestID, modelName, false, byokAttempts+platformAttempts, begin, chain)
 	trace.HTTPStatus = serviceErrorStatus(routeErr, http.StatusBadGateway)
 	trace.UpstreamStatus = serviceUpstreamStatus(routeErr)
@@ -433,7 +439,12 @@ func (a *App) runBYOKFallbackStream(c *gin.Context, token *model.APIToken, match
 	if platformItem != nil {
 		usedItem = platformItem
 	}
-	chain = append(chain, byokPlatformAttempt(channel, routeErr, time.Since(platformStarted).Milliseconds()))
+	// As in the non-streaming fallback: with nothing recorded at the BYOK
+	// stage the platform served the call directly, so no fallback leg joins
+	// the chain.
+	if len(chain) > 0 {
+		chain = append(chain, byokPlatformAttempt(channel, routeErr, time.Since(platformStarted).Milliseconds()))
+	}
 	trace := byokTrace(c, channel, nil, requestID, modelName, true, byokAttempts+platformAttempts, begin, chain)
 	trace.HTTPStatus = serviceErrorStatus(routeErr, http.StatusBadGateway)
 	trace.UpstreamStatus = serviceUpstreamStatus(routeErr)

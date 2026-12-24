@@ -83,9 +83,10 @@ type CallTrace struct {
 	Attempts []CallAttempt
 }
 
-// CallAttempt is one leg of a routed call. Stage distinguishes a personal
-// BYOK relay attempt from the platform fallback; Status is success, error or
-// rate_limited for a relay skipped by its BYOK RPM/TPM budget.
+// CallAttempt is one leg of a routed call as stored in a usage log's
+// routing_chain JSON array. Stage distinguishes a personal BYOK relay attempt
+// from the platform fallback; Status is success, error or rate_limited for a
+// relay skipped by its BYOK RPM/TPM budget.
 type CallAttempt struct {
 	Stage         string `json:"stage"`
 	Name          string `json:"name"`
@@ -114,51 +115,50 @@ const (
 const maxRoutingChainChars = 8192
 
 type UsageView struct {
-	ID                int64         `json:"id"`
-	RequestID         string        `json:"request_id"`
-	UpstreamRequestID string        `json:"upstream_request_id,omitempty"`
-	UserID            int64         `json:"user_id"`
-	Username          string        `json:"username,omitempty"`
-	CallerUsername    string        `json:"caller_username,omitempty"`
-	CallerDisplayName string        `json:"caller_display_name,omitempty"`
-	OrganizationID    int64         `json:"organization_id"`
-	OrganizationName  string        `json:"organization_name,omitempty"`
-	UnitID            int64         `json:"unit_id"`
-	UnitCode          string        `json:"unit_code,omitempty"`
-	UnitName          string        `json:"unit_name,omitempty"`
-	TokenID           int64         `json:"token_id"`
-	TokenName         string        `json:"token_name,omitempty"`
-	TokenPrefix       string        `json:"token_prefix,omitempty"`
-	ModelName         string        `json:"model_name"`
-	ModelDisplayName  string        `json:"model_display_name,omitempty"`
-	RequestedModel    string        `json:"requested_model,omitempty"`
-	RoutingAttempts   int           `json:"routing_attempts"`
-	RoutingChain      []CallAttempt `json:"routing_chain,omitempty"`
-	ChannelID         int64         `json:"channel_id"`
-	ChannelName       string        `json:"channel_name,omitempty"`
-	ChannelProvider   string        `json:"channel_provider,omitempty"`
-	PromptTokens      int           `json:"prompt_tokens"`
-	CompletionTokens  int           `json:"completion_tokens"`
-	ImageCount        int           `json:"image_count"`
-	DurationMillis    int64         `json:"duration_millis"`
-	LatencyMillis     int64         `json:"latency_millis"`
-	TTFTMillis        int64         `json:"ttft_millis"`
-	TPOTMillis        float64       `json:"tpot_millis"`
-	E2EMillis         int64         `json:"e2e_millis"`
-	CacheHitTokens    int           `json:"cache_hit_tokens"`
-	CacheWriteTokens  int           `json:"cache_write_tokens"`
-	CostMicros        int64         `json:"cost_micros"`
-	ChargedMicros     int64         `json:"charged_micros"`
-	BillingSource     string        `json:"billing_source"`
-	Status            string        `json:"status"`
-	ErrorCode         string        `json:"error_code,omitempty"`
-	HTTPStatus        int           `json:"http_status"`
-	UpstreamStatus    int           `json:"upstream_status"`
-	IsStream          bool          `json:"is_stream"`
-	ClientIP          string        `json:"client_ip,omitempty"`
-	UserAgent         string        `json:"user_agent,omitempty"`
-	HasPayload        bool          `json:"has_payload"`
-	CreatedAt         time.Time     `json:"created_at"`
+	ID                int64     `json:"id"`
+	RequestID         string    `json:"request_id"`
+	UpstreamRequestID string    `json:"upstream_request_id,omitempty"`
+	UserID            int64     `json:"user_id"`
+	Username          string    `json:"username,omitempty"`
+	CallerUsername    string    `json:"caller_username,omitempty"`
+	CallerDisplayName string    `json:"caller_display_name,omitempty"`
+	OrganizationID    int64     `json:"organization_id"`
+	OrganizationName  string    `json:"organization_name,omitempty"`
+	UnitID            int64     `json:"unit_id"`
+	UnitCode          string    `json:"unit_code,omitempty"`
+	UnitName          string    `json:"unit_name,omitempty"`
+	TokenID           int64     `json:"token_id"`
+	TokenName         string    `json:"token_name,omitempty"`
+	TokenPrefix       string    `json:"token_prefix,omitempty"`
+	ModelName         string    `json:"model_name"`
+	ModelDisplayName  string    `json:"model_display_name,omitempty"`
+	RequestedModel    string    `json:"requested_model,omitempty"`
+	RoutingAttempts   int       `json:"routing_attempts"`
+	ChannelID         int64     `json:"channel_id"`
+	ChannelName       string    `json:"channel_name,omitempty"`
+	ChannelProvider   string    `json:"channel_provider,omitempty"`
+	PromptTokens      int       `json:"prompt_tokens"`
+	CompletionTokens  int       `json:"completion_tokens"`
+	ImageCount        int       `json:"image_count"`
+	DurationMillis    int64     `json:"duration_millis"`
+	LatencyMillis     int64     `json:"latency_millis"`
+	TTFTMillis        int64     `json:"ttft_millis"`
+	TPOTMillis        float64   `json:"tpot_millis"`
+	E2EMillis         int64     `json:"e2e_millis"`
+	CacheHitTokens    int       `json:"cache_hit_tokens"`
+	CacheWriteTokens  int       `json:"cache_write_tokens"`
+	CostMicros        int64     `json:"cost_micros"`
+	ChargedMicros     int64     `json:"charged_micros"`
+	BillingSource     string    `json:"billing_source"`
+	Status            string    `json:"status"`
+	ErrorCode         string    `json:"error_code,omitempty"`
+	HTTPStatus        int       `json:"http_status"`
+	UpstreamStatus    int       `json:"upstream_status"`
+	IsStream          bool      `json:"is_stream"`
+	ClientIP          string    `json:"client_ip,omitempty"`
+	UserAgent         string    `json:"user_agent,omitempty"`
+	HasPayload        bool      `json:"has_payload"`
+	CreatedAt         time.Time `json:"created_at"`
 }
 
 // UsagePayloadView is the administrator-only detail of one stored call body.
@@ -824,6 +824,34 @@ func (s *Service) UsagePayload(actor *model.User, usageID int64) (*UsagePayloadV
 	}, nil
 }
 
+// RoutingChainView is the per-attempt chain of one call, served separately
+// from the usage list so the full chain JSON is only shipped when the caller
+// actually opens the detail view.
+type RoutingChainView struct {
+	RequestID    string        `json:"request_id"`
+	RoutingChain []CallAttempt `json:"routing_chain"`
+}
+
+// UsageRoutingChain returns the routing chain recorded on one usage row.
+// Staff accounts may read any chain; personal accounts only their own
+// personal-space calls.
+func (s *Service) UsageRoutingChain(actor *model.User, usageID int64) (*RoutingChainView, error) {
+	if actor == nil {
+		return nil, common.ErrForbidden
+	}
+	var entry model.UsageLog
+	if err := s.logs.DB().Select("id", "request_id", "user_id", "organization_id", "routing_chain").First(&entry, usageID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, common.ErrNotFound
+		}
+		return nil, err
+	}
+	if !actor.IsStaff() && (entry.UserID != actor.ID || entry.OrganizationID != 0) {
+		return nil, common.ErrForbidden
+	}
+	return &RoutingChainView{RequestID: entry.RequestID, RoutingChain: parseRoutingChain(entry.RoutingChain)}, nil
+}
+
 func usageUserID(token *model.APIToken, plan *ChargePlan) int64 {
 	if plan.UserID > 0 {
 		return plan.UserID
@@ -1006,7 +1034,6 @@ func (s *Service) usageViews(query *gorm.DB, limit int, withPayload bool) ([]Usa
 			ModelDisplayName:  log.ModelDisplayName,
 			RequestedModel:    log.RequestedModel,
 			RoutingAttempts:   log.RoutingAttempts,
-			RoutingChain:      parseRoutingChain(log.RoutingChain),
 			ChannelID:         log.ChannelID,
 			ChannelName:       channelName,
 			ChannelProvider:   provider,

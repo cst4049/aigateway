@@ -191,13 +191,9 @@ export function UsageTable(props: {
               <td className="px-5 py-3 text-xs text-muted-foreground">{formatDateTime(entry.created_at, i18n.language)}</td>
               {props.onDetails ? (
                 <td className="px-5 py-3">
-                  {entry.has_payload ? (
-                    <Button variant="outline" size="sm" onClick={() => props.onDetails?.(entry)}>
-                      {t('Details')}
-                    </Button>
-                  ) : (
-                    <span className="text-xs text-muted-foreground">—</span>
-                  )}
+                  <Button variant="outline" size="sm" onClick={() => props.onDetails?.(entry)}>
+                    {t('Details')}
+                  </Button>
                 </td>
               ) : null}
             </tr>

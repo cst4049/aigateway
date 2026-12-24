@@ -546,6 +546,13 @@ export interface RoutingAttempt {
   latency_millis?: number
 }
 
+// The routing chain of one call, fetched separately when the detail view
+// opens so usage lists never carry the full chain JSON.
+export interface UsageChainView {
+  request_id: string
+  routing_chain: RoutingAttempt[]
+}
+
 export interface PublicSession {
   authenticated: boolean
   user?: User
@@ -640,7 +647,6 @@ export interface UsageEntry {
   model_display_name?: string
   requested_model?: string
   routing_attempts: number
-  routing_chain?: RoutingAttempt[]
   channel_id: number
   channel_name?: string
   channel_provider?: string
