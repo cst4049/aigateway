@@ -169,9 +169,6 @@ func Migrate(gdb *gorm.DB) error {
 			return fmt.Errorf("backfill channel protocols: %w", err)
 		}
 	}
-	if err := migrateMemberQuotas(gdb); err != nil {
-		return err
-	}
 	if err := migrateLegacyBYOK(gdb); err != nil {
 		return err
 	}
@@ -432,6 +429,16 @@ func migrateRetiredSchema(gdb *gorm.DB) error {
 			DROP COLUMN IF EXISTS target_type,
 			DROP COLUMN IF EXISTS target_id,
 			DROP COLUMN IF EXISTS module`,
+		// The total-quota model was replaced by per-member daily and monthly
+		// caps. The organization pool, its reset configuration and the single
+		// member counters have no successor columns.
+		`ALTER TABLE organizations
+			DROP COLUMN IF EXISTS quota_cap_micros,
+			DROP COLUMN IF EXISTS quota_reset_monthly,
+			DROP COLUMN IF EXISTS quota_reset_at`,
+		`ALTER TABLE organization_members
+			DROP COLUMN IF EXISTS quota_micros,
+			DROP COLUMN IF EXISTS used_micros`,
 	}
 	for _, statement := range statements {
 		if err := gdb.Exec(statement).Error; err != nil {
@@ -600,57 +607,6 @@ func migrateLegacyBYOK(gdb *gorm.DB) error {
 					DROP COLUMN IF EXISTS weight`).Error; err != nil {
 					return fmt.Errorf("drop legacy BYOK route scheduling columns: %w", err)
 				}
-			}
-		}
-		return nil
-	})
-}
-
-// migrateMemberQuotas folds legacy quota_allocation rows into member
-// consumed and remaining amounts; unclaimed department allowances return to
-// the organization wallet because departments no longer hold quota. Every
-// active allocation is then closed so the upgrade is idempotent.
-func migrateMemberQuotas(gdb *gorm.DB) error {
-	hasAllocations, err := tableExists(gdb, "quota_allocations")
-	if err != nil {
-		return fmt.Errorf("inspect legacy quota allocations: %w", err)
-	}
-	if !hasAllocations {
-		return nil
-	}
-	return gdb.Transaction(func(tx *gorm.DB) error {
-		statements := []string{
-			`WITH totals AS (
-				SELECT organization_id, user_id,
-				       SUM(amount_micros) AS amount, SUM(used_micros) AS used
-				FROM quota_allocations
-				WHERE status = 'active' AND user_id IS NOT NULL
-				GROUP BY organization_id, user_id
-			)
-			UPDATE organization_members AS m
-			SET quota_micros = m.quota_micros + totals.amount,
-			    used_micros = m.used_micros + totals.used,
-			    updated_at = NOW()
-			FROM totals
-			WHERE m.organization_id = totals.organization_id AND m.user_id = totals.user_id`,
-			`WITH unclaimed AS (
-				SELECT organization_id, SUM(amount_micros - used_micros) AS remaining
-				FROM quota_allocations
-				WHERE status = 'active' AND unit_id IS NOT NULL
-				GROUP BY organization_id
-			)
-			UPDATE organizations AS o
-			SET balance_micros = o.balance_micros + unclaimed.remaining,
-			    updated_at = NOW()
-			FROM unclaimed
-			WHERE o.id = unclaimed.organization_id AND unclaimed.remaining > 0`,
-			`UPDATE quota_allocations
-			SET status = 'reclaimed', amount_micros = used_micros, updated_at = NOW()
-			WHERE status = 'active'`,
-		}
-		for _, statement := range statements {
-			if err := tx.Exec(statement).Error; err != nil {
-				return fmt.Errorf("migrate member quotas: %w", err)
 			}
 		}
 		return nil

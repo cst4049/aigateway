@@ -115,7 +115,6 @@ func (a *App) routes() {
 	org.PATCH("/tokens/:tokenId/status", a.handleSetTokenStatus)
 	org.DELETE("/tokens/:tokenId", a.handleDeleteToken)
 	org.GET("/quota", a.handleOrgQuota)
-	org.PATCH("/quota", a.handleSetOrgQuota)
 	org.PATCH("/members/:userId/quota", a.handleSetMemberQuota)
 	org.GET("/traffic", a.handleOrgTraffic)
 	org.PATCH("/traffic/members/:userId", a.handleSetMemberTraffic)

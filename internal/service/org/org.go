@@ -124,16 +124,6 @@ func (s *Service) View(userID, orgID int64) (*OrgView, error) {
 	if err != nil {
 		return nil, err
 	}
-	if common.QuotaResetDue(org) {
-		if err := common.ResetMemberUsageIfDue(s.db, orgID); err != nil {
-			return nil, err
-		}
-		// Reload the caller's allowance after the monthly reset was applied.
-		org, member, err = s.Access(userID, orgID)
-		if err != nil {
-			return nil, err
-		}
-	}
 	return s.buildView(s.db, org, member)
 }
 
@@ -169,9 +159,10 @@ func (s *Service) buildView(tx *gorm.DB, org *model.Organization, member *model.
 		UnitAdminManageSubtree: org.UnitAdminManageSubtree,
 		MemberCount:            memberCount,
 		UnitCount:              unitCount,
-		QuotaMicros:            member.QuotaMicros,
-		UsedMicros:             member.UsedMicros,
-		RemainingMicros:        member.RemainingMicros(),
+		DailyQuotaMicros:       member.DailyQuotaMicros,
+		DailyUsedMicros:        member.EffectiveDailyUsed(time.Now()),
+		MonthlyQuotaMicros:     member.MonthlyQuotaMicros,
+		MonthlyUsedMicros:      member.EffectiveMonthlyUsed(time.Now()),
 		CreatedAt:              org.CreatedAt,
 		UpdatedAt:              org.UpdatedAt,
 	}, nil
@@ -387,10 +378,12 @@ func (s *Service) RemoveMember(actor *model.User, orgID, targetUserID int64, met
 			details["unit_id"] = *target.UnitID
 		}
 		if err := tx.Model(target).Updates(map[string]any{
-			"status":       model.MemberStatusRemoved,
-			"unit_id":      nil,
-			"quota_micros": 0,
-			"used_micros":  0,
+			"status":               model.MemberStatusRemoved,
+			"unit_id":              nil,
+			"daily_quota_micros":   0,
+			"monthly_quota_micros": 0,
+			"daily_used_micros":    0,
+			"monthly_used_micros":  0,
 		}).Error; err != nil {
 			return err
 		}
@@ -430,10 +423,12 @@ func (s *Service) Leave(actor *model.User, orgID int64, meta common.RequestMeta)
 			details["unit_id"] = *target.UnitID
 		}
 		if err := tx.Model(target).Updates(map[string]any{
-			"status":       model.MemberStatusRemoved,
-			"unit_id":      nil,
-			"quota_micros": 0,
-			"used_micros":  0,
+			"status":               model.MemberStatusRemoved,
+			"unit_id":              nil,
+			"daily_quota_micros":   0,
+			"monthly_quota_micros": 0,
+			"daily_used_micros":    0,
+			"monthly_used_micros":  0,
 		}).Error; err != nil {
 			return err
 		}

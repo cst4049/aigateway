@@ -61,11 +61,13 @@ export interface OrgView {
   unit_admin_manage_subtree: boolean
   member_count: number
   unit_count: number
-  // The caller's own allowance in this organization. Other members'
-  // allocations are never included.
-  quota_micros: number
-  used_micros: number
-  remaining_micros: number
+  // The caller's own daily and monthly quotas in this organization. Other
+  // members' allocations are never included. Null means unlimited, zero
+  // means no allowance.
+  daily_quota_micros: number | null
+  daily_used_micros: number
+  monthly_quota_micros: number | null
+  monthly_used_micros: number
   created_at: string
   updated_at: string
 }
@@ -80,9 +82,6 @@ export interface OrgMember {
   unit_code?: string
   unit_name?: string
   status: string
-  quota_micros: number
-  used_micros: number
-  remaining_micros: number
   rpm: number
   tpm: number
   quota_note: string
@@ -741,9 +740,11 @@ export interface MemberQuota {
   unit_id?: number
   unit_code?: string
   unit_name?: string
-  quota_micros: number
-  used_micros: number
-  remaining_micros: number
+  // Null means unlimited, zero means no allowance, positive is the CNY cap.
+  daily_quota_micros: number | null
+  daily_used_micros: number
+  monthly_quota_micros: number | null
+  monthly_used_micros: number
   note: string
 }
 
@@ -753,17 +754,10 @@ export interface OrgQuota {
   can_manage: boolean
   balance_visible: boolean
   balance_micros: number
-  // The organization allowance pool is separate from the wallet balance. A
-  // zero cap means no organization-level limit is configured.
-  quota_cap_micros: number
-  allocated_micros: number
-  unallocated_micros: number
-  quota_reset_monthly: boolean
-  // Consumed part of all active member allowances. With the monthly reset it
-  // covers the current reset cycle only.
-  total_used_micros: number
-  usage_period_start?: string
-  usage_period_end?: string
+  // Consumption that still counts in the current day and month. Managers see
+  // every active member; a member sees only their own counters.
+  total_daily_used_micros: number
+  total_monthly_used_micros: number
   members: MemberQuota[]
   usage: UsageEntry[]
 }
@@ -780,9 +774,10 @@ export interface MemberUsage {
   tokens: number
   cost_micros: number
   charged_micros: number
-  quota_micros: number
-  used_micros: number
-  remaining_micros: number
+  daily_quota_micros: number | null
+  daily_used_micros: number
+  monthly_quota_micros: number | null
+  monthly_used_micros: number
 }
 
 export interface OrgUsageOverview {
@@ -797,16 +792,6 @@ export interface OrgUsageOverview {
   distinct_models: number
   series: UsagePoint[]
   members: MemberUsage[]
-  quota_reset_monthly: boolean
-  cycle_start?: string
-  cycle_end?: string
-}
-
-export interface OrgQuotaSettings {
-  quota_cap_micros: number
-  allocated_micros: number
-  unallocated_micros: number
-  quota_reset_monthly: boolean
 }
 
 // Traffic control limits are inherited down a chain: a zero value means the
@@ -1053,9 +1038,10 @@ export interface Overview {
   channel_health?: ChannelHealthSummary
   top_channel_model_latency?: ProbeLatency[]
   balance_micros?: number
-  quota_micros?: number
-  used_micros?: number
-  remaining_micros?: number
+  daily_quota_micros?: number | null
+  daily_used_micros?: number
+  monthly_quota_micros?: number | null
+  monthly_used_micros?: number
   member_count?: number
   unit_count?: number
   user_count?: number

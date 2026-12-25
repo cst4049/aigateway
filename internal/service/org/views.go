@@ -18,13 +18,15 @@ type OrgView struct {
 	UnitAdminManageSubtree bool  `json:"unit_admin_manage_subtree"`
 	MemberCount            int64 `json:"member_count"`
 	UnitCount              int64 `json:"unit_count"`
-	// My allowance in this organization, so the member view can show what is
-	// assigned to the caller without exposing other members' allocations.
-	QuotaMicros     int64     `json:"quota_micros"`
-	UsedMicros      int64     `json:"used_micros"`
-	RemainingMicros int64     `json:"remaining_micros"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	// My daily and monthly quotas in this organization, so the member view can
+	// show what is assigned to the caller without exposing other members'
+	// allocations.
+	DailyQuotaMicros   *int64    `json:"daily_quota_micros"`
+	DailyUsedMicros    int64     `json:"daily_used_micros"`
+	MonthlyQuotaMicros *int64    `json:"monthly_quota_micros"`
+	MonthlyUsedMicros  int64     `json:"monthly_used_micros"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 type OrgMemberView struct {

@@ -143,12 +143,13 @@ type OverviewView struct {
 
 	BalanceMicros int64 `json:"balance_micros,omitempty"`
 
-	// Member allowance, filled for the organization member view. The member
-	// view shows only the caller's own calls and allocation, never another
-	// member's.
-	QuotaMicros     int64 `json:"quota_micros"`
-	UsedMicros      int64 `json:"used_micros"`
-	RemainingMicros int64 `json:"remaining_micros"`
+	// Member daily and monthly quotas, filled for the organization member
+	// view. The member view shows only the caller's own calls and counters,
+	// never another member's.
+	DailyQuotaMicros   *int64 `json:"daily_quota_micros"`
+	DailyUsedMicros    int64  `json:"daily_used_micros"`
+	MonthlyQuotaMicros *int64 `json:"monthly_quota_micros"`
+	MonthlyUsedMicros  int64  `json:"monthly_used_micros"`
 
 	MemberCount  int64 `json:"member_count,omitempty"`
 	UnitCount    int64 `json:"unit_count,omitempty"`
@@ -161,39 +162,37 @@ type OverviewView struct {
 // MemberUsageView is one member's activity over the selected period, together
 // with the allowance state that is currently in force.
 type MemberUsageView struct {
-	UserID          int64  `json:"user_id"`
-	Username        string `json:"username"`
-	DisplayName     string `json:"display_name"`
-	Role            string `json:"role"`
-	UnitID          *int64 `json:"unit_id,omitempty"`
-	UnitCode        string `json:"unit_code,omitempty"`
-	UnitName        string `json:"unit_name,omitempty"`
-	Calls           int64  `json:"calls"`
-	Tokens          int64  `json:"tokens"`
-	CostMicros      int64  `json:"cost_micros"`
-	ChargedMicros   int64  `json:"charged_micros"`
-	QuotaMicros     int64  `json:"quota_micros"`
-	UsedMicros      int64  `json:"used_micros"`
-	RemainingMicros int64  `json:"remaining_micros"`
+	UserID             int64  `json:"user_id"`
+	Username           string `json:"username"`
+	DisplayName        string `json:"display_name"`
+	Role               string `json:"role"`
+	UnitID             *int64 `json:"unit_id,omitempty"`
+	UnitCode           string `json:"unit_code,omitempty"`
+	UnitName           string `json:"unit_name,omitempty"`
+	Calls              int64  `json:"calls"`
+	Tokens             int64  `json:"tokens"`
+	CostMicros         int64  `json:"cost_micros"`
+	ChargedMicros      int64  `json:"charged_micros"`
+	DailyQuotaMicros   *int64 `json:"daily_quota_micros"`
+	DailyUsedMicros    int64  `json:"daily_used_micros"`
+	MonthlyQuotaMicros *int64 `json:"monthly_quota_micros"`
+	MonthlyUsedMicros  int64  `json:"monthly_used_micros"`
 }
 
 // OrgUsageOverviewView summarizes organization traffic by day and by member.
 // Managers receive every active member; a member receives only their own row.
 type OrgUsageOverviewView struct {
-	Window            string            `json:"window"`
-	PeriodStart       time.Time         `json:"period_start"`
-	PeriodEnd         time.Time         `json:"period_end"`
-	Calls             int64             `json:"calls"`
-	PromptTokens      int64             `json:"prompt_tokens"`
-	CompletionTokens  int64             `json:"completion_tokens"`
-	CostMicros        int64             `json:"cost_micros"`
-	ChargedMicros     int64             `json:"charged_micros"`
-	DistinctModels    int64             `json:"distinct_models"`
-	Series            []UsagePoint      `json:"series"`
-	Members           []MemberUsageView `json:"members"`
-	QuotaResetMonthly bool              `json:"quota_reset_monthly"`
-	CycleStart        *time.Time        `json:"cycle_start,omitempty"`
-	CycleEnd          *time.Time        `json:"cycle_end,omitempty"`
+	Window           string            `json:"window"`
+	PeriodStart      time.Time         `json:"period_start"`
+	PeriodEnd        time.Time         `json:"period_end"`
+	Calls            int64             `json:"calls"`
+	PromptTokens     int64             `json:"prompt_tokens"`
+	CompletionTokens int64             `json:"completion_tokens"`
+	CostMicros       int64             `json:"cost_micros"`
+	ChargedMicros    int64             `json:"charged_micros"`
+	DistinctModels   int64             `json:"distinct_models"`
+	Series           []UsagePoint      `json:"series"`
+	Members          []MemberUsageView `json:"members"`
 }
 
 func usageWindow(raw string) (string, time.Time, int, error) {
@@ -542,9 +541,10 @@ func (s *Service) OrgMemberOverview(userID, orgID int64, window string) (*Overvi
 	if err != nil {
 		return nil, err
 	}
-	overview.QuotaMicros = member.QuotaMicros
-	overview.UsedMicros = member.UsedMicros
-	overview.RemainingMicros = member.RemainingMicros()
+	overview.DailyQuotaMicros = member.DailyQuotaMicros
+	overview.DailyUsedMicros = member.EffectiveDailyUsed(time.Now())
+	overview.MonthlyQuotaMicros = member.MonthlyQuotaMicros
+	overview.MonthlyUsedMicros = member.EffectiveMonthlyUsed(time.Now())
 	return overview, nil
 }
 
@@ -561,29 +561,21 @@ func (s *Service) OrgMemberOverviewRange(userID, orgID int64, from, to, granular
 	if err != nil {
 		return nil, err
 	}
-	overview.QuotaMicros = member.QuotaMicros
-	overview.UsedMicros = member.UsedMicros
-	overview.RemainingMicros = member.RemainingMicros()
+	overview.DailyQuotaMicros = member.DailyQuotaMicros
+	overview.DailyUsedMicros = member.EffectiveDailyUsed(time.Now())
+	overview.MonthlyQuotaMicros = member.MonthlyQuotaMicros
+	overview.MonthlyUsedMicros = member.EffectiveMonthlyUsed(time.Now())
 	return overview, nil
 }
 
 // OrgUsageOverview summarizes the selected period by day and by member.
 // Managers see every active member; a member sees only their own row. The
-// per-member totals come from the call log, while the allowance columns show
-// the current reset cycle, which may be shorter than the selected window.
+// per-member totals come from the call log, while the quota columns show the
+// current day and month, which may be shorter than the selected window.
 func (s *Service) OrgUsageOverview(userID, orgID int64, window string) (*OrgUsageOverviewView, error) {
 	org, member, err := s.orgs.AccessMember(userID, orgID)
 	if err != nil {
 		return nil, err
-	}
-	if common.QuotaResetDue(org) {
-		if err := common.ResetMemberUsageIfDue(s.db, orgID); err != nil {
-			return nil, err
-		}
-		org, member, err = s.orgs.AccessMember(userID, orgID)
-		if err != nil {
-			return nil, err
-		}
 	}
 	label, start, days, err := usageWindow(window)
 	if err != nil {
@@ -607,19 +599,17 @@ func (s *Service) OrgUsageOverview(userID, orgID int64, window string) (*OrgUsag
 		return nil, err
 	}
 	view := &OrgUsageOverviewView{
-		Window:            label,
-		PeriodStart:       start,
-		PeriodEnd:         start.AddDate(0, 0, days-1),
-		Calls:             overview.Calls,
-		PromptTokens:      overview.PromptTokens,
-		CompletionTokens:  overview.CompletionTokens,
-		CostMicros:        overview.CostMicros,
-		ChargedMicros:     overview.ChargedMicros,
-		DistinctModels:    overview.DistinctModels,
-		Series:            overview.Series,
-		QuotaResetMonthly: org.QuotaResetMonthly,
+		Window:           label,
+		PeriodStart:      start,
+		PeriodEnd:        start.AddDate(0, 0, days-1),
+		Calls:            overview.Calls,
+		PromptTokens:     overview.PromptTokens,
+		CompletionTokens: overview.CompletionTokens,
+		CostMicros:       overview.CostMicros,
+		ChargedMicros:    overview.ChargedMicros,
+		DistinctModels:   overview.DistinctModels,
+		Series:           overview.Series,
 	}
-	view.CycleStart, view.CycleEnd = quotaUsagePeriod(org)
 
 	type usageRow struct {
 		UserID        int64
@@ -667,20 +657,21 @@ func (s *Service) OrgUsageOverview(userID, orgID int64, window string) (*OrgUsag
 	for _, item := range members {
 		row := byUser[item.UserID]
 		view.Members = append(view.Members, MemberUsageView{
-			UserID:          item.UserID,
-			Username:        item.Username,
-			DisplayName:     item.DisplayName,
-			Role:            item.Role,
-			UnitID:          item.UnitID,
-			UnitCode:        item.UnitCode,
-			UnitName:        item.UnitName,
-			Calls:           row.Calls,
-			Tokens:          row.Tokens,
-			CostMicros:      row.CostMicros,
-			ChargedMicros:   row.ChargedMicros,
-			QuotaMicros:     item.QuotaMicros,
-			UsedMicros:      item.UsedMicros,
-			RemainingMicros: item.RemainingMicros,
+			UserID:             item.UserID,
+			Username:           item.Username,
+			DisplayName:        item.DisplayName,
+			Role:               item.Role,
+			UnitID:             item.UnitID,
+			UnitCode:           item.UnitCode,
+			UnitName:           item.UnitName,
+			Calls:              row.Calls,
+			Tokens:             row.Tokens,
+			CostMicros:         row.CostMicros,
+			ChargedMicros:      row.ChargedMicros,
+			DailyQuotaMicros:   item.DailyQuotaMicros,
+			DailyUsedMicros:    item.DailyUsedMicros,
+			MonthlyQuotaMicros: item.MonthlyQuotaMicros,
+			MonthlyUsedMicros:  item.MonthlyUsedMicros,
 		})
 	}
 	// The usage overview ranks members by amount actually charged. Ties fall

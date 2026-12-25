@@ -41,8 +41,8 @@ export function OrgDepartmentPage() {
   }
 
   const members = quota.data.members
-  const totalUsed = members.reduce((sum, member) => sum + member.used_micros, 0)
-  const totalRemaining = members.reduce((sum, member) => sum + member.remaining_micros, 0)
+  const totalDailyUsed = members.reduce((sum, member) => sum + member.daily_used_micros, 0)
+  const totalMonthlyUsed = members.reduce((sum, member) => sum + member.monthly_used_micros, 0)
 
   return (
     <div className="space-y-6">
@@ -72,13 +72,13 @@ export function OrgDepartmentPage() {
           />
           <Stat
             icon={<Wallet className="size-5" />}
-            label={t('Used allowance')}
-            value={formatMicros(totalUsed, i18n.language)}
+            label={t('Used today')}
+            value={formatMicros(totalDailyUsed, i18n.language)}
           />
           <Stat
             icon={<Wallet className="size-5" />}
-            label={t('Remaining allowance')}
-            value={formatMicros(totalRemaining, i18n.language)}
+            label={t('Used this month')}
+            value={formatMicros(totalMonthlyUsed, i18n.language)}
           />
         </div>
       </Card>
@@ -98,9 +98,8 @@ export function OrgDepartmentPage() {
                   <th className="px-5 py-3 font-medium">{t('Member')}</th>
                   <th className="px-5 py-3 font-medium">{t('Role')}</th>
                   <th className="px-5 py-3 font-medium">{t('Department code')}</th>
-                  <th className="px-5 py-3 font-medium text-right">{t('Allowance')}</th>
-                  <th className="px-5 py-3 font-medium text-right">{t('Used')}</th>
-                  <th className="px-5 py-3 font-medium text-right">{t('Remaining')}</th>
+                  <th className="px-5 py-3 font-medium text-right">{t('Daily quota')}</th>
+                  <th className="px-5 py-3 font-medium text-right">{t('Monthly quota')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y">
@@ -116,9 +115,12 @@ export function OrgDepartmentPage() {
                       </Badge>
                     </td>
                     <td className="px-5 py-3 text-muted-foreground">{member.unit_code || '—'}</td>
-                    <td className="px-5 py-3 text-right">{formatMicros(member.quota_micros, i18n.language)}</td>
-                    <td className="px-5 py-3 text-right">{formatMicros(member.used_micros, i18n.language)}</td>
-                    <td className="px-5 py-3 text-right">{formatMicros(member.remaining_micros, i18n.language)}</td>
+                    <td className="px-5 py-3 text-right tabular-nums">
+                      <QuotaRatio used={member.daily_used_micros} total={member.daily_quota_micros} language={i18n.language} />
+                    </td>
+                    <td className="px-5 py-3 text-right tabular-nums">
+                      <QuotaRatio used={member.monthly_used_micros} total={member.monthly_quota_micros} language={i18n.language} />
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -139,5 +141,27 @@ function Stat(props: { icon: ReactNode; label: string; value: string }) {
       </div>
       <p className="mt-2 text-lg font-semibold">{props.value}</p>
     </div>
+  )
+}
+
+// QuotaRatio renders "used / cap" for one period. A null cap is unlimited and
+// only shows the consumed amount; a zero cap means no allowance.
+function QuotaRatio(props: { used: number; total: number | null; language: string }) {
+  const { t } = useTranslation()
+  if (props.total == null) {
+    return (
+      <span className="text-muted-foreground">
+        {props.used > 0 ? `${formatMicros(props.used, props.language)} · ` : ''}
+        {t('No limit')}
+      </span>
+    )
+  }
+  if (props.total === 0) {
+    return <span className="text-xs font-medium text-warning">{t('No allowance')}</span>
+  }
+  return (
+    <span className={props.used >= props.total ? 'font-medium text-danger' : undefined}>
+      {formatMicros(props.used, props.language)} / {formatMicros(props.total, props.language)}
+    </span>
   )
 }

@@ -185,20 +185,25 @@ type WalletView struct {
 	Usage         []UsageView `json:"usage"`
 }
 
-// MemberQuotaView shows the fixed allowance assigned to one organization
-// member. Rate limits are managed on the traffic-control page.
+// MemberQuotaView shows the daily and monthly spending caps assigned to one
+// organization member, together with what they have already consumed in the
+// current day and month. Rate limits are managed on the traffic-control page.
 type MemberQuotaView struct {
-	UserID          int64  `json:"user_id"`
-	Username        string `json:"username"`
-	DisplayName     string `json:"display_name"`
-	Role            string `json:"role"`
-	UnitID          *int64 `json:"unit_id,omitempty"`
-	UnitCode        string `json:"unit_code,omitempty"`
-	UnitName        string `json:"unit_name,omitempty"`
-	QuotaMicros     int64  `json:"quota_micros"`
-	UsedMicros      int64  `json:"used_micros"`
-	RemainingMicros int64  `json:"remaining_micros"`
-	Note            string `json:"note"`
+	UserID      int64  `json:"user_id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	Role        string `json:"role"`
+	UnitID      *int64 `json:"unit_id,omitempty"`
+	UnitCode    string `json:"unit_code,omitempty"`
+	UnitName    string `json:"unit_name,omitempty"`
+	// DailyQuotaMicros and MonthlyQuotaMicros are null when the dimension is
+	// unlimited, zero when the member has no allowance on it, and positive for
+	// a configured CNY cap.
+	DailyQuotaMicros   *int64 `json:"daily_quota_micros"`
+	DailyUsedMicros    int64  `json:"daily_used_micros"`
+	MonthlyQuotaMicros *int64 `json:"monthly_quota_micros"`
+	MonthlyUsedMicros  int64  `json:"monthly_used_micros"`
+	Note               string `json:"note"`
 }
 
 type OrgQuotaView struct {
@@ -207,48 +212,25 @@ type OrgQuotaView struct {
 	CanManage      bool   `json:"can_manage"`
 	BalanceVisible bool   `json:"balance_visible"`
 	BalanceMicros  int64  `json:"balance_micros"`
-	// QuotaCapMicros is the total allowance pool configured by the tenant
-	// administrator. AllocatedMicros is the sum of the member allowances and
-	// UnallocatedMicros is the part of the pool that can still be assigned.
-	// These fields are only filled for managers. A zero cap means no
-	// organization-level limit is configured.
-	QuotaCapMicros    int64 `json:"quota_cap_micros"`
-	AllocatedMicros   int64 `json:"allocated_micros"`
-	UnallocatedMicros int64 `json:"unallocated_micros"`
-	QuotaResetMonthly bool  `json:"quota_reset_monthly"`
-	// TotalUsedMicros is the consumed part of all active member allowances. When
-	// the monthly reset is enabled it covers the current reset cycle only.
-	TotalUsedMicros int64 `json:"total_used_micros"`
-	// UsagePeriodStart and UsagePeriodEnd describe the current monthly reset
-	// cycle. They are nil when allowances never reset.
-	UsagePeriodStart *time.Time        `json:"usage_period_start,omitempty"`
-	UsagePeriodEnd   *time.Time        `json:"usage_period_end,omitempty"`
-	Members          []MemberQuotaView `json:"members"`
-	Usage            []UsageView       `json:"usage"`
+	// TotalDailyUsedMicros and TotalMonthlyUsedMicros sum the consumption that
+	// still counts in the current day and month. Managers see every active
+	// member; a member sees only their own counters.
+	TotalDailyUsedMicros   int64             `json:"total_daily_used_micros"`
+	TotalMonthlyUsedMicros int64             `json:"total_monthly_used_micros"`
+	Members                []MemberQuotaView `json:"members"`
+	Usage                  []UsageView       `json:"usage"`
 }
 
-// OrgQuotaSettingsInput configures the organization-level allowance pool. The
-// cap is a separate field from the wallet balance: assigning member allowances
-// never moves money.
-type OrgQuotaSettingsInput struct {
-	QuotaCapMicros    int64 `json:"quota_cap_micros"`
-	QuotaResetMonthly bool  `json:"quota_reset_monthly"`
-}
-
-type OrgQuotaSettingsView struct {
-	QuotaCapMicros    int64 `json:"quota_cap_micros"`
-	AllocatedMicros   int64 `json:"allocated_micros"`
-	UnallocatedMicros int64 `json:"unallocated_micros"`
-	QuotaResetMonthly bool  `json:"quota_reset_monthly"`
-}
-
-// MemberQuotaInput sets a member's spending cap. QuotaMicros is the total
-// allowance, not a delta; zero removes the allowance, so the member cannot use
-// the organization wallet. Rate limits are configured on the traffic-control
-// page instead.
+// MemberQuotaInput sets a member's daily and monthly spending caps. Each value
+// is a total, not a delta: nil lifts the limit (unlimited), zero leaves the
+// member with no allowance on that dimension, and a positive value is the CNY
+// cap. New members start at zero, so they cannot spend until an administrator
+// assigns a quota. The consumed amounts are computed from usage and cannot be
+// edited here. Rate limits are configured on the traffic-control page instead.
 type MemberQuotaInput struct {
-	QuotaMicros int64  `json:"quota_micros"`
-	Note        string `json:"note"`
+	DailyQuotaMicros   *int64 `json:"daily_quota_micros"`
+	MonthlyQuotaMicros *int64 `json:"monthly_quota_micros"`
+	Note               string `json:"note"`
 }
 
 // ChargePlan is resolved before an upstream call so a request without funds
@@ -259,9 +241,10 @@ type ChargePlan struct {
 	OrgID   int64
 	OrgName string
 	Member  *model.OrganizationMember
-	// Capped is set when the token creator's member allowance is positive. The
-	// allowance is the only way to spend the organization wallet: once it is
-	// used up the call is refused. Zero allowance means the member cannot call.
+	// Capped is set when the token creator's member has at least one of the
+	// daily and monthly quotas configured. The quotas are the only way to
+	// spend the organization wallet: once they are used up the call is
+	// refused. A member with no quota at all cannot call.
 	Capped bool
 	// rateTPMKeys are the token-rate counters that admitted this call. They are
 	// recorded again at settlement with the difference between the prompt
@@ -441,13 +424,6 @@ func (s *Service) PrepareCharge(token *model.APIToken, item *model.Model, estima
 		if org.Status != model.OrgStatusActive {
 			return nil, common.ErrOrgUnavailable
 		}
-		// A monthly-reset organization starts each month with every member's
-		// allowance fully available, even if nobody opened the quota page yet.
-		if common.QuotaResetDue(&org) {
-			if err := common.ResetMemberUsageIfDue(s.db, org.ID); err != nil {
-				return nil, err
-			}
-		}
 		plan := &ChargePlan{Source: BillingSourceOrgBalance, OrgID: org.ID, OrgName: org.Name}
 		var member model.OrganizationMember
 		err := s.db.Where("organization_id = ? AND user_id = ? AND status = ?", org.ID, token.UserID, model.MemberStatusActive).First(&member).Error
@@ -457,16 +433,29 @@ func (s *Service) PrepareCharge(token *model.APIToken, item *model.Model, estima
 			}
 			return nil, err
 		}
+		// The first request after a day or month boundary clears the stale
+		// counters, so the member starts the new period with full quotas even
+		// if nobody opened the quota page yet.
+		now := time.Now()
+		if err := common.ResetMemberQuotaPeriods(s.db, &member, now); err != nil {
+			return nil, err
+		}
 		plan.Member = &member
-		plan.Capped = member.QuotaMicros > 0
+		plan.Capped = member.HasAllowance()
 		if estimateMicros > 0 {
 			if !plan.Capped {
 				return nil, common.ErrMemberQuotaNotAssigned
 			}
-			if member.RemainingMicros() < estimateMicros {
+			// Each configured limit must still cover the estimate: the daily
+			// cap bounds the damage of a single day, the monthly cap the whole
+			// month. An unlimited (nil) quota reads as MaxInt64 and passes.
+			if member.DailyRemainingMicros(now) < estimateMicros {
 				return nil, common.ErrMemberQuotaExhausted
 			}
-			// Assigning the allowance moved no money; settlement debits the
+			if member.MonthlyRemainingMicros(now) < estimateMicros {
+				return nil, common.ErrMemberQuotaExhausted
+			}
+			// Assigning the quotas moved no money; settlement debits the
 			// wallet, so the money still has to be there.
 			if org.BalanceMicros < estimateMicros {
 				return nil, common.ErrInsufficientQuota
@@ -514,17 +503,31 @@ func (s *Service) SettleCharge(token *model.APIToken, plan *ChargePlan, item *mo
 				return err
 			}
 			sources := map[string]bool{}
-			if plan.Member != nil && cost > 0 {
+			if plan.Member != nil && cost > 0 && plan.Member.HasAllowance() {
 				var member model.OrganizationMember
 				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&member, plan.Member.ID).Error; err != nil {
 					return err
 				}
-				taken := min(cost, member.RemainingMicros(), org.BalanceMicros)
+				// Clear stale counters under the row lock so a day or month
+				// boundary between PrepareCharge and settlement cannot overcharge
+				// the old period.
+				now := time.Now()
+				if err := common.ResetMemberQuotaPeriodsTx(tx, &member, now); err != nil {
+					return err
+				}
+				taken := min(cost, org.BalanceMicros)
+				// A nil quota is unlimited and reads as MaxInt64, so the min
+				// keeps `taken` unchanged for it.
+				taken = min(taken, member.DailyRemainingMicros(now))
+				taken = min(taken, member.MonthlyRemainingMicros(now))
 				if taken > 0 {
-					// Assigning the allowance moved no money, so settlement
-					// debits the wallet and records the member's consumption.
-					if err := tx.Model(&model.OrganizationMember{}).Where("id = ?", member.ID).
-						Update("used_micros", gorm.Expr("used_micros + ?", taken)).Error; err != nil {
+					// Assigning the quotas moved no money, so settlement
+					// debits the wallet and records the member's consumption
+					// in both period counters.
+					if err := tx.Model(&model.OrganizationMember{}).Where("id = ?", member.ID).Updates(map[string]any{
+						"daily_used_micros":   gorm.Expr("daily_used_micros + ?", taken),
+						"monthly_used_micros": gorm.Expr("monthly_used_micros + ?", taken),
+					}).Error; err != nil {
 						return err
 					}
 					if err := tx.Model(&model.Organization{}).Where("id = ?", org.ID).
@@ -1094,16 +1097,6 @@ func (s *Service) OrgQuota(userID, orgID int64) (*OrgQuotaView, error) {
 	if err != nil {
 		return nil, err
 	}
-	if common.QuotaResetDue(org) {
-		if err := common.ResetMemberUsageIfDue(s.db, orgID); err != nil {
-			return nil, err
-		}
-		// The reset cleared every member's consumed amount, so reload the view.
-		org, member, err = s.orgs.AccessMember(userID, orgID)
-		if err != nil {
-			return nil, err
-		}
-	}
 	canManage := model.OrgRoleRank(member.Role) >= model.OrgRoleRank(model.OrgRoleAdmin)
 	unitIDs, _, unitScoped, err := orgpkg.UnitAdminScope(s.db, org, member)
 	if err != nil {
@@ -1128,33 +1121,18 @@ func (s *Service) OrgQuota(userID, orgID int64) (*OrgQuotaView, error) {
 		return nil, err
 	}
 	view.Members = members
-	view.QuotaResetMonthly = org.QuotaResetMonthly
-	view.UsagePeriodStart, view.UsagePeriodEnd = quotaUsagePeriod(org)
 	if canManage {
 		view.BalanceMicros = org.BalanceMicros
 		view.BalanceVisible = true
-		allocated, err := activeAllocatedMicros(s.db, orgID)
-		if err != nil {
-			return nil, err
+		// The totals cover every member the manager can read; stale counters
+		// were already zeroed per member when the views were built.
+		for _, item := range members {
+			view.TotalDailyUsedMicros += item.DailyUsedMicros
+			view.TotalMonthlyUsedMicros += item.MonthlyUsedMicros
 		}
-		view.QuotaCapMicros = org.QuotaCapMicros
-		view.AllocatedMicros = allocated
-		view.UnallocatedMicros = max(org.QuotaCapMicros-allocated, 0)
-		var totalUsed int64
-		if err := s.db.Model(&model.OrganizationMember{}).
-			Where("organization_id = ? AND status = ?", orgID, model.MemberStatusActive).
-			Select("COALESCE(SUM(used_micros), 0)").Scan(&totalUsed).Error; err != nil {
-			return nil, err
-		}
-		view.TotalUsedMicros = totalUsed
 	} else {
-		view.TotalUsedMicros = member.UsedMicros
-		for _, item := range view.Members {
-			if item.UserID == member.UserID {
-				continue
-			}
-			view.TotalUsedMicros += item.UsedMicros
-		}
+		view.TotalDailyUsedMicros = member.EffectiveDailyUsed(time.Now())
+		view.TotalMonthlyUsedMicros = member.EffectiveMonthlyUsed(time.Now())
 	}
 	usageQuery := s.logQuery().Where("organization_id = ?", orgID)
 	switch {
@@ -1172,56 +1150,33 @@ func (s *Service) OrgQuota(userID, orgID int64) (*OrgQuotaView, error) {
 	return view, nil
 }
 
-// quotaResetDue reports whether a monthly-reset organization has entered a new
-// calendar month since its last reset.
-// quotaUsagePeriod returns the current reset cycle for a monthly-reset
-// organization. The cycle starts at the reset timestamp when the reset was
-// enabled in the middle of a month, so the displayed range matches the usage
-// that is actually counted, and ends at the start of the next calendar month.
-func quotaUsagePeriod(org *model.Organization) (*time.Time, *time.Time) {
-	if org == nil || !org.QuotaResetMonthly {
-		return nil, nil
-	}
-	now := time.Now()
-	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
-	if org.QuotaResetAt != nil && org.QuotaResetAt.After(start) {
-		start = *org.QuotaResetAt
-	}
-	end := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, now.Location())
-	return &start, &end
-}
-
-// activeAllocatedMicros is the total allowance promised to the active members.
-// It is distinct from what they have consumed: an allocation counts from the
-// moment it is assigned, whether or not the member has spent it yet.
-func activeAllocatedMicros(db *gorm.DB, orgID int64) (int64, error) {
-	var allocated int64
-	err := db.Model(&model.OrganizationMember{}).
-		Where("organization_id = ? AND status = ?", orgID, model.MemberStatusActive).
-		Select("COALESCE(SUM(quota_micros), 0)").Scan(&allocated).Error
-	return allocated, err
-}
-
-// memberQuotaViews lists active members with their allowance. onlyUserID
-// limits the result to one member for the member view, while unitIDs limits it
-// to the departments a unit administrator may read.
+// memberQuotaViews lists active members with their daily and monthly quotas.
+// onlyUserID limits the result to one member for the member view, while
+// unitIDs limits it to the departments a unit administrator may read. Stale
+// counters (a past day or month) are reported as zero without rewriting the
+// rows; the next charge clears them.
 func (s *Service) memberQuotaViews(orgID, onlyUserID int64, unitIDs []int64) ([]MemberQuotaView, error) {
 	type row struct {
-		UserID      int64
-		Username    string
-		DisplayName string
-		Role        string
-		UnitID      *int64
-		UnitCode    *string
-		UnitName    *string
-		QuotaMicros int64
-		UsedMicros  int64
-		QuotaNote   string
+		UserID             int64
+		Username           string
+		DisplayName        string
+		Role               string
+		UnitID             *int64
+		UnitCode           *string
+		UnitName           *string
+		DailyQuotaMicros   *int64
+		DailyUsedMicros    int64
+		DailyUsedDate      string
+		MonthlyQuotaMicros *int64
+		MonthlyUsedMicros  int64
+		MonthlyUsedMonth   string
+		QuotaNote          string
 	}
 	var rows []row
 	query := s.db.Table("organization_members AS m").
 		Select(`m.user_id, u.username, u.display_name, m.role, m.unit_id, ou.code AS unit_code, ou.name AS unit_name,
-			m.quota_micros, m.used_micros, m.quota_note`).
+			m.daily_quota_micros, m.daily_used_micros, m.daily_used_date,
+			m.monthly_quota_micros, m.monthly_used_micros, m.monthly_used_month, m.quota_note`).
 		Joins("JOIN users AS u ON u.id = m.user_id").
 		Joins("LEFT JOIN organization_units AS ou ON ou.id = m.unit_id").
 		Where("m.organization_id = ? AND m.status = ?", orgID, model.MemberStatusActive)
@@ -1235,19 +1190,27 @@ func (s *Service) memberQuotaViews(orgID, onlyUserID int64, unitIDs []int64) ([]
 		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
+	now := time.Now()
 	views := make([]MemberQuotaView, 0, len(rows))
 	for _, item := range rows {
 		view := MemberQuotaView{
-			UserID:      item.UserID,
-			Username:    item.Username,
-			DisplayName: item.DisplayName,
-			Role:        item.Role,
-			UnitID:      item.UnitID,
-			QuotaMicros: item.QuotaMicros,
-			UsedMicros:  item.UsedMicros,
-			Note:        item.QuotaNote,
+			UserID:             item.UserID,
+			Username:           item.Username,
+			DisplayName:        item.DisplayName,
+			Role:               item.Role,
+			UnitID:             item.UnitID,
+			DailyQuotaMicros:   item.DailyQuotaMicros,
+			DailyUsedMicros:    item.DailyUsedMicros,
+			MonthlyQuotaMicros: item.MonthlyQuotaMicros,
+			MonthlyUsedMicros:  item.MonthlyUsedMicros,
+			Note:               item.QuotaNote,
 		}
-		view.RemainingMicros = max(view.QuotaMicros-view.UsedMicros, 0)
+		if item.DailyUsedDate != now.Format(model.QuotaDayLayout) {
+			view.DailyUsedMicros = 0
+		}
+		if item.MonthlyUsedMonth != now.Format(model.QuotaMonthLayout) {
+			view.MonthlyUsedMicros = 0
+		}
 		if item.UnitCode != nil {
 			view.UnitCode = *item.UnitCode
 		}
@@ -1259,13 +1222,12 @@ func (s *Service) memberQuotaViews(orgID, onlyUserID int64, unitIDs []int64) ([]
 	return views, nil
 }
 
-// SetMemberQuota assigns a spending cap to one member. The allowance is not
-// taken from the wallet: assigning it moves no money, and the wallet is charged
-// only as the member consumes usage. The total unused allowances of all
-// members can never exceed the organization wallet, otherwise the reserved
-// spending could not be paid. Lowering or clearing the allowance releases the
-// unused part; the consumed amount can never be reduced. Rate limits are not
-// touched here; the traffic-control page owns them.
+// SetMemberQuota assigns the daily and monthly spending caps to one member.
+// The quotas are not taken from the wallet: assigning them moves no money, and
+// the wallet is charged only as the member consumes usage. The consumed
+// amounts are computed from settlement and cannot be edited here; lowering a
+// cap below them simply blocks further calls until the period rolls over.
+// Rate limits are not touched here; the traffic-control page owns them.
 func (s *Service) SetMemberQuota(actor *model.User, orgID, targetUserID int64, input MemberQuotaInput, meta common.RequestMeta) (*MemberQuotaView, error) {
 	_, actorMember, err := s.orgs.Access(actor.ID, orgID)
 	if err != nil {
@@ -1274,17 +1236,17 @@ func (s *Service) SetMemberQuota(actor *model.User, orgID, targetUserID int64, i
 	if model.OrgRoleRank(actorMember.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
 		return nil, common.ErrForbidden
 	}
-	if input.QuotaMicros < 0 || input.QuotaMicros > common.MaxWalletAmountMicros {
-		return nil, common.NewFieldError(400, "invalid_amount", "Allowance must be between 0 and 1000000 CNY", map[string]string{"quota": "Enter a valid allowance"})
+	for _, limit := range []struct {
+		name  string
+		value *int64
+	}{{"daily_quota", input.DailyQuotaMicros}, {"monthly_quota", input.MonthlyQuotaMicros}} {
+		// Nil lifts the limit entirely; zero leaves the member without
+		// allowance on that dimension.
+		if limit.value != nil && (*limit.value < 0 || *limit.value > common.MaxWalletAmountMicros) {
+			return nil, common.NewFieldError(400, "invalid_amount", "Quota must be between 0 and 1000000 CNY", map[string]string{limit.name: "Enter a valid quota"})
+		}
 	}
 	err = s.db.Transaction(func(tx *gorm.DB) error {
-		var org model.Organization
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&org, orgID).Error; err != nil {
-			return err
-		}
-		if err := common.ResetMemberUsageIfDueTx(tx, &org); err != nil {
-			return err
-		}
 		var member model.OrganizationMember
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("organization_id = ? AND user_id = ? AND status = ?", orgID, targetUserID, model.MemberStatusActive).
@@ -1294,53 +1256,19 @@ func (s *Service) SetMemberQuota(actor *model.User, orgID, targetUserID int64, i
 			}
 			return err
 		}
-		if input.QuotaMicros > 0 && input.QuotaMicros < member.UsedMicros {
-			return common.NewFieldError(400, "quota_below_used", "The allowance cannot be lower than the amount already used", map[string]string{"quota": "Choose at least the used amount"})
-		}
-		// The organization cap bounds the total allocated allowance, whether or
-		// not the members have spent it yet.
-		if org.QuotaCapMicros > 0 {
-			allocated, err := activeAllocatedMicros(tx, orgID)
-			if err != nil {
-				return err
-			}
-			allocated = allocated - member.QuotaMicros + input.QuotaMicros
-			if allocated > org.QuotaCapMicros {
-				return common.ErrOrgQuotaCapExceeded
-			}
-		}
-		// Only the unused part is spendable. The other members' unused
-		// allowances are already promised, so the new reservation must fit in
-		// what remains of the wallet.
-		newRemaining := int64(0)
-		if input.QuotaMicros > 0 {
-			newRemaining = input.QuotaMicros - member.UsedMicros
-		}
-		var reservedOther int64
-		if err := tx.Model(&model.OrganizationMember{}).
-			Where("organization_id = ? AND status = ? AND id <> ? AND quota_micros > used_micros",
-				orgID, model.MemberStatusActive, member.ID).
-			Select("COALESCE(SUM(quota_micros - used_micros), 0)").
-			Scan(&reservedOther).Error; err != nil {
-			return err
-		}
-		available := org.BalanceMicros - reservedOther
-		if available < 0 {
-			available = 0
-		}
-		if newRemaining > available {
-			return common.ErrInsufficientOrgQuota
-		}
+		// A nil pointer writes NULL, the stored form of "unlimited".
 		return tx.Model(&member).Updates(map[string]any{
-			"quota_micros": input.QuotaMicros,
-			"quota_note":   truncateNote(input.Note),
+			"daily_quota_micros":   input.DailyQuotaMicros,
+			"monthly_quota_micros": input.MonthlyQuotaMicros,
+			"quota_note":           truncateNote(input.Note),
 		}).Error
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.audit.Record(actor, &orgID, "quota.member_set", map[string]any{
-		"quota_micros": input.QuotaMicros,
+		"daily_quota_micros":   quotaAuditValue(input.DailyQuotaMicros),
+		"monthly_quota_micros": quotaAuditValue(input.MonthlyQuotaMicros),
 	}, meta)
 	if s.alerts != nil {
 		s.alerts.EvaluateOrg(orgID)
@@ -1356,63 +1284,13 @@ func (s *Service) SetMemberQuota(actor *model.User, orgID, targetUserID int64, i
 	return &views[0], nil
 }
 
-// SetOrgQuotaSettings configures the organization allowance pool. The cap is an
-// allocation limit, not money: it never touches the wallet. Lowering it below
-// the allowance already allocated to members is refused, and enabling the
-// monthly reset anchors the current month so existing usage is kept until the
-// next month begins.
-func (s *Service) SetOrgQuotaSettings(actor *model.User, orgID int64, input OrgQuotaSettingsInput, meta common.RequestMeta) (*OrgQuotaSettingsView, error) {
-	_, actorMember, err := s.orgs.Access(actor.ID, orgID)
-	if err != nil {
-		return nil, err
+// quotaAuditValue turns a nullable quota into an audit-friendly value: nil
+// reads as the string "unlimited" instead of a JSON null.
+func quotaAuditValue(quota *int64) any {
+	if quota == nil {
+		return "unlimited"
 	}
-	if model.OrgRoleRank(actorMember.Role) < model.OrgRoleRank(model.OrgRoleAdmin) {
-		return nil, common.ErrForbidden
-	}
-	if input.QuotaCapMicros < 0 || input.QuotaCapMicros > common.MaxWalletAmountMicros {
-		return nil, common.NewFieldError(400, "invalid_amount", "Quota limit must be between 0 and 1000000 CNY", map[string]string{"quota_cap": "Enter a valid quota limit"})
-	}
-	view := &OrgQuotaSettingsView{}
-	err = s.db.Transaction(func(tx *gorm.DB) error {
-		var org model.Organization
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&org, orgID).Error; err != nil {
-			return err
-		}
-		allocated, err := activeAllocatedMicros(tx, orgID)
-		if err != nil {
-			return err
-		}
-		if input.QuotaCapMicros > 0 && allocated > input.QuotaCapMicros {
-			return common.ErrOrgQuotaCapBelowAllocated
-		}
-		updates := map[string]any{
-			"quota_cap_micros":    input.QuotaCapMicros,
-			"quota_reset_monthly": input.QuotaResetMonthly,
-		}
-		if input.QuotaResetMonthly && !org.QuotaResetMonthly {
-			// Start counting from the current month when the reset is turned on,
-			// so enabling it does not clear usage in the middle of a month.
-			updates["quota_reset_at"] = time.Now()
-		}
-		if err := tx.Model(&model.Organization{}).Where("id = ?", orgID).Updates(updates).Error; err != nil {
-			return err
-		}
-		view.QuotaCapMicros = input.QuotaCapMicros
-		view.QuotaResetMonthly = input.QuotaResetMonthly
-		view.AllocatedMicros = allocated
-		view.UnallocatedMicros = max(input.QuotaCapMicros-allocated, 0)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	s.audit.Record(actor, &orgID, "org.quota_settings", map[string]any{
-		"quota_cap_micros": input.QuotaCapMicros, "quota_reset_monthly": input.QuotaResetMonthly,
-	}, meta)
-	if s.alerts != nil {
-		s.alerts.EvaluateOrg(orgID)
-	}
-	return view, nil
+	return *quota
 }
 
 // AdjustUserBalance credits or debits a personal wallet. Administrators use
@@ -1470,8 +1348,8 @@ func (s *Service) AdjustUserBalance(actor *model.User, userID, amountMicros int6
 }
 
 // AdjustOrgBalance credits or debits an organization wallet. A debit cannot
-// take money that members are still allowed to spend: the remaining wallet must
-// stay at or above the total unused member allowances.
+// take more than the wallet holds; member quotas limit spending on top of the
+// balance and are independent of this adjustment.
 func (s *Service) AdjustOrgBalance(actor *model.User, orgID, amountMicros int64, note string, meta common.RequestMeta) (int64, error) {
 	if actor == nil || !actor.IsStaff() {
 		return 0, common.ErrForbidden
@@ -1494,16 +1372,6 @@ func (s *Service) AdjustOrgBalance(actor *model.User, orgID, amountMicros int64,
 		}
 		if next > common.MaxWalletAmountMicros {
 			return common.NewFieldError(400, "invalid_amount", "Balance exceeds the maximum", map[string]string{"amount": "Amount is too large"})
-		}
-		var reserved int64
-		if err := tx.Model(&model.OrganizationMember{}).
-			Where("organization_id = ? AND status = ? AND quota_micros > used_micros", orgID, model.MemberStatusActive).
-			Select("COALESCE(SUM(quota_micros - used_micros), 0)").
-			Scan(&reserved).Error; err != nil {
-			return err
-		}
-		if next < reserved {
-			return common.ErrInsufficientFunds
 		}
 		if err := tx.Model(&model.Organization{}).Where("id = ?", org.ID).
 			Update("balance_micros", next).Error; err != nil {

@@ -49,12 +49,14 @@ export function OrgMemberOverviewPage() {
   })
 
   const membership = session.data?.memberships.find((item) => item.organization_id === org.id)
-  // The server returns the calling member's own allowance; the organization
-  // record carries the same values and covers the first render.
-  const quota = overview.data?.quota_micros ?? org.quota_micros
-  const used = overview.data?.used_micros ?? org.used_micros
-  const remaining = overview.data?.remaining_micros ?? org.remaining_micros
-  const percent = quota > 0 ? Math.min(100, Math.round((used / quota) * 100)) : 0
+  // The server returns the calling member's own daily and monthly allowance;
+  // the organization record carries the same values and covers the first
+  // render. Null means unlimited, zero means no allowance on that dimension.
+  const dailyQuota = overview.data ? overview.data.daily_quota_micros ?? null : org.daily_quota_micros ?? null
+  const dailyUsed = overview.data?.daily_used_micros ?? org.daily_used_micros
+  const monthlyQuota = overview.data ? overview.data.monthly_quota_micros ?? null : org.monthly_quota_micros ?? null
+  const monthlyUsed = overview.data?.monthly_used_micros ?? org.monthly_used_micros
+  const hasAllowance = !(dailyQuota === 0 || monthlyQuota === 0)
   // All-time spans have empty inputs; the loaded overview's actual bounds
   // decide which granularities are offered.
   const granularityTabs = (
@@ -107,45 +109,42 @@ export function OrgMemberOverviewPage() {
       <Card>
         <CardHeader
           title={t('My allowance')}
-          description={quota > 0
-            ? t('Assigned to you in this organization. Calls made with this organization’s keys draw from it first.')
-            : t('No personal cap is assigned. Your calls are charged to the organization balance.')}
+          description={hasAllowance
+            ? t('Your daily and monthly caps in this organization. Calls made with this organization’s keys draw from them, and each cap resets when its period rolls over.')
+            : t('No allowance is assigned to you in this organization. An administrator must set a daily or monthly quota before calls are allowed.')}
         />
         <CardBody className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-3">
-            <InfoCard
-              icon={<Wallet className="size-5" />}
-              label={t('Assigned allowance')}
-              value={quota > 0 ? formatMicros(quota, i18n.language) : t('No personal cap')}
-            />
-            <InfoCard icon={<LayoutDashboard className="size-5" />} label={t('Used')} value={formatMicros(used, i18n.language)} />
-            <InfoCard
-              icon={<Gauge className="size-5" />}
-              label={t('Remaining')}
-              value={quota > 0 ? formatMicros(remaining, i18n.language) : '—'}
-            />
-          </div>
-          {quota > 0 ? (
-            <div>
-              <div className="mb-1.5 flex items-center justify-between text-xs text-muted-foreground">
-                <span>{t('{{percent}}% used', { percent })}</span>
-                <span>{formatMicros(remaining, i18n.language)} {t('remaining')}</span>
-              </div>
-              <div
-                className="h-2 w-full overflow-hidden rounded-full bg-muted"
-                role="progressbar"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={percent}
-                aria-label={t('Allowance used')}
-              >
-                <div
-                  className={percent >= 100 ? 'h-full rounded-full bg-danger' : 'h-full rounded-full bg-primary'}
-                  style={{ width: `${percent}%` }}
-                />
-              </div>
+          {hasAllowance ? (
+            <>
+              <QuotaBar
+                label={t('Daily quota')}
+                used={dailyUsed}
+                quota={dailyQuota}
+                format={formatMicros}
+                language={i18n.language}
+              />
+              <QuotaBar
+                label={t('Monthly quota')}
+                used={monthlyUsed}
+                quota={monthlyQuota}
+                format={formatMicros}
+                language={i18n.language}
+              />
+            </>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <InfoCard
+                icon={<Wallet className="size-5" />}
+                label={t('Daily quota')}
+                value={t('No allowance')}
+              />
+              <InfoCard
+                icon={<Wallet className="size-5" />}
+                label={t('Monthly quota')}
+                value={t('No allowance')}
+              />
             </div>
-          ) : null}
+          )}
         </CardBody>
       </Card>
 
@@ -215,5 +214,43 @@ function InfoCard(props: { icon: ReactNode; label: string; value: string }) {
         </div>
       </CardBody>
     </Card>
+  )
+}
+
+// QuotaBar renders one period's "used / cap" with a progress bar. A null cap
+// is unlimited and shows only the consumed amount; a zero cap means no
+// allowance on that dimension.
+function QuotaBar(props: { label: string; used: number; quota: number | null; format: (value: number, language: string) => string; language: string }) {
+  const { t } = useTranslation()
+  const quota = props.quota
+  const percent = quota != null && quota > 0 ? Math.min(100, Math.round((props.used / quota) * 100)) : 0
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between text-xs text-muted-foreground">
+        <span className="font-medium text-foreground">{props.label}</span>
+        <span className="tabular-nums">
+          {quota == null
+            ? `${props.format(props.used, props.language)} · ${t('No limit')}`
+            : quota === 0
+              ? t('No allowance')
+              : `${props.format(props.used, props.language)} / ${props.format(quota, props.language)}`}
+        </span>
+      </div>
+      {quota != null && quota > 0 ? (
+        <div
+          className="h-2 w-full overflow-hidden rounded-full bg-muted"
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+          aria-label={props.label}
+        >
+          <div
+            className={percent >= 100 ? 'h-full rounded-full bg-danger' : 'h-full rounded-full bg-primary'}
+            style={{ width: `${percent}%` }}
+          />
+        </div>
+      ) : null}
+    </div>
   )
 }

@@ -47,9 +47,6 @@ var (
 	ErrChannelCredential         = common.ErrChannelCredential
 	ErrModelUnavailable          = common.ErrModelUnavailable
 	ErrInsufficientQuota         = common.ErrInsufficientQuota
-	ErrInsufficientOrgQuota      = common.ErrInsufficientOrgQuota
-	ErrOrgQuotaCapExceeded       = common.ErrOrgQuotaCapExceeded
-	ErrOrgQuotaCapBelowAllocated = common.ErrOrgQuotaCapBelowAllocated
 	ErrMemberQuotaNotAssigned    = common.ErrMemberQuotaNotAssigned
 	ErrMemberQuotaExhausted      = common.ErrMemberQuotaExhausted
 	ErrAPIKeyRateLimited         = common.ErrAPIKeyRateLimited

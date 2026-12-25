@@ -1,6 +1,17 @@
 package model
 
-import "time"
+import (
+	"math"
+	"time"
+)
+
+// QuotaDayLayout and QuotaMonthLayout format the period labels stored next to
+// the member usage counters. A counter whose label no longer matches the
+// current period belongs to a finished day or month and reads as zero.
+const (
+	QuotaDayLayout   = "2006-01-02"
+	QuotaMonthLayout = "2006-01"
+)
 
 const (
 	OrgStatusActive    = "active"
@@ -34,19 +45,6 @@ type Organization struct {
 	// a CNY. It always shows the total funded amount minus what members have
 	// actually consumed. Assigning a member allowance moves no money.
 	BalanceMicros int64 `json:"balance_micros" gorm:"not null;default:0"`
-	// QuotaCapMicros is the total allowance pool the tenant administrator can
-	// distribute to members, in millionths of a CNY. It is an allocation limit,
-	// not money: the wallet balance is a separate field and is only debited for
-	// actual usage. Zero means no organization-level cap is configured, so only
-	// the wallet bounds the member allowances.
-	QuotaCapMicros int64 `json:"quota_cap_micros" gorm:"not null;default:0"`
-	// QuotaResetMonthly restores every member's consumed allowance at the start
-	// of each calendar month, so the configured allowance is available again.
-	QuotaResetMonthly bool `json:"quota_reset_monthly" gorm:"not null;default:false"`
-	// QuotaResetAt is the month whose reset has already been applied. It is nil
-	// until the first reset, and it also anchors the next reset to a calendar
-	// month boundary rather than to the first request of the month.
-	QuotaResetAt *time.Time `json:"quota_reset_at,omitempty"`
 	// UnitAdminManageSubtree controls whether a department administrator can
 	// read the department and all of its descendants (true) or only the direct
 	// members of its own department (false).
@@ -71,39 +69,97 @@ type OrganizationMember struct {
 	Role           string `json:"role" gorm:"size:16;not null;default:'member'"`
 	UnitID         *int64 `json:"unit_id,omitempty" gorm:"index"`
 	Status         string `json:"status" gorm:"size:16;not null;default:'active';index"`
-	// QuotaMicros is the spending cap the tenant administrator assigns to this
-	// member, in millionths of a CNY. Assigning it moves no money; the
-	// organization wallet is charged only as the member uses the allowance,
-	// and calls are refused once UsedMicros reaches this cap. The total unused
-	// allowances of all members can never exceed the organization wallet. Zero
-	// means the member has no allowance and cannot use the organization wallet.
-	QuotaMicros int64 `json:"quota_micros" gorm:"not null;default:0"`
-	// UsedMicros is the part of the member allowance that has actually been
-	// consumed and charged to the organization wallet. It never exceeds
-	// QuotaMicros because calls are refused once the allowance is used up.
-	UsedMicros int64     `json:"used_micros" gorm:"not null;default:0"`
-	QuotaNote  string    `json:"quota_note" gorm:"size:200"`
-	InvitedBy  *int64    `json:"invited_by,omitempty"`
-	JoinedAt   time.Time `json:"joined_at"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	// DailyQuotaMicros caps what the member can spend per calendar day, in
+	// millionths of a CNY. It bounds damage from a stolen key instead of only
+	// being noticed at the end of the month. Zero means no daily allowance
+	// (calls are blocked); nil means unlimited. New members default to zero,
+	// so they have no allowance until an administrator assigns one.
+	DailyQuotaMicros *int64 `json:"daily_quota_micros" gorm:"default:0"`
+	// MonthlyQuotaMicros caps what the member can spend per calendar month.
+	// Zero means no monthly allowance (calls are blocked); nil means
+	// unlimited. New members default to zero as well.
+	MonthlyQuotaMicros *int64 `json:"monthly_quota_micros" gorm:"default:0"`
+	// DailyUsedMicros is what the member consumed on the day named by
+	// DailyUsedDate. Settlement refuses to take more than the unused daily
+	// quota, so the counter never exceeds it.
+	DailyUsedMicros int64 `json:"daily_used_micros" gorm:"not null;default:0"`
+	// MonthlyUsedMicros is what the member consumed in the month named by
+	// MonthlyUsedMonth.
+	MonthlyUsedMicros int64 `json:"monthly_used_micros" gorm:"not null;default:0"`
+	// DailyUsedDate is the calendar day (QuotaDayLayout) the daily counter
+	// belongs to. A stale label means the counter already rolled over.
+	DailyUsedDate string `json:"-" gorm:"size:10;not null;default:''"`
+	// MonthlyUsedMonth is the calendar month (QuotaMonthLayout) the monthly
+	// counter belongs to.
+	MonthlyUsedMonth string    `json:"-" gorm:"size:7;not null;default:''"`
+	QuotaNote        string    `json:"quota_note" gorm:"size:200"`
+	InvitedBy        *int64    `json:"invited_by,omitempty"`
+	JoinedAt         time.Time `json:"joined_at"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 func (OrganizationMember) TableName() string {
 	return "organization_members"
 }
 
-// RemainingMicros is the unused part of the member allowance. It is how much
-// the member can still spend from the organization wallet.
-func (m *OrganizationMember) RemainingMicros() int64 {
+// HasAllowance reports whether the member may spend the organization wallet at
+// all. Quotas default to zero, which means no allowance; an administrator must
+// assign one. Nil means unlimited on that dimension, while an explicit zero on
+// either dimension blocks the member.
+func (m *OrganizationMember) HasAllowance() bool {
+	if m == nil {
+		return false
+	}
+	if m.DailyQuotaMicros != nil && *m.DailyQuotaMicros == 0 {
+		return false
+	}
+	if m.MonthlyQuotaMicros != nil && *m.MonthlyQuotaMicros == 0 {
+		return false
+	}
+	return true
+}
+
+// EffectiveDailyUsed is the daily consumption that still counts now: a counter
+// stamped with an earlier day already rolled over and reads as zero.
+func (m *OrganizationMember) EffectiveDailyUsed(now time.Time) int64 {
+	if m == nil || m.DailyUsedDate != now.Format(QuotaDayLayout) {
+		return 0
+	}
+	return m.DailyUsedMicros
+}
+
+// EffectiveMonthlyUsed is the monthly consumption that still counts now.
+func (m *OrganizationMember) EffectiveMonthlyUsed(now time.Time) int64 {
+	if m == nil || m.MonthlyUsedMonth != now.Format(QuotaMonthLayout) {
+		return 0
+	}
+	return m.MonthlyUsedMicros
+}
+
+// DailyRemainingMicros is how much of the daily quota the member can still
+// spend today. An unconfigured (nil) quota is unlimited and reads as
+// MaxInt64; an explicit zero means no allowance.
+func (m *OrganizationMember) DailyRemainingMicros(now time.Time) int64 {
 	if m == nil {
 		return 0
 	}
-	remaining := m.QuotaMicros - m.UsedMicros
-	if remaining < 0 {
+	if m.DailyQuotaMicros == nil {
+		return math.MaxInt64
+	}
+	return max(*m.DailyQuotaMicros-m.EffectiveDailyUsed(now), 0)
+}
+
+// MonthlyRemainingMicros is how much of the monthly quota the member can still
+// spend this month. An unconfigured (nil) quota is unlimited.
+func (m *OrganizationMember) MonthlyRemainingMicros(now time.Time) int64 {
+	if m == nil {
 		return 0
 	}
-	return remaining
+	if m.MonthlyQuotaMicros == nil {
+		return math.MaxInt64
+	}
+	return max(*m.MonthlyQuotaMicros-m.EffectiveMonthlyUsed(now), 0)
 }
 
 type OrganizationUnit struct {

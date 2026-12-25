@@ -9,49 +9,50 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// QuotaResetDue reports whether a monthly-reset organization has entered a new
-// cycle. The flag alone decides whether the organization participates; a nil
-// reset timestamp means it has never been reset and the current month's usage
-// starts now.
-func QuotaResetDue(org *model.Organization) bool {
-	if org == nil || !org.QuotaResetMonthly {
-		return false
-	}
-	if org.QuotaResetAt == nil {
-		return true
-	}
-	now := time.Now()
-	return org.QuotaResetAt.Year() != now.Year() || org.QuotaResetAt.Month() != now.Month()
+// Member quota counters are lazy: each member row carries the day and month
+// its counters belong to, and the first charge or settlement that touches the
+// member after a period boundary clears the stale counters. There is no
+// organization-level reset configuration to turn on or off.
+
+// ResetMemberQuotaPeriods clears a member's stale daily and monthly counters
+// outside a transaction. It re-reads nothing: the caller passes the row it
+// loaded, and the update only fires when a label is actually stale.
+func ResetMemberQuotaPeriods(db *gorm.DB, member *model.OrganizationMember, now time.Time) error {
+	return resetMemberQuotaPeriods(db, member, now)
 }
 
-// ResetMemberUsageIfDue clears the consumed part of every member allowance once
-// the organization enters a new month. The organization row lock serializes
-// concurrent callers and the check is repeated inside the transaction, so a
-// second caller waits and then sees the reset already applied.
-func ResetMemberUsageIfDue(db *gorm.DB, orgID int64) error {
-	return db.Transaction(func(tx *gorm.DB) error {
-		var org model.Organization
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&org, orgID).Error; err != nil {
-			return err
-		}
-		return ResetMemberUsageIfDueTx(tx, &org)
-	})
+// ResetMemberQuotaPeriodsTx is the variant for a member row locked inside an
+// existing transaction, so a reset can never race a concurrent settlement.
+func ResetMemberQuotaPeriodsTx(tx *gorm.DB, member *model.OrganizationMember, now time.Time) error {
+	return resetMemberQuotaPeriods(tx, member, now)
 }
 
-// ResetMemberUsageIfDueTx performs the reset inside an existing transaction.
-func ResetMemberUsageIfDueTx(tx *gorm.DB, org *model.Organization) error {
-	if !QuotaResetDue(org) {
+func resetMemberQuotaPeriods(db *gorm.DB, member *model.OrganizationMember, now time.Time) error {
+	if member == nil {
 		return nil
 	}
-	if err := tx.Model(&model.OrganizationMember{}).
-		Where("organization_id = ? AND status = ?", org.ID, model.MemberStatusActive).
-		Update("used_micros", 0).Error; err != nil {
+	day := now.Format(model.QuotaDayLayout)
+	month := now.Format(model.QuotaMonthLayout)
+	updates := map[string]any{}
+	if member.DailyUsedDate != day {
+		updates["daily_used_micros"] = 0
+		updates["daily_used_date"] = day
+	}
+	if member.MonthlyUsedMonth != month {
+		updates["monthly_used_micros"] = 0
+		updates["monthly_used_month"] = month
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	if err := db.Model(&model.OrganizationMember{}).Where("id = ?", member.ID).Updates(updates).Error; err != nil {
 		return err
 	}
-	now := time.Now()
-	org.QuotaResetAt = &now
-	return tx.Model(&model.Organization{}).Where("id = ?", org.ID).
-		Update("quota_reset_at", now).Error
+	member.DailyUsedMicros = member.EffectiveDailyUsed(now)
+	member.MonthlyUsedMicros = member.EffectiveMonthlyUsed(now)
+	member.DailyUsedDate = day
+	member.MonthlyUsedMonth = month
+	return nil
 }
 
 // LockUser takes the user row lock used before changing account-level fields.

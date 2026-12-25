@@ -3,6 +3,7 @@ package llm
 import (
 	"errors"
 	"log"
+	"math"
 	"strings"
 	"time"
 
@@ -377,14 +378,21 @@ func (s *AlertService) currentValue(tx *gorm.DB, rule *model.AlertRule) (int64, 
 		if err != nil {
 			return 0, false, "", err
 		}
-		if member.QuotaMicros <= 0 {
+		if !member.HasAllowance() {
 			return 0, false, "", nil
 		}
 		orgName, err := s.organizationName(tx, rule.OrganizationID)
 		if err != nil {
 			return 0, false, "", err
 		}
-		return member.RemainingMicros(), true, orgName, nil
+		// The watched value is the smaller of the remainings, so an alert
+		// fires when either the daily or the monthly quota runs low. A nil
+		// quota is unlimited and reads as MaxInt64.
+		now := time.Now()
+		value := int64(math.MaxInt64)
+		value = min(value, member.DailyRemainingMicros(now))
+		value = min(value, member.MonthlyRemainingMicros(now))
+		return value, true, orgName, nil
 	case model.AlertMetricOrgBalance:
 		var org model.Organization
 		if err := tx.Select("id", "name", "balance_micros").First(&org, rule.OrganizationID).Error; err != nil {

@@ -1052,6 +1052,10 @@ func TestChannelModelUpstreamMappingReachesProvider(t *testing.T) {
 	require.Equal(t, "catalog-model", result.Response.Model)
 }
 
+// microsPtr returns a pointer to v, the nullable form of a quota: nil means
+// unlimited, zero means no allowance.
+func microsPtr(v int64) *int64 { return &v }
+
 func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	e := setupEnv(t)
 	owner := e.register(t, "billingowner")
@@ -1132,22 +1136,22 @@ func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	balance, err := e.llm.AdjustOrgBalance(e.platformAdmin, org.ID, 10*service.MicrosPerCNY, "annual payment", testMeta)
 	require.NoError(t, err)
 	require.Equal(t, 10*service.MicrosPerCNY, balance)
-	// The tenant administrator assigns the member a fixed allowance. It caps the
-	// member's spending and leaves the wallet untouched.
+	// The tenant administrator assigns the member daily and monthly caps. They
+	// bound the member's spending and leave the wallet untouched.
 	memberQuota, err := e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{
-		QuotaMicros: service.MicrosPerCNY, Note: "member allowance",
+		DailyQuotaMicros: microsPtr(service.MicrosPerCNY), MonthlyQuotaMicros: microsPtr(2 * service.MicrosPerCNY), Note: "member allowance",
 	}, testMeta)
 	require.NoError(t, err)
-	require.Equal(t, service.MicrosPerCNY, memberQuota.QuotaMicros)
+	require.Equal(t, microsPtr(service.MicrosPerCNY), memberQuota.DailyQuotaMicros)
 	var storedOrg model.Organization
 	require.NoError(t, e.db.First(&storedOrg, org.ID).Error)
-	require.Equal(t, int64(10*service.MicrosPerCNY), storedOrg.BalanceMicros, "assigning an allowance does not debit the wallet, so the balance still shows the total funded amount")
+	require.Equal(t, int64(10*service.MicrosPerCNY), storedOrg.BalanceMicros, "assigning quotas does not debit the wallet, so the balance still shows the total funded amount")
 	var allocationRecords int64
 	require.NoError(t, e.db.Model(&model.WalletTransaction{}).
 		Where("owner_type = ? AND owner_id = ? AND kind IN ?", model.WalletOwnerOrg, org.ID,
 			[]string{model.WalletKindAllocation, model.WalletKindReclaim}).
 		Count(&allocationRecords).Error)
-	require.Zero(t, allocationRecords, "reserving an allowance creates no wallet transaction")
+	require.Zero(t, allocationRecords, "assigning quotas creates no wallet transaction")
 
 	plan, err := e.llm.PrepareCharge(orgResolved, resolvedItem, service.MicrosPerCNY)
 	require.NoError(t, err)
@@ -1161,16 +1165,17 @@ func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	require.Equal(t, int64(1_900_000), cost)
 	require.NoError(t, e.llm.SettleCharge(orgResolved, plan, resolvedItem, service.ChatUsage{PromptTokens: 100000, CompletionTokens: 30000}, service.CallTrace{}))
 
-	// The allowance is a hard cap: only the allowance is charged. Settlement
-	// debits the wallet for the usage and moves no other organization balance.
+	// The quotas are hard caps: settlement debits the wallet only up to the
+	// unused daily quota, and the consumption lands in both period counters.
 	var storedQuota model.OrganizationMember
 	require.NoError(t, e.db.Where("organization_id = ? AND user_id = ?", org.ID, member.ID).First(&storedQuota).Error)
-	require.Equal(t, service.MicrosPerCNY, storedQuota.UsedMicros, "member allowance is consumed first")
-	require.Zero(t, storedQuota.RemainingMicros())
+	require.Equal(t, service.MicrosPerCNY, storedQuota.DailyUsedMicros, "the daily cap stops the charge")
+	require.Equal(t, service.MicrosPerCNY, storedQuota.MonthlyUsedMicros)
 	require.NoError(t, e.db.First(&storedOrg, org.ID).Error)
 	require.Equal(t, int64(9*service.MicrosPerCNY), storedOrg.BalanceMicros, "the wallet is charged only for the actual usage")
 
-	// Once the allowance is used up the member's keys stop working.
+	// Once the daily quota is used up the member's keys stop working, even
+	// though the monthly quota still has room.
 	_, err = e.llm.PrepareCharge(orgResolved, resolvedItem, 1)
 	requireCode(t, err, "member_quota_exhausted")
 
@@ -1204,92 +1209,67 @@ func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	require.False(t, memberOrgView.CanManage)
 	require.False(t, memberOrgView.BalanceVisible)
 
-	// Raising the allowance reserves more spendable money without touching the
-	// wallet; clearing it releases the unused part and keeps the consumed part
-	// spent.
-	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{QuotaMicros: 3 * service.MicrosPerCNY}, testMeta)
+	// Raising the caps restores calls without touching the wallet.
+	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{
+		DailyQuotaMicros: microsPtr(3 * service.MicrosPerCNY), MonthlyQuotaMicros: microsPtr(3 * service.MicrosPerCNY),
+	}, testMeta)
 	require.NoError(t, err)
 	require.NoError(t, e.db.First(&storedOrg, org.ID).Error)
-	require.Equal(t, int64(9*service.MicrosPerCNY), storedOrg.BalanceMicros, "raising an allowance moves no wallet money")
-	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{}, testMeta)
+	require.Equal(t, int64(9*service.MicrosPerCNY), storedOrg.BalanceMicros, "raising a quota moves no wallet money")
+	_, err = e.llm.PrepareCharge(orgResolved, resolvedItem, 1)
+	require.NoError(t, err)
+
+	// Setting both caps to zero revokes the allowance (0 means no quota;
+	// nil would mean unlimited); the consumed counters are kept.
+	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{
+		DailyQuotaMicros: microsPtr(0), MonthlyQuotaMicros: microsPtr(0),
+	}, testMeta)
 	require.NoError(t, err)
 	require.NoError(t, e.db.First(&storedOrg, org.ID).Error)
 	require.Equal(t, int64(9*service.MicrosPerCNY), storedOrg.BalanceMicros)
 	require.NoError(t, e.db.First(&storedQuota, storedQuota.ID).Error)
-	require.Equal(t, service.MicrosPerCNY, storedQuota.UsedMicros)
-	require.Zero(t, storedQuota.QuotaMicros)
+	require.Equal(t, service.MicrosPerCNY, storedQuota.DailyUsedMicros)
+	require.NotNil(t, storedQuota.DailyQuotaMicros)
+	require.Zero(t, *storedQuota.DailyQuotaMicros)
+	require.NotNil(t, storedQuota.MonthlyQuotaMicros)
+	require.Zero(t, *storedQuota.MonthlyQuotaMicros)
+	_, err = e.llm.PrepareCharge(orgResolved, resolvedItem, 1)
+	requireCode(t, err, "member_quota_not_assigned")
 
-	// An allowance cannot promise more than the wallet still holds after the
-	// other members' unused allowances.
-	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{QuotaMicros: 100 * service.MicrosPerCNY}, testMeta)
-	requireCode(t, err, "insufficient_org_quota")
-	require.NoError(t, e.db.First(&storedOrg, org.ID).Error)
-	require.Equal(t, int64(9*service.MicrosPerCNY), storedOrg.BalanceMicros)
-	require.NoError(t, e.db.First(&storedQuota, storedQuota.ID).Error)
-	require.Zero(t, storedQuota.QuotaMicros)
-
-	_, err = e.llm.SetMemberQuota(member, org.ID, member.ID, service.MemberQuotaInput{QuotaMicros: 1}, testMeta)
+	_, err = e.llm.SetMemberQuota(member, org.ID, member.ID, service.MemberQuotaInput{DailyQuotaMicros: microsPtr(1)}, testMeta)
 	requireCode(t, err, "forbidden")
-	_, err = e.llm.SetMemberQuota(owner, org.ID, outsider.ID, service.MemberQuotaInput{QuotaMicros: 1}, testMeta)
+	_, err = e.llm.SetMemberQuota(owner, org.ID, outsider.ID, service.MemberQuotaInput{DailyQuotaMicros: microsPtr(1)}, testMeta)
 	requireCode(t, err, "invalid_billing_user")
-	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{QuotaMicros: 1}, testMeta)
-	requireCode(t, err, "quota_below_used")
 
-	// The organization quota is a separate allocation limit, not money: it
-	// bounds the sum of member allowances without touching the wallet.
-	settings, err := e.llm.SetOrgQuotaSettings(owner, org.ID, service.OrgQuotaSettingsInput{
-		QuotaCapMicros: 2 * service.MicrosPerCNY,
+	// Quotas reset lazily: a counter stamped with an earlier day or month no
+	// longer counts, and the next request starts the new period from zero.
+	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{
+		DailyQuotaMicros: microsPtr(service.MicrosPerCNY), MonthlyQuotaMicros: microsPtr(service.MicrosPerCNY),
 	}, testMeta)
 	require.NoError(t, err)
-	require.Equal(t, 2*service.MicrosPerCNY, settings.QuotaCapMicros)
-	require.Zero(t, settings.AllocatedMicros)
-	require.Equal(t, 2*service.MicrosPerCNY, settings.UnallocatedMicros)
-
-	// The wallet covers 3 CNY, but the cap only allows 2 CNY of allowances.
-	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{QuotaMicros: 3 * service.MicrosPerCNY}, testMeta)
-	requireCode(t, err, "org_quota_cap_exceeded")
-	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{QuotaMicros: 2 * service.MicrosPerCNY}, testMeta)
-	require.NoError(t, err)
-	quotaView, err = e.llm.OrgQuota(owner.ID, org.ID)
-	require.NoError(t, err)
-	require.Equal(t, 2*service.MicrosPerCNY, quotaView.AllocatedMicros)
-	require.Zero(t, quotaView.UnallocatedMicros)
-	require.Equal(t, service.MicrosPerCNY, quotaView.TotalUsedMicros)
-	require.False(t, quotaView.QuotaResetMonthly)
-	require.Nil(t, quotaView.UsagePeriodStart)
-
-	// The cap cannot be lowered below what members already hold.
-	_, err = e.llm.SetOrgQuotaSettings(owner, org.ID, service.OrgQuotaSettingsInput{QuotaCapMicros: service.MicrosPerCNY}, testMeta)
-	requireCode(t, err, "org_quota_cap_below_allocated")
-	_, err = e.llm.SetOrgQuotaSettings(member, org.ID, service.OrgQuotaSettingsInput{}, testMeta)
-	requireCode(t, err, "forbidden")
-
-	// With the monthly reset on, a new calendar month clears the consumed part
-	// of every member allowance so the configured amount is available again.
-	_, err = e.llm.SetOrgQuotaSettings(owner, org.ID, service.OrgQuotaSettingsInput{
-		QuotaCapMicros: 2 * service.MicrosPerCNY, QuotaResetMonthly: true,
-	}, testMeta)
-	require.NoError(t, err)
+	yesterday := time.Now().AddDate(0, 0, -1)
+	lastMonth := time.Date(yesterday.Year(), yesterday.Month(), 1, 0, 0, 0, 0, yesterday.Location()).AddDate(0, 0, -1)
 	require.NoError(t, e.db.Model(&model.OrganizationMember{}).
 		Where("organization_id = ? AND user_id = ?", org.ID, member.ID).
-		Update("used_micros", service.MicrosPerCNY).Error)
-	require.NoError(t, e.db.Model(&model.Organization{}).Where("id = ?", org.ID).
-		Update("quota_reset_at", time.Now().AddDate(0, -1, 0)).Error)
+		Updates(map[string]any{
+			"daily_used_micros":   service.MicrosPerCNY,
+			"daily_used_date":     yesterday.Format(model.QuotaDayLayout),
+			"monthly_used_micros": service.MicrosPerCNY,
+			"monthly_used_month":  lastMonth.Format(model.QuotaMonthLayout),
+		}).Error)
 	resetView, err := e.llm.OrgQuota(owner.ID, org.ID)
 	require.NoError(t, err)
-	resetMember := int64(-1)
+	resetDaily, resetMonthly := int64(-1), int64(-1)
 	for _, item := range resetView.Members {
 		if item.UserID == member.ID {
-			resetMember = item.UsedMicros
+			resetDaily = item.DailyUsedMicros
+			resetMonthly = item.MonthlyUsedMicros
 		}
 	}
-	require.Zero(t, resetMember, "a new month restores the member allowance")
-	require.True(t, resetView.QuotaResetMonthly)
-	require.NotNil(t, resetView.UsagePeriodStart)
-	require.NotNil(t, resetView.UsagePeriodEnd)
-	require.Zero(t, resetView.TotalUsedMicros)
-	require.NoError(t, e.db.First(&storedQuota, storedQuota.ID).Error)
-	require.Zero(t, storedQuota.UsedMicros)
+	require.Zero(t, resetDaily, "a new day restores the daily quota")
+	require.Zero(t, resetMonthly, "a new month restores the monthly quota")
+	_, err = e.llm.PrepareCharge(orgResolved, resolvedItem, 1)
+	require.NoError(t, err)
 
 	// A personal token calling a platform model needs a personal balance.
 	personalToken, err := e.llm.CreateUserToken(member, service.TokenInput{Name: "My key"}, testMeta)
@@ -1855,9 +1835,9 @@ func TestMemberQuotaIsAHardCap(t *testing.T) {
 	require.NoError(t, e.db.First(&storedOrg, org.ID).Error)
 	require.Equal(t, int64(5*service.MicrosPerCNY), storedOrg.BalanceMicros)
 
-	// An allowance is the member's hard cap. Assigning it moves no wallet money.
+	// A quota pair is the member's hard cap. Assigning it moves no wallet money.
 	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{
-		QuotaMicros: service.MicrosPerCNY, Note: "fixed allowance",
+		DailyQuotaMicros: microsPtr(service.MicrosPerCNY), MonthlyQuotaMicros: microsPtr(2 * service.MicrosPerCNY), Note: "fixed allowance",
 	}, testMeta)
 	require.NoError(t, err)
 	require.NoError(t, e.db.First(&storedOrg, org.ID).Error)
@@ -1871,15 +1851,15 @@ func TestMemberQuotaIsAHardCap(t *testing.T) {
 	require.NoError(t, e.db.First(&storedOrg, org.ID).Error)
 	require.Equal(t, int64(4*service.MicrosPerCNY), storedOrg.BalanceMicros, "settlement debits the wallet for member usage")
 
-	// The allowance is used up: the call stops even while the wallet has funds.
+	// The quota is used up: the call stops even while the wallet has funds.
 	_, err = e.llm.PrepareCharge(token, resolvedItem, service.MicrosPerCNY)
 	requireCode(t, err, "member_quota_exhausted")
 	require.NoError(t, e.db.First(&storedOrg, org.ID).Error)
-	require.Equal(t, int64(4*service.MicrosPerCNY), storedOrg.BalanceMicros, "the wallet is never used to cover an allowance overrun")
+	require.Equal(t, int64(4*service.MicrosPerCNY), storedOrg.BalanceMicros, "the wallet is never used to cover a quota overrun")
 
-	// A fresh allowance restores the member's calls without touching the wallet.
+	// A fresh quota restores the member's calls without touching the wallet.
 	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{
-		QuotaMicros: 2 * service.MicrosPerCNY, Note: "top-up allowance",
+		DailyQuotaMicros: microsPtr(2 * service.MicrosPerCNY), MonthlyQuotaMicros: microsPtr(2 * service.MicrosPerCNY), Note: "top-up allowance",
 	}, testMeta)
 	require.NoError(t, err)
 	require.NoError(t, e.db.First(&storedOrg, org.ID).Error)
@@ -1891,9 +1871,9 @@ func TestMemberQuotaIsAHardCap(t *testing.T) {
 	require.NoError(t, e.db.First(&storedOrg, org.ID).Error)
 	require.Equal(t, int64(3*service.MicrosPerCNY), storedOrg.BalanceMicros)
 
-	// Removing a member clears the unused allowance and leaves the wallet alone.
+	// Removing a member clears the unused quota and leaves the wallet alone.
 	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{
-		QuotaMicros: 3 * service.MicrosPerCNY, Note: "unused allowance",
+		DailyQuotaMicros: microsPtr(3 * service.MicrosPerCNY), Note: "unused allowance",
 	}, testMeta)
 	require.NoError(t, err)
 	require.NoError(t, e.db.First(&storedOrg, org.ID).Error)
@@ -1904,8 +1884,9 @@ func TestMemberQuotaIsAHardCap(t *testing.T) {
 	var removed model.OrganizationMember
 	require.NoError(t, e.db.Where("organization_id = ? AND user_id = ?", org.ID, member.ID).First(&removed).Error)
 	require.Equal(t, model.MemberStatusRemoved, removed.Status)
-	require.Zero(t, removed.QuotaMicros)
-	require.Zero(t, removed.UsedMicros)
+	require.NotNil(t, removed.DailyQuotaMicros)
+	require.Zero(t, *removed.DailyQuotaMicros)
+	require.Zero(t, removed.DailyUsedMicros)
 }
 
 // The member view of an organization is isolated to the caller: own keys,
@@ -1925,11 +1906,11 @@ func TestOrganizationMemberViewIsIsolated(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{
-		QuotaMicros: 2 * service.MicrosPerCNY, Note: "member allowance",
+		MonthlyQuotaMicros: microsPtr(2 * service.MicrosPerCNY), Note: "member allowance",
 	}, testMeta)
 	require.NoError(t, err)
 	_, err = e.llm.SetMemberQuota(owner, org.ID, other.ID, service.MemberQuotaInput{
-		QuotaMicros: 3 * service.MicrosPerCNY, Note: "other allowance",
+		MonthlyQuotaMicros: microsPtr(3 * service.MicrosPerCNY), Note: "other allowance",
 	}, testMeta)
 	require.NoError(t, err)
 
@@ -2036,7 +2017,7 @@ func TestOrganizationMemberViewIsIsolated(t *testing.T) {
 	// The member overview reports the caller's own allowance and usage.
 	overview, err := e.llm.OrgMemberOverview(member.ID, org.ID, "7d")
 	require.NoError(t, err)
-	require.Equal(t, int64(2*service.MicrosPerCNY), overview.QuotaMicros)
+	require.Equal(t, microsPtr(2*service.MicrosPerCNY), overview.MonthlyQuotaMicros)
 	require.Equal(t, int64(1), overview.Calls)
 	require.Equal(t, int64(100), overview.ChargedMicros)
 
@@ -4345,8 +4326,6 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	require.Equal(t, int64(1), usageOverview.Members[0].Calls)
 	require.Equal(t, int64(2000), usageOverview.Members[0].ChargedMicros)
 	require.Zero(t, usageOverview.Members[1].Calls)
-	require.Nil(t, usageOverview.CycleStart)
-	require.Nil(t, usageOverview.CycleEnd)
 
 	memberUsageOverview, err := e.llm.OrgUsageOverview(bob.ID, org.ID, "7d")
 	require.NoError(t, err)
@@ -4723,7 +4702,7 @@ func TestAlertRulesAndCallStatuses(t *testing.T) {
 	require.NoError(t, err)
 
 	// A member allowance rule applies only while the allowance exists.
-	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{QuotaMicros: 10 * service.MicrosPerCNY}, testMeta)
+	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{MonthlyQuotaMicros: microsPtr(10 * service.MicrosPerCNY)}, testMeta)
 	require.NoError(t, err)
 	_, err = alerts.SaveRule(member, service.AlertRuleInput{
 		Metric: model.AlertMetricMemberQuota, OrganizationID: org.ID, ThresholdMicros: 2 * service.MicrosPerCNY,
@@ -4733,7 +4712,7 @@ func TestAlertRulesAndCallStatuses(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, memberUnread, "an allowance above the threshold does not alert")
 
-	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{QuotaMicros: service.MicrosPerCNY}, testMeta)
+	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{MonthlyQuotaMicros: microsPtr(service.MicrosPerCNY)}, testMeta)
 	require.NoError(t, err)
 	memberUnread, err = alerts.UnreadCount(member.ID)
 	require.NoError(t, err)
@@ -5159,7 +5138,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	requireCode(t, err, "member_quota_not_assigned")
 	_, err = e.llm.AdjustOrgBalance(e.platformAdmin, org.ID, 10*service.MicrosPerCNY, "top up", testMeta)
 	require.NoError(t, err)
-	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{QuotaMicros: 5 * service.MicrosPerCNY}, testMeta)
+	_, err = e.llm.SetMemberQuota(owner, org.ID, member.ID, service.MemberQuotaInput{MonthlyQuotaMicros: microsPtr(5 * service.MicrosPerCNY)}, testMeta)
 	require.NoError(t, err)
 	plan, err = e.llm.CheckCall(orgToken, &item, service.MicrosPerCNY, 10)
 	require.NoError(t, err)
@@ -5193,7 +5172,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	require.NoError(t, e.admin.AddMember(e.platformAdmin, tenantOrg.ID, tenantMember.ID, model.OrgRoleMember, nil, testMeta))
 	_, err = e.llm.AdjustOrgBalance(e.platformAdmin, tenantOrg.ID, 10*service.MicrosPerCNY, "top up", testMeta)
 	require.NoError(t, err)
-	_, err = e.llm.SetMemberQuota(tenantOwner, tenantOrg.ID, tenantMember.ID, service.MemberQuotaInput{QuotaMicros: 5 * service.MicrosPerCNY}, testMeta)
+	_, err = e.llm.SetMemberQuota(tenantOwner, tenantOrg.ID, tenantMember.ID, service.MemberQuotaInput{MonthlyQuotaMicros: microsPtr(5 * service.MicrosPerCNY)}, testMeta)
 	require.NoError(t, err)
 	_, err = e.llm.SetTenantTraffic(e.platformAdmin, tenantOrg.ID, 2, 100000, testMeta)
 	require.NoError(t, err)
@@ -5223,7 +5202,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	newMember := func(name string) *model.User {
 		u := e.register(t, name)
 		require.NoError(t, e.admin.AddMember(e.platformAdmin, memberOrg.ID, u.ID, model.OrgRoleMember, nil, testMeta))
-		_, err := e.llm.SetMemberQuota(memberOwner, memberOrg.ID, u.ID, service.MemberQuotaInput{QuotaMicros: service.MicrosPerCNY}, testMeta)
+		_, err := e.llm.SetMemberQuota(memberOwner, memberOrg.ID, u.ID, service.MemberQuotaInput{MonthlyQuotaMicros: microsPtr(service.MicrosPerCNY)}, testMeta)
 		require.NoError(t, err)
 		return u
 	}
@@ -6673,6 +6652,9 @@ func TestMigrateRemovesRetiredSchema(t *testing.T) {
 		{"announcements", "category"}, {"announcements", "starts_at"},
 		{"announcements", "expires_at"}, {"announcements", "pinned_until"},
 		{"audit_logs", "target_type"}, {"audit_logs", "target_id"}, {"audit_logs", "module"},
+		{"organizations", "quota_cap_micros"}, {"organizations", "quota_reset_monthly"},
+		{"organizations", "quota_reset_at"},
+		{"organization_members", "quota_micros"}, {"organization_members", "used_micros"},
 	} {
 		var count int64
 		require.NoError(t, e.db.Raw(`SELECT COUNT(*) FROM information_schema.columns

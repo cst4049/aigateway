@@ -53,8 +53,6 @@ type (
 	ModelSchedulingView    = llm.ModelSchedulingView
 	ModelUsageView         = llm.ModelUsageView
 	ModelView              = llm.ModelView
-	OrgQuotaSettingsInput  = llm.OrgQuotaSettingsInput
-	OrgQuotaSettingsView   = llm.OrgQuotaSettingsView
 	OrgQuotaView           = llm.OrgQuotaView
 	OrgTrafficView         = llm.OrgTrafficView
 	OrgUsageOverviewView   = llm.OrgUsageOverviewView

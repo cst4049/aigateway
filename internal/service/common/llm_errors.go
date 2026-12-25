@@ -8,29 +8,14 @@ var (
 	ErrChannelCredential  = NewError(502, "channel_credential_invalid", "The model provider credentials are unavailable. Contact the platform administrator.")
 	ErrModelUnavailable   = NewError(404, "model_not_found", "This model is not available")
 	ErrInsufficientQuota  = NewError(402, "insufficient_quota", "The account does not have enough balance for this request")
-	// ErrInsufficientOrgQuota reports that an allowance cannot be assigned
-	// because the organization wallet cannot cover the total member
-	// allowances.
-	ErrInsufficientOrgQuota = NewError(400, "insufficient_org_quota", "The total member allowances cannot exceed the organization wallet")
-	// ErrOrgQuotaCapExceeded reports that an allowance would push the total
-	// allocated allowance above the organization quota limit configured by the
-	// tenant administrator.
-	ErrOrgQuotaCapExceeded = NewFieldError(400, "org_quota_cap_exceeded",
-		"The member allowances cannot exceed the organization quota limit",
-		map[string]string{"quota": "The allowance exceeds the quota still unallocated"})
-	// ErrOrgQuotaCapBelowAllocated reports that the new organization quota limit
-	// is lower than the allowance already promised to members.
-	ErrOrgQuotaCapBelowAllocated = NewFieldError(400, "org_quota_cap_below_allocated",
-		"The organization quota limit cannot be lower than the amount already allocated to members",
-		map[string]string{"quota_cap": "Choose at least the amount already allocated"})
 	// ErrMemberQuotaNotAssigned reports an organization call from a member
 	// without a spending allowance. The organization wallet has no shared
-	// spending pool; every member needs an assigned cap.
+	// spending pool; every member needs an assigned daily or monthly cap.
 	ErrMemberQuotaNotAssigned = NewError(402, "member_quota_not_assigned", "The organization has not assigned a spending allowance to this member")
-	// ErrMemberQuotaExhausted reports that the allowance assigned to the
-	// billing member is used up. A member never falls back to unassigned
-	// organization money.
-	ErrMemberQuotaExhausted = NewError(402, "member_quota_exhausted", "The quota assigned to this member is used up")
+	// ErrMemberQuotaExhausted reports that the daily or monthly quota assigned
+	// to the billing member is used up. A member never falls back to
+	// unassigned organization money.
+	ErrMemberQuotaExhausted = NewError(402, "member_quota_exhausted", "The daily or monthly quota assigned to this member is used up")
 	// Traffic-control rate limits report the layer that ran out of budget so a
 	// client can tell whether the API key, its user or the organization reached
 	// its per-minute limit.
