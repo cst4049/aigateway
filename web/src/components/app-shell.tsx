@@ -62,9 +62,9 @@ interface NavItem {
 interface NavSection {
   title: string
   items: NavItem[]
-  // Organization member pages get a tinted panel so moving from the personal
-  // workspace into an organization stays visually distinct.
-  tone?: 'organization'
+  // Org-scoped sections mark each link with the organization icon pair so the
+  // member pages inside an organization stay distinct from personal ones.
+  orgScoped?: boolean
   // Flat sections render their links directly, without a group header.
   flat?: boolean
   // Separate a flat section from the groups above it with a divider.
@@ -197,7 +197,7 @@ export function AppShell(props: AppShellProps) {
     ? [
         {
           title: 'Me in this organization',
-          tone: 'organization',
+          orgScoped: true,
           flat: true,
           separated: canManageOrg || isUnitAdmin,
           items: [
@@ -299,7 +299,6 @@ export function AppShell(props: AppShellProps) {
                       label={t('Organization overview')}
                       icon={<LayoutDashboard className="size-4" />}
                       active={pathname === orgBase}
-                      orgScoped
                     />
                   ) : null}
                   <SidebarSections sections={orgAdminSections} allowed={orgAllowed} pathname={pathname} />
@@ -556,7 +555,6 @@ function SidebarSection(props: {
   const { t } = useTranslation()
   const items = props.section.items.filter((item) => itemAllowed(item, props.allowed))
   const active = items.some((item) => item.match(props.pathname))
-  const organizationTone = props.section.tone === 'organization'
   const [open, setOpen] = useState(active)
 
   useEffect(() => {
@@ -575,8 +573,7 @@ function SidebarSection(props: {
             label={t(item.label)}
             icon={item.icon}
             active={item.match(props.pathname)}
-            tone={organizationTone ? 'organization' : undefined}
-            orgScoped
+            orgScoped={props.section.orgScoped}
           />
         ))}
       </div>
@@ -584,35 +581,27 @@ function SidebarSection(props: {
   }
 
   return (
-    <div className={cn(organizationTone && 'rounded-xl border border-primary/25 bg-accent/50 p-1.5')}>
+    <div>
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((current) => !current)}
         className={cn(
           'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
-          organizationTone
-            ? active
-              ? 'bg-card font-medium text-primary shadow-sm'
-              : 'text-accent-foreground hover:bg-card/60'
-            : active
-              ? 'bg-muted font-medium text-foreground'
-              : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+          active ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground',
         )}
       >
-        <span className={cn(organizationTone
-          ? active ? 'text-primary' : 'text-accent-foreground/80'
-          : active ? 'text-foreground' : 'text-muted-foreground')}>
+        <span className={cn(active ? 'text-foreground' : 'text-muted-foreground')}>
           {groupIcons[props.section.title] ?? <Settings2 className="size-4" />}
         </span>
         <span className="flex-1 truncate text-left">{t(props.section.title)}</span>
         <ChevronDown
-          className={cn('size-4 transition-transform', organizationTone ? 'text-accent-foreground/70' : 'text-muted-foreground', open ? 'rotate-0' : '-rotate-90')}
+          className={cn('size-4 text-muted-foreground transition-transform', open ? 'rotate-0' : '-rotate-90')}
           aria-hidden="true"
         />
       </button>
       {open ? (
-        <div className={cn('ml-4 mt-1 space-y-1 border-l pl-2', organizationTone ? 'border-primary/25' : 'border-border')}>
+        <div className="ml-4 mt-1 space-y-1 border-l border-border pl-2">
           {items.map((item) => (
             <SidebarLink
               key={item.key}
@@ -620,9 +609,8 @@ function SidebarSection(props: {
               label={t(item.label)}
               icon={item.icon}
               active={item.match(props.pathname)}
-              tone={organizationTone ? 'organization' : undefined}
               nested
-              orgScoped
+              orgScoped={props.section.orgScoped}
             />
           ))}
         </div>
@@ -631,11 +619,15 @@ function SidebarSection(props: {
   )
 }
 
+// OrgScopedIcon marks the personal menus inside an organization workspace.
+// The organization icon is the dominant mark; the page icon shrinks beside it
+// to show the link points at the caller's own data. No extra color: the pair
+// follows the same active/muted tones as every other menu icon.
 function OrgScopedIcon(props: { children: ReactNode }) {
   return (
     <span className="inline-flex shrink-0 items-center gap-1" aria-hidden="true">
-      <Building2 className="size-3.5 opacity-70" />
-      {props.children}
+      <Building2 className="size-4" />
+      <span className="inline-flex [&>svg]:size-3">{props.children}</span>
     </span>
   )
 }
@@ -646,10 +638,8 @@ function SidebarLink(props: {
   icon: ReactNode
   active: boolean
   nested?: boolean
-  tone?: 'organization'
   orgScoped?: boolean
 }) {
-  const organizationTone = props.tone === 'organization'
   return (
     <Link
       to={props.to as never}
@@ -657,20 +647,12 @@ function SidebarLink(props: {
       className={cn(
         'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
         props.nested && 'px-2.5 py-1.5 text-[13px]',
-        organizationTone
-          ? props.active
-            ? 'bg-card font-medium text-primary shadow-sm'
-            : 'text-accent-foreground/80 hover:bg-card/60 hover:text-foreground'
-          : props.active
-            ? 'bg-muted font-medium text-foreground'
-            : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+        props.active
+          ? 'bg-muted font-medium text-foreground'
+          : 'text-muted-foreground hover:bg-muted hover:text-foreground',
       )}
     >
-      <span className={cn(
-        'shrink-0',
-        organizationTone
-          ? props.active ? 'text-primary' : 'text-accent-foreground/70'
-          : props.active ? 'text-foreground' : 'text-muted-foreground')}>
+      <span className={cn('shrink-0', props.active ? 'text-foreground' : 'text-muted-foreground')}>
         {props.orgScoped ? <OrgScopedIcon>{props.icon}</OrgScopedIcon> : props.icon}
       </span>
       <span className="flex-1 truncate">{props.label}</span>
