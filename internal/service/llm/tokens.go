@@ -379,17 +379,24 @@ func (s *Service) TokenTrafficLimits(tokenID int64) model.TrafficToken {
 }
 
 // effectiveTokenLimits returns the limit a token actually uses: the smaller of
-// its configured value and the parent cap. A zero configured value inherits the
-// cap; a zero cap means the token has no parent and stays unlimited.
+// its configured value and the parent cap. A nil configured value inherits the
+// cap; an explicit zero blocks the token; a zero cap means the parent already
+// blocks it.
 func effectiveTokenLimits(limit model.TrafficToken, capRPM, capTPM int) (int, int) {
-	rpm, tpm := capRPM, capTPM
-	if limit.RPM > 0 && (rpm == 0 || limit.RPM < rpm) {
-		rpm = limit.RPM
+	return minLimit(limit.RPM, capRPM), minLimit(limit.TPM, capTPM)
+}
+
+// minLimit combines one child limit with its parent cap: a nil child inherits
+// the cap, an explicit zero blocks, and a positive value is capped by the
+// parent.
+func minLimit(limit *int, cap int) int {
+	if cap <= 0 || limit == nil {
+		return cap
 	}
-	if limit.TPM > 0 && (tpm == 0 || limit.TPM < tpm) {
-		tpm = limit.TPM
+	if *limit < cap {
+		return *limit
 	}
-	return rpm, tpm
+	return cap
 }
 
 func (s *Service) tokenView(token *model.APIToken) TokenView {
@@ -461,8 +468,9 @@ func (s *Service) createToken(actor *model.User, scope string, owner int64, inpu
 			return err
 		}
 		// Limits configured while creating the key live in traffic control, not
-		// on the key itself.
-		if input.RPM > 0 || input.TPM > 0 {
+		// on the key itself. Any configured value (including an explicit zero
+		// that blocks) creates the rule.
+		if input.RPM != nil || input.TPM != nil {
 			return tx.Create(&model.TrafficToken{
 				OrganizationID: token.OrganizationID,
 				UserID:         token.UserID,
@@ -508,7 +516,7 @@ func (s *Service) UpdateUserToken(actor *model.User, tokenID int64, input TokenI
 
 // SetTokenTraffic replaces the traffic-control limits of an organization key.
 // Members may change only their own organization keys.
-func (s *Service) SetTokenTraffic(actor *model.User, orgID, tokenID int64, rpm, tpm int, meta common.RequestMeta) (*TokenView, error) {
+func (s *Service) SetTokenTraffic(actor *model.User, orgID, tokenID int64, rpm, tpm *int, meta common.RequestMeta) (*TokenView, error) {
 	manager, err := s.orgTokenAccess(actor, orgID)
 	if err != nil {
 		return nil, err
@@ -522,7 +530,7 @@ func (s *Service) SetTokenTraffic(actor *model.User, orgID, tokenID int64, rpm, 
 
 // SetUserTokenTraffic replaces the traffic-control limits of one of the
 // caller's personal keys.
-func (s *Service) SetUserTokenTraffic(actor *model.User, tokenID int64, rpm, tpm int, meta common.RequestMeta) (*TokenView, error) {
+func (s *Service) SetUserTokenTraffic(actor *model.User, tokenID int64, rpm, tpm *int, meta common.RequestMeta) (*TokenView, error) {
 	scope, owner, err := personalScope(actor)
 	if err != nil {
 		return nil, err
@@ -530,12 +538,12 @@ func (s *Service) SetUserTokenTraffic(actor *model.User, tokenID int64, rpm, tpm
 	return s.setTokenTraffic(actor, scope, owner, tokenID, 0, rpm, tpm, meta)
 }
 
-func (s *Service) setTokenTraffic(actor *model.User, scope string, owner, tokenID, ownerUserID int64, rpm, tpm int, meta common.RequestMeta) (*TokenView, error) {
-	if rpm < 0 || rpm > maxTokenRPM {
-		return nil, common.NewFieldError(400, "invalid_rpm", "Rate limit must be between 0 and 1000000", map[string]string{"rpm": "Use 0-1000000 requests per minute; 0 inherits the parent limit"})
+func (s *Service) setTokenTraffic(actor *model.User, scope string, owner, tokenID, ownerUserID int64, rpm, tpm *int, meta common.RequestMeta) (*TokenView, error) {
+	if rpm != nil && (*rpm < 0 || *rpm > maxTokenRPM) {
+		return nil, common.NewFieldError(400, "invalid_rpm", "Rate limit must be between 0 and 1000000", map[string]string{"rpm": "Use 0-1000000 requests per minute; empty inherits the limit above, zero blocks calls"})
 	}
-	if tpm < 0 || tpm > maxTokenTPM {
-		return nil, common.NewFieldError(400, "invalid_tpm", "Token rate limit must be between 0 and 1000000000", map[string]string{"tpm": "Use 0-1000000000 tokens per minute; 0 inherits the parent limit"})
+	if tpm != nil && (*tpm < 0 || *tpm > maxTokenTPM) {
+		return nil, common.NewFieldError(400, "invalid_tpm", "Token rate limit must be between 0 and 1000000000", map[string]string{"tpm": "Use 0-1000000000 tokens per minute; empty inherits the limit above, zero blocks calls"})
 	}
 	var token model.APIToken
 	query := applyTokenScope(s.db.Model(&model.APIToken{}), scope, owner).Where("id = ?", tokenID)
@@ -551,10 +559,10 @@ func (s *Service) setTokenTraffic(actor *model.User, scope string, owner, tokenI
 	if err := s.validateTokenTraffic(scope, owner, token.UserID, rpm, tpm); err != nil {
 		return nil, err
 	}
-	// A rule with every limit at zero is the same as no rule: the key inherits
+	// A rule with every limit unset is the same as no rule: the key inherits
 	// the limit above. Removing the row keeps the traffic-control list equal to
 	// the rules a user explicitly created.
-	if rpm == 0 && tpm == 0 {
+	if rpm == nil && tpm == nil {
 		return s.deleteTokenTraffic(actor, scope, owner, token, meta)
 	}
 	limit := model.TrafficToken{
@@ -785,11 +793,11 @@ func normalizeTokenInput(input TokenInput) (TokenInput, error) {
 	if length := len([]rune(input.Name)); length < 1 || length > maxTokenNameLen {
 		return input, common.NewFieldError(400, "invalid_token_name", "Token name must be 1-64 characters", map[string]string{"name": "Use 1-64 characters"})
 	}
-	if input.RPM < 0 || input.RPM > maxTokenRPM {
-		return input, common.NewFieldError(400, "invalid_rpm", "Rate limit must be between 0 and 1000000", map[string]string{"rpm": "Use 0-1000000 requests per minute; 0 inherits the parent limit"})
+	if input.RPM != nil && (*input.RPM < 0 || *input.RPM > maxTokenRPM) {
+		return input, common.NewFieldError(400, "invalid_rpm", "Rate limit must be between 0 and 1000000", map[string]string{"rpm": "Use 0-1000000 requests per minute; empty inherits the limit above, zero blocks calls"})
 	}
-	if input.TPM < 0 || input.TPM > maxTokenTPM {
-		return input, common.NewFieldError(400, "invalid_tpm", "Token rate limit must be between 0 and 1000000000", map[string]string{"tpm": "Use 0-1000000000 tokens per minute; 0 inherits the parent limit"})
+	if input.TPM != nil && (*input.TPM < 0 || *input.TPM > maxTokenTPM) {
+		return input, common.NewFieldError(400, "invalid_tpm", "Token rate limit must be between 0 and 1000000000", map[string]string{"tpm": "Use 0-1000000000 tokens per minute; empty inherits the limit above, zero blocks calls"})
 	}
 	if input.ExpiresDays < 0 || input.ExpiresDays > maxTokenExpiryDays {
 		return input, common.NewFieldError(400, "invalid_expiry", "Expiry must be between 0 and 365 days", map[string]string{"expires_days": "Use 0-365 days"})

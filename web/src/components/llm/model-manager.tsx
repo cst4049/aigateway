@@ -30,8 +30,10 @@ const modelSchema = z.object({
   currency: z.enum(['CNY', 'USD']),
   context_length: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-10000000').max(10000000, 'Use 0-10000000'),
   max_output: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-10000000').max(10000000, 'Use 0-10000000'),
-  rpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000').max(1000000, 'Use 0-1000000'),
-  tpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000000').max(1000000000, 'Use 0-1000000000'),
+  // An empty RPM/TPM field stores null so the model has no model-specific
+  // limit; an explicit zero blocks calls to it.
+  rpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000').max(1000000, 'Use 0-1000000').nullable(),
+  tpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000000').max(1000000000, 'Use 0-1000000000').nullable(),
   status: z.enum(['active', 'disabled']),
 })
 
@@ -51,8 +53,8 @@ const emptyModel: ModelValues = {
   currency: 'CNY',
   context_length: 0,
   max_output: 0,
-  rpm: 0,
-  tpm: 0,
+  rpm: null,
+  tpm: null,
   status: 'active',
 }
 
@@ -69,6 +71,10 @@ type SeriesValues = z.infer<typeof seriesSchema>
 const emptySeries: SeriesValues = { name: '', description: '', sort_order: 0 }
 
 const number = (value: unknown) => (value === '' || value === null ? 0 : Number(value))
+
+// limitNumber maps an empty field to null so the model keeps no limit; an
+// explicit zero blocks calls.
+const limitNumber = (value: unknown) => (value === '' || value === null ? null : Number(value))
 
 type SeriesFilter = 'all' | 'ungrouped' | number
 
@@ -88,8 +94,8 @@ function valuesFromModel(model: ManagedModel): ModelValues {
     currency: model.currency,
     context_length: model.context_length,
     max_output: model.max_output,
-    rpm: model.rpm ?? 0,
-    tpm: model.tpm ?? 0,
+    rpm: model.rpm,
+    tpm: model.tpm,
     status: model.status,
   }
 }
@@ -565,18 +571,18 @@ export function ModelManager(props: { apiBase: string }) {
             <Field
               label={t('Default RPM')}
               htmlFor="model-rpm"
-              hint={t('Upstream request limit. Channel links can override it; 0 means no limit.')}
+              hint={t('Upstream request limit. Channel links can override it; leave empty for no limit, zero blocks calls.')}
               error={form.formState.errors.rpm?.message ? t(form.formState.errors.rpm.message) : undefined}
             >
-              <Input id="model-rpm" type="number" min={0} max={1000000} step="1" {...form.register('rpm', { setValueAs: number })} />
+              <Input id="model-rpm" type="number" min={0} max={1000000} step="1" {...form.register('rpm', { setValueAs: limitNumber })} />
             </Field>
             <Field
               label={t('Default TPM')}
               htmlFor="model-tpm"
-              hint={t('Upstream token limit. Channel links can override it; 0 means no limit.')}
+              hint={t('Upstream token limit. Channel links can override it; leave empty for no limit, zero blocks calls.')}
               error={form.formState.errors.tpm?.message ? t(form.formState.errors.tpm.message) : undefined}
             >
-              <Input id="model-tpm" type="number" min={0} max={1000000000} step="1" {...form.register('tpm', { setValueAs: number })} />
+              <Input id="model-tpm" type="number" min={0} max={1000000000} step="1" {...form.register('tpm', { setValueAs: limitNumber })} />
             </Field>
           </div>
           <Field label={t('Status')} htmlFor="model-status" hint={t('Unlisted models stay configured but are hidden from users.')}>

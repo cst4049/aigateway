@@ -44,20 +44,21 @@ type ChannelView struct {
 
 // ChannelModelView describes one catalog model served by a channel. Channel
 // configuration owns this relation; the model form never selects channels.
-// The override fields are empty or zero when the link inherits the catalog
-// model's own value; the effective fields show the value the gateway uses.
+// The override fields are null when the link inherits the catalog model's own
+// value; the effective fields show the value the gateway uses, where null
+// means no upstream limit and zero blocks the link.
 type ChannelModelView struct {
 	ModelID                int64  `json:"model_id"`
 	Name                   string `json:"name"`
 	DisplayName            string `json:"display_name"`
 	Type                   int    `json:"type"`
 	UpstreamModel          string `json:"upstream_model"`
-	RPM                    int    `json:"rpm"`
-	TPM                    int    `json:"tpm"`
+	RPM                    *int   `json:"rpm"`
+	TPM                    *int   `json:"tpm"`
 	ContextLength          int    `json:"context_length"`
 	EffectiveUpstreamModel string `json:"effective_upstream_model"`
-	EffectiveRPM           int    `json:"effective_rpm"`
-	EffectiveTPM           int    `json:"effective_tpm"`
+	EffectiveRPM           *int   `json:"effective_rpm"`
+	EffectiveTPM           *int   `json:"effective_tpm"`
 	EffectiveContextLength int    `json:"effective_context_length"`
 }
 
@@ -75,30 +76,32 @@ type ModelChannelView struct {
 }
 
 type ModelView struct {
-	ID             int64              `json:"id"`
-	Scope          string             `json:"scope"`
-	OwnerUserID    int64              `json:"owner_user_id"`
-	OrganizationID int64              `json:"organization_id"`
-	Type           int                `json:"type"`
-	SeriesID       int64              `json:"series_id"`
-	SeriesName     string             `json:"series_name"`
-	Labels         string             `json:"labels"`
-	Name           string             `json:"name"`
-	DisplayName    string             `json:"display_name"`
-	Description    string             `json:"description"`
-	InputPrice     float64            `json:"input_price"`
-	OutputPrice    float64            `json:"output_price"`
-	BillingMode    string             `json:"billing_mode"`
-	UnitPrice      float64            `json:"unit_price"`
-	Currency       string             `json:"currency"`
-	ContextLength  int                `json:"context_length"`
-	MaxOutput      int                `json:"max_output"`
-	RPM            int                `json:"rpm"`
-	TPM            int                `json:"tpm"`
-	Status         string             `json:"status"`
-	Channels       []ModelChannelView `json:"channels"`
-	CreatedAt      time.Time          `json:"created_at"`
-	UpdatedAt      time.Time          `json:"updated_at"`
+	ID             int64   `json:"id"`
+	Scope          string  `json:"scope"`
+	OwnerUserID    int64   `json:"owner_user_id"`
+	OrganizationID int64   `json:"organization_id"`
+	Type           int     `json:"type"`
+	SeriesID       int64   `json:"series_id"`
+	SeriesName     string  `json:"series_name"`
+	Labels         string  `json:"labels"`
+	Name           string  `json:"name"`
+	DisplayName    string  `json:"display_name"`
+	Description    string  `json:"description"`
+	InputPrice     float64 `json:"input_price"`
+	OutputPrice    float64 `json:"output_price"`
+	BillingMode    string  `json:"billing_mode"`
+	UnitPrice      float64 `json:"unit_price"`
+	Currency       string  `json:"currency"`
+	ContextLength  int     `json:"context_length"`
+	MaxOutput      int     `json:"max_output"`
+	// RPM and TPM are the model's default upstream limits. A nil value means
+	// no model-specific limit; an explicit zero blocks calls.
+	RPM       *int               `json:"rpm"`
+	TPM       *int               `json:"tpm"`
+	Status    string             `json:"status"`
+	Channels  []ModelChannelView `json:"channels"`
+	CreatedAt time.Time          `json:"created_at"`
+	UpdatedAt time.Time          `json:"updated_at"`
 }
 
 // SmartRouteTargetView is one configured model in a smart route.
@@ -165,33 +168,38 @@ type CatalogModelView struct {
 	Currency         string  `json:"currency"`
 	ContextLength    int     `json:"context_length"`
 	MaxOutput        int     `json:"max_output"`
-	RPM              int     `json:"rpm"`
-	TPM              int     `json:"tpm"`
-	ChannelCount     int     `json:"channel_count"`
-	OrganizationID   int64   `json:"organization_id"`
-	OrganizationName string  `json:"organization_name,omitempty"`
+	// RPM and TPM are the model's upstream limits. A nil value means the model
+	// has no model-specific limit; zero blocks calls to it.
+	RPM              *int   `json:"rpm"`
+	TPM              *int   `json:"tpm"`
+	ChannelCount     int    `json:"channel_count"`
+	OrganizationID   int64  `json:"organization_id"`
+	OrganizationName string `json:"organization_name,omitempty"`
 }
 
 type TokenView struct {
-	ID              int64      `json:"id"`
-	OrganizationID  int64      `json:"organization_id"`
-	UnitID          int64      `json:"unit_id"`
-	UnitCode        string     `json:"unit_code,omitempty"`
-	UnitName        string     `json:"unit_name,omitempty"`
-	UserID          int64      `json:"user_id"`
-	UserName        string     `json:"user_name,omitempty"`
-	UserDisplayName string     `json:"user_display_name,omitempty"`
-	Name            string     `json:"name"`
-	KeyPrefix       string     `json:"key_prefix"`
-	Key             string     `json:"key,omitempty"`
-	RPM             int        `json:"rpm"`
-	TPM             int        `json:"tpm"`
-	EffectiveRPM    int        `json:"effective_rpm"`
-	EffectiveTPM    int        `json:"effective_tpm"`
-	AllowedModels   []string   `json:"allowed_models"`
-	Status          string     `json:"status"`
-	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
+	ID              int64  `json:"id"`
+	OrganizationID  int64  `json:"organization_id"`
+	UnitID          int64  `json:"unit_id"`
+	UnitCode        string `json:"unit_code,omitempty"`
+	UnitName        string `json:"unit_name,omitempty"`
+	UserID          int64  `json:"user_id"`
+	UserName        string `json:"user_name,omitempty"`
+	UserDisplayName string `json:"user_display_name,omitempty"`
+	Name            string `json:"name"`
+	KeyPrefix       string `json:"key_prefix"`
+	Key             string `json:"key,omitempty"`
+	// RPM and TPM are the key's own traffic-control limits. A nil value means
+	// no rule was configured and the key inherits the limit above; zero blocks
+	// the key.
+	RPM           *int       `json:"rpm"`
+	TPM           *int       `json:"tpm"`
+	EffectiveRPM  int        `json:"effective_rpm"`
+	EffectiveTPM  int        `json:"effective_tpm"`
+	AllowedModels []string   `json:"allowed_models"`
+	Status        string     `json:"status"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
 }
 
 type TokenCreatedView struct {
@@ -220,13 +228,13 @@ type ChannelInput struct {
 	ModelLinks []ChannelModelInput
 }
 
-// ChannelModelInput is one channel-model link. Empty or zero override fields
-// inherit the catalog model's own value.
+// ChannelModelInput is one channel-model link. A nil override inherits the
+// catalog model's own value for that dimension; zero blocks the link.
 type ChannelModelInput struct {
 	ModelID       int64
 	UpstreamModel string
-	RPM           int
-	TPM           int
+	RPM           *int
+	TPM           *int
 	ContextLength int
 }
 
@@ -246,10 +254,11 @@ type ModelInput struct {
 	Currency      string
 	ContextLength int
 	MaxOutput     int
-	// RPM and TPM are default upstream limits for this model. Channel links
-	// may override them.
-	RPM    int
-	TPM    int
+	// RPM and TPM are default upstream limits for this model. A nil value
+	// means no model-specific limit; zero blocks calls. Channel links may
+	// override them.
+	RPM    *int
+	TPM    *int
 	Status string
 }
 
@@ -272,10 +281,11 @@ type SmartRouteTargetInput struct {
 
 type TokenInput struct {
 	Name string
-	// RPM and TPM are optional per-key limits. Zero inherits the limit of the
-	// tenant member or personal account that pays for the key.
-	RPM           int
-	TPM           int
+	// RPM and TPM are optional per-key limits. A nil value inherits the limit
+	// of the tenant member or personal account that pays for the key; zero
+	// blocks the key.
+	RPM           *int
+	TPM           *int
 	AllowedModels []string
 	ExpiresDays   int
 }

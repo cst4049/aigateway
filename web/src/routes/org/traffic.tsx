@@ -52,9 +52,10 @@ export function OrgTrafficPage() {
       const userId = values.member?.user_id ?? Number(values.memberId)
       return api<MemberTraffic>(`/orgs/${org.id}/traffic/members/${userId}`, {
         method: 'PATCH',
+        // Empty inherits the tenant limit; zero blocks the member.
         body: {
-          rpm: Number(values.rpm || 0),
-          tpm: Number(values.tpm || 0),
+          rpm: values.rpm === '' ? null : Number(values.rpm),
+          tpm: values.tpm === '' ? null : Number(values.tpm),
         },
       })
     },
@@ -71,7 +72,7 @@ export function OrgTrafficPage() {
     mutationFn: (member: MemberTraffic) =>
       api<MemberTraffic>(`/orgs/${org.id}/traffic/members/${member.user_id}`, {
         method: 'PATCH',
-        body: { rpm: 0, tpm: 0 },
+        body: { rpm: null, tpm: null },
       }),
     onSuccess: () => {
       notifySuccess(t('Traffic limits removed'))
@@ -99,8 +100,8 @@ export function OrgTrafficPage() {
     setDraft({
       member,
       memberId: String(member.user_id),
-      rpm: member.rpm > 0 ? String(member.rpm) : '',
-      tpm: member.tpm > 0 ? String(member.tpm) : '',
+      rpm: member.rpm == null ? '' : String(member.rpm),
+      tpm: member.tpm == null ? '' : String(member.tpm),
     })
   }
 
@@ -112,14 +113,14 @@ export function OrgTrafficPage() {
       setFormError(t('Select a member'))
       return
     }
-    const rpm = Number(draft.rpm || 0)
-    const tpm = Number(draft.tpm || 0)
-    if (!draft.member && rpm === 0 && tpm === 0) {
+    const rpm = draft.rpm === '' ? null : Number(draft.rpm)
+    const tpm = draft.tpm === '' ? null : Number(draft.tpm)
+    if (rpm === null && tpm === null) {
       setFormError(t('Enter an RPM or TPM limit.'))
       return
     }
     const tenant = traffic.data
-    if (tenant && (rpm > tenant.effective_rpm || tpm > tenant.effective_tpm)) {
+    if (tenant && ((rpm != null && rpm > tenant.effective_rpm) || (tpm != null && tpm > tenant.effective_tpm))) {
       setFormError(t('The member limit cannot exceed the tenant limit of {{rpm}} RPM and {{tpm}} TPM.', {
         rpm: tenant.effective_rpm.toLocaleString(),
         tpm: tenant.effective_tpm.toLocaleString(),
@@ -170,7 +171,7 @@ export function OrgTrafficPage() {
             {data.effective_rpm.toLocaleString()} RPM · {data.effective_tpm.toLocaleString()} TPM
           </p>
           <p className="mt-2 text-xs text-muted-foreground">
-            {data.rpm > 0 || data.tpm > 0
+            {data.rpm != null || data.tpm != null
               ? t('Configured by the platform administrator.')
               : t('The platform default applies while the tenant has no limit of its own.')}
           </p>
@@ -228,22 +229,26 @@ export function OrgTrafficPage() {
                       </div>
                     </td>
                     <td className="px-5 py-3 tabular-nums">
-                      {member.rpm > 0 ? (
-                        member.rpm > data.effective_rpm ? (
-                          <span className="font-medium text-danger" title={t('Above the tenant limit; the tenant limit takes effect.')}>{member.rpm.toLocaleString()}</span>
-                        ) : (
-                          member.rpm.toLocaleString()
-                        )
-                      ) : <Badge tone="neutral">{t('Tenant default')}</Badge>}
+                      {member.rpm == null ? (
+                        <Badge tone="neutral">{t('Tenant default')}</Badge>
+                      ) : member.rpm === 0 ? (
+                        <Badge tone="warning">{t('Blocked')}</Badge>
+                      ) : member.rpm > data.effective_rpm ? (
+                        <span className="font-medium text-danger" title={t('Above the tenant limit; the tenant limit takes effect.')}>{member.rpm.toLocaleString()}</span>
+                      ) : (
+                        member.rpm.toLocaleString()
+                      )}
                     </td>
                     <td className="px-5 py-3 tabular-nums">
-                      {member.tpm > 0 ? (
-                        member.tpm > data.effective_tpm ? (
-                          <span className="font-medium text-danger" title={t('Above the tenant limit; the tenant limit takes effect.')}>{member.tpm.toLocaleString()}</span>
-                        ) : (
-                          member.tpm.toLocaleString()
-                        )
-                      ) : <Badge tone="neutral">{t('Tenant default')}</Badge>}
+                      {member.tpm == null ? (
+                        <Badge tone="neutral">{t('Tenant default')}</Badge>
+                      ) : member.tpm === 0 ? (
+                        <Badge tone="warning">{t('Blocked')}</Badge>
+                      ) : member.tpm > data.effective_tpm ? (
+                        <span className="font-medium text-danger" title={t('Above the tenant limit; the tenant limit takes effect.')}>{member.tpm.toLocaleString()}</span>
+                      ) : (
+                        member.tpm.toLocaleString()
+                      )}
                     </td>
                     <td className="px-5 py-3 text-xs text-muted-foreground">
                       {member.effective_rpm.toLocaleString()} RPM · {member.effective_tpm.toLocaleString()} TPM
@@ -306,10 +311,10 @@ export function OrgTrafficPage() {
               </Field>
             )}
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label={t('Requests per minute (RPM)')} htmlFor="member-traffic-rpm" hint={t('Leave empty to inherit the tenant limit.')}>
+              <Field label={t('Requests per minute (RPM)')} htmlFor="member-traffic-rpm" hint={t('Leave empty to inherit the tenant limit; zero blocks calls.')}>
                 <Input id="member-traffic-rpm" type="number" min={0} max={data.effective_rpm} step="1" value={draft.rpm} onChange={(event) => setDraft({ ...draft, rpm: event.target.value })} />
               </Field>
-              <Field label={t('Tokens per minute (TPM)')} htmlFor="member-traffic-tpm" hint={t('Leave empty to inherit the tenant limit.')}>
+              <Field label={t('Tokens per minute (TPM)')} htmlFor="member-traffic-tpm" hint={t('Leave empty to inherit the tenant limit; zero blocks calls.')}>
                 <Input id="member-traffic-tpm" type="number" min={0} max={data.effective_tpm} step="1" value={draft.tpm} onChange={(event) => setDraft({ ...draft, tpm: event.target.value })} />
               </Field>
             </div>

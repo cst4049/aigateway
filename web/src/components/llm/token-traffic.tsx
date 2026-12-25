@@ -30,7 +30,7 @@ interface TokenTrafficControlProps {
 // inherit the limit from the level above and are not listed here, so the list
 // starts empty until a rule is created.
 function hasRule(token: APIToken): boolean {
-  return token.rpm > 0 || token.tpm > 0
+  return token.rpm !== null || token.tpm !== null
 }
 
 // TokenTrafficControl manages the traffic rules for API keys. A rule is the
@@ -67,7 +67,9 @@ export function TokenTrafficControl(props: TokenTrafficControlProps) {
     mutationFn: (token: APIToken) =>
       api<APIToken>(`${props.apiBase}/tokens/${token.id}/traffic`, {
         method: 'PATCH',
-        body: { rpm: Number(rpm) || 0, tpm: Number(tpm) || 0 },
+        // An empty field removes that dimension so the key inherits the limit
+        // above; an explicit zero blocks the key.
+        body: { rpm: rpm === '' ? null : Number(rpm), tpm: tpm === '' ? null : Number(tpm) },
       }),
     onSuccess: () => {
       notifySuccess(t('Traffic limits updated'))
@@ -81,7 +83,7 @@ export function TokenTrafficControl(props: TokenTrafficControlProps) {
     mutationFn: () =>
       api<APIToken>(`${props.apiBase}/tokens/${Number(newTokenID)}/traffic`, {
         method: 'PATCH',
-        body: { rpm: Number(newRpm) || 0, tpm: Number(newTpm) || 0 },
+        body: { rpm: newRpm === '' ? null : Number(newRpm), tpm: newTpm === '' ? null : Number(newTpm) },
       }),
     onSuccess: () => {
       notifySuccess(t('Traffic rule created'))
@@ -117,8 +119,8 @@ export function TokenTrafficControl(props: TokenTrafficControlProps) {
   function openEdit(token: APIToken) {
     setFormError('')
     setEditing(token)
-    setRpm(token.rpm > 0 ? String(token.rpm) : '')
-    setTpm(token.tpm > 0 ? String(token.tpm) : '')
+    setRpm(token.rpm == null ? '' : String(token.rpm))
+    setTpm(token.tpm == null ? '' : String(token.tpm))
   }
 
   function submitCreate() {
@@ -126,7 +128,7 @@ export function TokenTrafficControl(props: TokenTrafficControlProps) {
       setFormError(t('Select an API key'))
       return
     }
-    if ((Number(newRpm) || 0) === 0 && (Number(newTpm) || 0) === 0) {
+    if (newRpm === '' && newTpm === '') {
       setFormError(t('Enter an RPM or TPM limit.'))
       return
     }
@@ -135,7 +137,7 @@ export function TokenTrafficControl(props: TokenTrafficControlProps) {
   }
 
   function submitEdit() {
-    if ((Number(rpm) || 0) === 0 && (Number(tpm) || 0) === 0) {
+    if (rpm === '' && tpm === '') {
       setFormError(t('Enter an RPM or TPM limit.'))
       return
     }
@@ -144,9 +146,7 @@ export function TokenTrafficControl(props: TokenTrafficControlProps) {
   }
 
   const number = (value: number) => value.toLocaleString(i18n.language)
-  const inheritHint = props.context === 'personal'
-    ? t('0 inherits the personal default')
-    : t('0 inherits your member limit')
+  const inheritHint = t('Leave empty to inherit the limit above; zero blocks calls.')
   const newRuleAction = (
     <Button onClick={openCreate} disabled={!tokens.isPending && available.length === 0}>
       <Plus className="size-4" aria-hidden="true" />
@@ -197,8 +197,14 @@ export function TokenTrafficControl(props: TokenTrafficControlProps) {
               </thead>
               <tbody className="divide-y">
                 {rules.map((token) => {
-                  const rpmCapped = token.rpm > 0 && token.effective_rpm > 0 && token.rpm > token.effective_rpm
-                  const tpmCapped = token.tpm > 0 && token.effective_tpm > 0 && token.tpm > token.effective_tpm
+                  const rpmCapped = token.rpm != null && token.rpm > 0 && token.effective_rpm > 0 && token.rpm > token.effective_rpm
+                  const tpmCapped = token.tpm != null && token.tpm > 0 && token.effective_tpm > 0 && token.tpm > token.effective_tpm
+                  // An effective value of zero means an explicit zero somewhere
+                  // in the chain blocks the key.
+                  const effectiveText = (value: number, unit: 'RPM' | 'TPM') =>
+                    value > 0 ? t(`{{count}} ${unit}`, { count: number(value) }) : value === 0 ? t('Blocked') : t(unit === 'RPM' ? 'No rate limit' : 'No token limit')
+                  const configuredText = (value: number | null, unit: 'RPM' | 'TPM') =>
+                    value == null ? inheritHint : value === 0 ? t('Blocked') : t(`{{count}} ${unit}`, { count: number(value) })
                   return (
                     <tr key={token.id}>
                       <td className="px-5 py-3">
@@ -210,15 +216,15 @@ export function TokenTrafficControl(props: TokenTrafficControlProps) {
                       </td>
                       <td className="px-5 py-3 text-xs">
                         <p className={rpmCapped ? 'font-medium text-danger' : undefined}>
-                          {token.effective_rpm > 0 ? t('{{count}} RPM', { count: number(token.effective_rpm) }) : t('No rate limit')}
+                          {effectiveText(token.effective_rpm, 'RPM')}
                         </p>
                         <p className={tpmCapped ? 'font-medium text-danger' : undefined}>
-                          {token.effective_tpm > 0 ? t('{{count}} TPM', { count: number(token.effective_tpm) }) : t('No token limit')}
+                          {effectiveText(token.effective_tpm, 'TPM')}
                         </p>
                       </td>
                       <td className="px-5 py-3 text-xs text-muted-foreground">
-                        <p>{token.rpm > 0 ? t('{{count}} RPM', { count: number(token.rpm) }) : inheritHint}</p>
-                        <p>{token.tpm > 0 ? t('{{count}} TPM', { count: number(token.tpm) }) : inheritHint}</p>
+                        <p>{configuredText(token.rpm, 'RPM')}</p>
+                        <p>{configuredText(token.tpm, 'TPM')}</p>
                       </td>
                       <td className="px-5 py-3">
                         <Badge tone={statusTone(token.status)}>{t(token.status === 'disabled' ? 'Disabled' : token.status === 'revoked' ? 'Revoked' : 'Active')}</Badge>

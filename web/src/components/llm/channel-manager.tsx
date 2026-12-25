@@ -22,9 +22,11 @@ const channelModelSchema = z.object({
     .trim()
     .max(128, 'Use at most 128 characters')
     .regex(/^[A-Za-z0-9._:/@+-]*$/, "Use the provider's model identifier"),
-  rpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000').max(1000000, 'Use 0-1000000'),
-  tpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000000').max(1000000000, 'Use 0-1000000000'),
-  context_length: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-10000000').max(10000000, 'Use 0-10000000'),
+  // An empty RPM/TPM field stores null so the link inherits the catalog
+  // model's own value; an explicit zero blocks the link.
+  rpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000').max(1000000, 'Use 0-1000000').nullable(),
+  tpm: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-1000000000').max(1000000000, 'Use 0-1000000000').nullable(),
+  context_length: z.number({ message: 'Enter a number' }).int().min(0, 'Use 0-10000000').max(10000000, 'Use 0-10000000').nullable(),
 })
 
 const channelSchema = z.object({
@@ -70,7 +72,9 @@ const emptyChannel: ChannelValues = {
   model_links: [],
 }
 
-const overrideNumber = (value: unknown) => (value === '' || value === null ? 0 : Number(value))
+// overrideNumber maps an empty field to null so the link inherits the
+// catalog model's own value; an explicit zero blocks the link.
+const overrideNumber = (value: unknown) => (value === '' || value === null ? null : Number(value))
 
 export function ChannelManager(props: { apiBase: string }) {
   const { t } = useTranslation()
@@ -151,8 +155,8 @@ export function ChannelManager(props: { apiBase: string }) {
         model_links: (channel.models ?? []).map((item) => ({
           model_id: item.model_id,
           upstream_model: item.upstream_model ?? '',
-          rpm: item.rpm ?? 0,
-          tpm: item.tpm ?? 0,
+          rpm: item.rpm,
+          tpm: item.tpm,
           context_length: item.context_length ?? 0,
         })),
       },
@@ -198,8 +202,8 @@ export function ChannelManager(props: { apiBase: string }) {
       model_links: (channel.models ?? []).map((item) => ({
         model_id: item.model_id,
         upstream_model: item.upstream_model ?? '',
-        rpm: item.rpm ?? 0,
-        tpm: item.tpm ?? 0,
+        rpm: item.rpm,
+        tpm: item.tpm,
         context_length: item.context_length ?? 0,
       })),
     })
@@ -216,7 +220,7 @@ export function ChannelManager(props: { apiBase: string }) {
       'model_links',
       current.some((link) => link.model_id === modelID)
         ? current.filter((link) => link.model_id !== modelID)
-        : [...current, { model_id: modelID, upstream_model: '', rpm: 0, tpm: 0, context_length: 0 }],
+        : [...current, { model_id: modelID, upstream_model: '', rpm: null, tpm: null, context_length: null }],
       { shouldValidate: form.formState.isSubmitted },
     )
   }
@@ -429,7 +433,7 @@ export function ChannelManager(props: { apiBase: string }) {
                           <Field
                             label={t('RPM')}
                             htmlFor={`channel-model-rpm-${item.id}`}
-                            hint={item.rpm > 0 ? t('Inherit {{count}} RPM', { count: item.rpm }) : t('No model limit')}
+                            hint={item.rpm != null && item.rpm > 0 ? t('Inherit {{count}} RPM', { count: item.rpm }) : t('No model limit')}
                           >
                             <Input
                               id={`channel-model-rpm-${item.id}`}
@@ -437,14 +441,14 @@ export function ChannelManager(props: { apiBase: string }) {
                               min={0}
                               max={1000000}
                               step="1"
-                              placeholder={item.rpm > 0 ? String(item.rpm) : undefined}
+                              placeholder={item.rpm != null && item.rpm > 0 ? String(item.rpm) : undefined}
                               {...form.register(`model_links.${linkIndex}.rpm`, { setValueAs: overrideNumber })}
                             />
                           </Field>
                           <Field
                             label={t('TPM')}
                             htmlFor={`channel-model-tpm-${item.id}`}
-                            hint={item.tpm > 0 ? t('Inherit {{count}} TPM', { count: item.tpm }) : t('No model limit')}
+                            hint={item.tpm != null && item.tpm > 0 ? t('Inherit {{count}} TPM', { count: item.tpm }) : t('No model limit')}
                           >
                             <Input
                               id={`channel-model-tpm-${item.id}`}
@@ -452,7 +456,7 @@ export function ChannelManager(props: { apiBase: string }) {
                               min={0}
                               max={1000000000}
                               step="1"
-                              placeholder={item.tpm > 0 ? String(item.tpm) : undefined}
+                              placeholder={item.tpm != null && item.tpm > 0 ? String(item.tpm) : undefined}
                               {...form.register(`model_links.${linkIndex}.tpm`, { setValueAs: overrideNumber })}
                             />
                           </Field>

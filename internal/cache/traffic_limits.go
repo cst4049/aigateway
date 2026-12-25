@@ -15,11 +15,12 @@ const (
 )
 
 // TrafficLimit is the stored tenant, account or API-key override for one
-// entity. Zero means the entity inherits the limit above it. PostgreSQL stays
-// the source of truth; Redis only shortens the per-call read path.
+// entity. Null means the entity inherits the limit above it, zero blocks
+// calls, positive caps. PostgreSQL stays the source of truth; Redis only
+// shortens the per-call read path.
 type TrafficLimit struct {
-	RPM int `json:"rpm"`
-	TPM int `json:"tpm"`
+	RPM *int `json:"rpm"`
+	TPM *int `json:"tpm"`
 }
 
 // TrafficLimitCache caches explicit RPM/TPM overrides in Redis.

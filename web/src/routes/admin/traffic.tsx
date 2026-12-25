@@ -69,9 +69,10 @@ export function AdminTrafficPage() {
       const tenantId = values.tenant?.id ?? Number(values.tenantId)
       return api<TenantTraffic>(`/admin/traffic/organizations/${tenantId}`, {
         method: 'PATCH',
+        // Empty inherits the platform default; zero blocks the tenant.
         body: {
-          rpm: Number(values.rpm || 0),
-          tpm: Number(values.tpm || 0),
+          rpm: values.rpm === '' ? null : Number(values.rpm),
+          tpm: values.tpm === '' ? null : Number(values.tpm),
         },
       })
     },
@@ -88,7 +89,7 @@ export function AdminTrafficPage() {
     mutationFn: (tenant: TenantTraffic) =>
       api<TenantTraffic>(`/admin/traffic/organizations/${tenant.id}`, {
         method: 'PATCH',
-        body: { rpm: 0, tpm: 0 },
+        body: { rpm: null, tpm: null },
       }),
     onSuccess: () => {
       notifySuccess(t('Traffic limits removed'))
@@ -106,9 +107,10 @@ export function AdminTrafficPage() {
       const userId = values.user?.user_id ?? Number(values.userId)
       return api<UserTraffic>(`/admin/traffic/users/${userId}`, {
         method: 'PATCH',
+        // Empty inherits the personal default; zero blocks the account.
         body: {
-          rpm: Number(values.rpm || 0),
-          tpm: Number(values.tpm || 0),
+          rpm: values.rpm === '' ? null : Number(values.rpm),
+          tpm: values.tpm === '' ? null : Number(values.tpm),
         },
       })
     },
@@ -125,7 +127,7 @@ export function AdminTrafficPage() {
     mutationFn: (user: UserTraffic) =>
       api<UserTraffic>(`/admin/traffic/users/${user.user_id}`, {
         method: 'PATCH',
-        body: { rpm: 0, tpm: 0 },
+        body: { rpm: null, tpm: null },
       }),
     onSuccess: () => {
       notifySuccess(t('Traffic limits removed'))
@@ -153,8 +155,8 @@ export function AdminTrafficPage() {
     setDraft({
       tenant,
       tenantId: String(tenant.id),
-      rpm: tenant.rpm > 0 ? String(tenant.rpm) : '',
-      tpm: tenant.tpm > 0 ? String(tenant.tpm) : '',
+      rpm: tenant.rpm == null ? '' : String(tenant.rpm),
+      tpm: tenant.tpm == null ? '' : String(tenant.tpm),
     })
   }
 
@@ -166,7 +168,7 @@ export function AdminTrafficPage() {
       setFormError(t('Select a tenant'))
       return
     }
-    if (!draft.tenant && Number(draft.rpm || 0) === 0 && Number(draft.tpm || 0) === 0) {
+    if (draft.rpm === '' && draft.tpm === '') {
       setFormError(t('Enter an RPM or TPM limit.'))
       return
     }
@@ -189,8 +191,8 @@ export function AdminTrafficPage() {
     setUserDraft({
       user,
       userId: String(user.user_id),
-      rpm: user.rpm > 0 ? String(user.rpm) : '',
-      tpm: user.tpm > 0 ? String(user.tpm) : '',
+      rpm: user.rpm == null ? '' : String(user.rpm),
+      tpm: user.tpm == null ? '' : String(user.tpm),
     })
   }
 
@@ -202,7 +204,7 @@ export function AdminTrafficPage() {
       setUserFormError(t('Select a personal user'))
       return
     }
-    if (!userDraft.user && Number(userDraft.rpm || 0) === 0 && Number(userDraft.tpm || 0) === 0) {
+    if (userDraft.rpm === '' && userDraft.tpm === '') {
       setUserFormError(t('Enter an RPM or TPM limit.'))
       return
     }
@@ -369,17 +371,21 @@ export function AdminTrafficPage() {
                     </td>
                     <td className="px-5 py-3 tabular-nums text-muted-foreground">{tenant.member_count}</td>
                     <td className="px-5 py-3 tabular-nums">
-                      {tenant.rpm > 0 ? (
-                        <span {...limitMark(tenant.rpm, defaults.tenant_rpm)}>{tenant.rpm.toLocaleString()}</span>
-                      ) : (
+                      {tenant.rpm == null ? (
                         <Badge tone="neutral">{t('Default')}</Badge>
+                      ) : tenant.rpm === 0 ? (
+                        <Badge tone="warning">{t('Blocked')}</Badge>
+                      ) : (
+                        <span {...limitMark(tenant.rpm, defaults.tenant_rpm)}>{tenant.rpm.toLocaleString()}</span>
                       )}
                     </td>
                     <td className="px-5 py-3 tabular-nums">
-                      {tenant.tpm > 0 ? (
-                        <span {...limitMark(tenant.tpm, defaults.tenant_tpm)}>{tenant.tpm.toLocaleString()}</span>
-                      ) : (
+                      {tenant.tpm == null ? (
                         <Badge tone="neutral">{t('Default')}</Badge>
+                      ) : tenant.tpm === 0 ? (
+                        <Badge tone="warning">{t('Blocked')}</Badge>
+                      ) : (
+                        <span {...limitMark(tenant.tpm, defaults.tenant_tpm)}>{tenant.tpm.toLocaleString()}</span>
                       )}
                     </td>
                     <td className="px-5 py-3 text-xs text-muted-foreground">
@@ -468,17 +474,21 @@ export function AdminTrafficPage() {
                       </div>
                     </td>
                     <td className="px-5 py-3 tabular-nums">
-                      {user.rpm > 0 ? (
-                        <span {...limitMark(user.rpm, defaults.user_rpm)}>{user.rpm.toLocaleString()}</span>
-                      ) : (
+                      {user.rpm == null ? (
                         <Badge tone="neutral">{t('Default')}</Badge>
+                      ) : user.rpm === 0 ? (
+                        <Badge tone="warning">{t('Blocked')}</Badge>
+                      ) : (
+                        <span {...limitMark(user.rpm, defaults.user_rpm)}>{user.rpm.toLocaleString()}</span>
                       )}
                     </td>
                     <td className="px-5 py-3 tabular-nums">
-                      {user.tpm > 0 ? (
-                        <span {...limitMark(user.tpm, defaults.user_tpm)}>{user.tpm.toLocaleString()}</span>
-                      ) : (
+                      {user.tpm == null ? (
                         <Badge tone="neutral">{t('Default')}</Badge>
+                      ) : user.tpm === 0 ? (
+                        <Badge tone="warning">{t('Blocked')}</Badge>
+                      ) : (
+                        <span {...limitMark(user.tpm, defaults.user_tpm)}>{user.tpm.toLocaleString()}</span>
                       )}
                     </td>
                     <td className="px-5 py-3 text-xs text-muted-foreground">
@@ -541,10 +551,10 @@ export function AdminTrafficPage() {
               </Field>
             )}
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label={t('Requests per minute (RPM)')} htmlFor="tenant-rpm" hint={t('Leave empty to use the tenant default.')}>
+              <Field label={t('Requests per minute (RPM)')} htmlFor="tenant-rpm" hint={t('Leave empty to use the tenant default; zero blocks calls.')}>
                 <Input id="tenant-rpm" type="number" min={0} step="1" value={draft.rpm} onChange={(event) => setDraft({ ...draft, rpm: event.target.value })} />
               </Field>
-              <Field label={t('Tokens per minute (TPM)')} htmlFor="tenant-tpm" hint={t('Leave empty to use the tenant default.')}>
+              <Field label={t('Tokens per minute (TPM)')} htmlFor="tenant-tpm" hint={t('Leave empty to use the tenant default; zero blocks calls.')}>
                 <Input id="tenant-tpm" type="number" min={0} step="1" value={draft.tpm} onChange={(event) => setDraft({ ...draft, tpm: event.target.value })} />
               </Field>
             </div>
@@ -600,10 +610,10 @@ export function AdminTrafficPage() {
               </Field>
             )}
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label={t('Requests per minute (RPM)')} htmlFor="user-traffic-rpm" hint={t('Leave empty to use the personal default.')}>
+              <Field label={t('Requests per minute (RPM)')} htmlFor="user-traffic-rpm" hint={t('Leave empty to use the personal default; zero blocks calls.')}>
                 <Input id="user-traffic-rpm" type="number" min={0} step="1" value={userDraft.rpm} onChange={(event) => setUserDraft({ ...userDraft, rpm: event.target.value })} />
               </Field>
-              <Field label={t('Tokens per minute (TPM)')} htmlFor="user-traffic-tpm" hint={t('Leave empty to use the personal default.')}>
+              <Field label={t('Tokens per minute (TPM)')} htmlFor="user-traffic-tpm" hint={t('Leave empty to use the personal default; zero blocks calls.')}>
                 <Input id="user-traffic-tpm" type="number" min={0} step="1" value={userDraft.tpm} onChange={(event) => setUserDraft({ ...userDraft, tpm: event.target.value })} />
               </Field>
             </div>

@@ -911,9 +911,11 @@ func (a *App) handleListSystemAlerts(c *gin.Context) {
 type channelModelRequest struct {
 	ModelID       int64  `json:"model_id"`
 	UpstreamModel string `json:"upstream_model"`
-	RPM           int    `json:"rpm"`
-	TPM           int    `json:"tpm"`
-	ContextLength int    `json:"context_length"`
+	// RPM and TPM are the link overrides. Null inherits the catalog model;
+	// zero blocks the link.
+	RPM           *int `json:"rpm"`
+	TPM           *int `json:"tpm"`
+	ContextLength int  `json:"context_length"`
 }
 
 type channelRequest struct {
@@ -1027,9 +1029,11 @@ type modelRequest struct {
 	Currency      string  `json:"currency"`
 	ContextLength int     `json:"context_length"`
 	MaxOutput     int     `json:"max_output"`
-	RPM           int     `json:"rpm"`
-	TPM           int     `json:"tpm"`
-	Status        string  `json:"status"`
+	// RPM and TPM are the model's default upstream limits. Null means no
+	// model-specific limit; zero blocks calls.
+	RPM    *int   `json:"rpm"`
+	TPM    *int   `json:"tpm"`
+	Status string `json:"status"`
 }
 
 func (req modelRequest) input() service.ModelInput {
@@ -1286,9 +1290,11 @@ func (a *App) handleListTokens(c *gin.Context) {
 }
 
 type tokenRequest struct {
-	Name          string   `json:"name"`
-	RPM           int      `json:"rpm"`
-	TPM           int      `json:"tpm"`
+	Name string `json:"name"`
+	// RPM and TPM are optional per-key limits. Null inherits the limit of the
+	// account that pays for the key; zero blocks the key.
+	RPM           *int     `json:"rpm"`
+	TPM           *int     `json:"tpm"`
 	AllowedModels []string `json:"allowed_models"`
 	ExpiresDays   int      `json:"expires_days"`
 }
@@ -1443,8 +1449,10 @@ func (a *App) handleUpdateMyToken(c *gin.Context) {
 }
 
 type tokenTrafficRequest struct {
-	RPM int `json:"rpm"`
-	TPM int `json:"tpm"`
+	// Null removes the key's own rule so it inherits the limit above; zero
+	// blocks the key.
+	RPM *int `json:"rpm"`
+	TPM *int `json:"tpm"`
 }
 
 func (a *App) handleSetMyTokenTraffic(c *gin.Context) {

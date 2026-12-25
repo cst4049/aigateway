@@ -36,8 +36,10 @@ const modelRowSchema = z.object({
     .min(1, 'Enter a model name')
     .regex(modelNamePattern, 'Model names may use letters, numbers or . _ : / @ + -'),
   fallback_model_id: z.number({ message: 'Choose a platform model' }).int().positive('Choose a platform model'),
-  rpm: z.number({ message: 'Enter a number' }).int('Enter a whole number').min(0, 'Use 0-1000000').max(1000000, 'Use 0-1000000'),
-  tpm: z.number({ message: 'Enter a number' }).int('Enter a whole number').min(0, 'Use 0-1000000000').max(1000000000, 'Use 0-1000000000'),
+  // An empty RPM/TPM field stores null: a BYOK relay has no level above, so
+  // null means no limit and an explicit zero blocks the model.
+  rpm: z.number({ message: 'Enter a number' }).int('Enter a whole number').min(0, 'Use 0-1000000').max(1000000, 'Use 0-1000000').nullable(),
+  tpm: z.number({ message: 'Enter a number' }).int('Enter a whole number').min(0, 'Use 0-1000000000').max(1000000000, 'Use 0-1000000000').nullable(),
   billing_mode: z.enum(['token', 'image', 'duration']),
   input_price: z.number({ message: 'Enter a number' }).min(0, 'Use a price between 0 and 10000000').max(10000000, 'Use a price between 0 and 10000000'),
   output_price: z.number({ message: 'Enter a number' }).min(0, 'Use a price between 0 and 10000000').max(10000000, 'Use a price between 0 and 10000000'),
@@ -59,8 +61,8 @@ type BYOKFormValues = z.infer<typeof byokFormSchema>
 const emptyModelRow = (): BYOKFormValues['models'][number] => ({
   name: '',
   fallback_model_id: 0,
-  rpm: 0,
-  tpm: 0,
+  rpm: null,
+  tpm: null,
   billing_mode: 'token',
   input_price: 0,
   output_price: 0,
@@ -78,6 +80,10 @@ const emptyBYOKForm = (): BYOKFormValues => ({
 })
 
 const number = (value: unknown) => (value === '' || value === null || value === undefined ? 0 : Number(value))
+
+// limitNumber maps an empty field to null so the model keeps no limit; an
+// explicit zero blocks the model.
+const limitNumber = (value: unknown) => (value === '' || value === null ? null : Number(value))
 
 // PersonalBYOKPage is the standalone BYOK console linked from the account
 // menu. The operations-side byok_enabled setting decides whether the page is
@@ -338,8 +344,8 @@ export function BYOKManager() {
                               ) : (
                                 <span>{formatPrice(model.unit_price, model.currency, i18n.language)}</span>
                               )}
-                              {model.rpm > 0 ? <span>RPM {model.rpm}</span> : null}
-                              {model.tpm > 0 ? <span>TPM {model.tpm}</span> : null}
+                              {model.rpm != null && model.rpm > 0 ? <span>RPM {model.rpm}</span> : null}
+                              {model.tpm != null && model.tpm > 0 ? <span>TPM {model.tpm}</span> : null}
                             </Badge>
                           ))}
                         </div>
@@ -564,6 +570,7 @@ export function BYOKManager() {
                     <Field
                       label={t('RPM (BYOK only)')}
                       htmlFor={`byok-rpm-${index}`}
+                      hint={t('Leave empty for no limit; zero blocks calls.')}
                       error={rowErrors?.rpm?.message ? t(rowErrors.rpm.message) : undefined}
                     >
                       <Input
@@ -571,13 +578,13 @@ export function BYOKManager() {
                         type="number"
                         min={0}
                         max={1000000}
-                        placeholder="0"
-                        {...form.register(`models.${index}.rpm`, { setValueAs: number })}
+                        {...form.register(`models.${index}.rpm`, { setValueAs: limitNumber })}
                       />
                     </Field>
                     <Field
                       label={t('TPM (BYOK only)')}
                       htmlFor={`byok-tpm-${index}`}
+                      hint={t('Leave empty for no limit; zero blocks calls.')}
                       error={rowErrors?.tpm?.message ? t(rowErrors.tpm.message) : undefined}
                     >
                       <Input
@@ -585,8 +592,7 @@ export function BYOKManager() {
                         type="number"
                         min={0}
                         max={1000000000}
-                        placeholder="0"
-                        {...form.register(`models.${index}.tpm`, { setValueAs: number })}
+                        {...form.register(`models.${index}.tpm`, { setValueAs: limitNumber })}
                       />
                     </Field>
                     <Button

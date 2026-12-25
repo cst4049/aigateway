@@ -48,15 +48,16 @@ function modelLabels(model: CatalogModel) {
 
 // Token models publish per-million-token prices, while image and duration
 // models publish a unit price. The price sort compares the number the card
-// actually shows for each billing mode.
+// actually shows for each billing mode. A null RPM/TPM means the model has no
+// model-specific limit; it sorts like the other unknown values.
 function sortMetric(model: CatalogModel, sort: SortKey) {
   switch (sort) {
     case 'price':
       return model.billing_mode === 'token' ? model.input_price : model.unit_price
     case 'tpm':
-      return model.tpm
+      return model.tpm ?? 0
     case 'rpm':
-      return model.rpm
+      return model.rpm ?? 0
     case 'context_length':
       return model.context_length
   }
@@ -395,8 +396,8 @@ function ModelCard(props: { model: CatalogModel; signInRequired: boolean }) {
 
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           {model.context_length > 0 ? <span>{t('{{count}} context', { count: formatCompactNumber(model.context_length, i18n.language) })}</span> : null}
-          {model.tpm > 0 ? <span>{t('{{count}} TPM', { count: formatCompactNumber(model.tpm, i18n.language) })}</span> : null}
-          {model.rpm > 0 ? <span>{t('{{count}} RPM', { count: formatCompactNumber(model.rpm, i18n.language) })}</span> : null}
+          {model.tpm != null && model.tpm > 0 ? <span>{t('{{count}} TPM', { count: formatCompactNumber(model.tpm, i18n.language) })}</span> : null}
+          {model.rpm != null && model.rpm > 0 ? <span>{t('{{count}} RPM', { count: formatCompactNumber(model.rpm, i18n.language) })}</span> : null}
           {model.organization_name ? <span>{t('By {{name}}', { name: model.organization_name })}</span> : null}
           <Badge tone="success">{t('Free trial')}</Badge>
         </div>

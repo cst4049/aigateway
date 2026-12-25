@@ -439,6 +439,53 @@ func migrateRetiredSchema(gdb *gorm.DB) error {
 		`ALTER TABLE organization_members
 			DROP COLUMN IF EXISTS quota_micros,
 			DROP COLUMN IF EXISTS used_micros`,
+		// The limit columns moved to the unified three-state semantics: null
+		// inherits the level above (or means no limit outside a chain), zero
+		// blocks, a positive value caps. The columns were NOT NULL DEFAULT 0,
+		// where zero meant "no override", so legacy zeros become NULL to keep
+		// their meaning.
+		`ALTER TABLE traffic_orgs
+			ALTER COLUMN rpm DROP NOT NULL,
+			ALTER COLUMN rpm DROP DEFAULT,
+			ALTER COLUMN tpm DROP NOT NULL,
+			ALTER COLUMN tpm DROP DEFAULT`,
+		`ALTER TABLE traffic_users
+			ALTER COLUMN rpm DROP NOT NULL,
+			ALTER COLUMN rpm DROP DEFAULT,
+			ALTER COLUMN tpm DROP NOT NULL,
+			ALTER COLUMN tpm DROP DEFAULT`,
+		`ALTER TABLE traffic_tokens
+			ALTER COLUMN rpm DROP NOT NULL,
+			ALTER COLUMN rpm DROP DEFAULT,
+			ALTER COLUMN tpm DROP NOT NULL,
+			ALTER COLUMN tpm DROP DEFAULT`,
+		`ALTER TABLE models
+			ALTER COLUMN rpm DROP NOT NULL,
+			ALTER COLUMN rpm DROP DEFAULT,
+			ALTER COLUMN tpm DROP NOT NULL,
+			ALTER COLUMN tpm DROP DEFAULT`,
+		`ALTER TABLE channel_models
+			ALTER COLUMN rpm DROP NOT NULL,
+			ALTER COLUMN rpm DROP DEFAULT,
+			ALTER COLUMN tpm DROP NOT NULL,
+			ALTER COLUMN tpm DROP DEFAULT`,
+		`ALTER TABLE byok_models
+			ALTER COLUMN rpm DROP NOT NULL,
+			ALTER COLUMN rpm DROP DEFAULT,
+			ALTER COLUMN tpm DROP NOT NULL,
+			ALTER COLUMN tpm DROP DEFAULT`,
+		`UPDATE traffic_orgs SET rpm = NULL WHERE rpm = 0`,
+		`UPDATE traffic_orgs SET tpm = NULL WHERE tpm = 0`,
+		`UPDATE traffic_users SET rpm = NULL WHERE rpm = 0`,
+		`UPDATE traffic_users SET tpm = NULL WHERE tpm = 0`,
+		`UPDATE traffic_tokens SET rpm = NULL WHERE rpm = 0`,
+		`UPDATE traffic_tokens SET tpm = NULL WHERE tpm = 0`,
+		`UPDATE models SET rpm = NULL WHERE rpm = 0`,
+		`UPDATE models SET tpm = NULL WHERE tpm = 0`,
+		`UPDATE channel_models SET rpm = NULL WHERE rpm = 0`,
+		`UPDATE channel_models SET tpm = NULL WHERE tpm = 0`,
+		`UPDATE byok_models SET rpm = NULL WHERE rpm = 0`,
+		`UPDATE byok_models SET tpm = NULL WHERE tpm = 0`,
 	}
 	for _, statement := range statements {
 		if err := gdb.Exec(statement).Error; err != nil {

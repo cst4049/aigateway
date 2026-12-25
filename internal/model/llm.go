@@ -289,10 +289,11 @@ type Model struct {
 	ContextLength int     `json:"context_length" gorm:"not null;default:0"`
 	MaxOutput     int     `json:"max_output" gorm:"not null;default:0"`
 	// RPM and TPM are the model's default upstream request and token limits.
-	// A channel-model link may override them; zero means no model-specific
-	// provider limit.
-	RPM       int       `json:"rpm" gorm:"not null;default:0"`
-	TPM       int       `json:"tpm" gorm:"not null;default:0"`
+	// A channel-model link may override them. Null means the upstream account
+	// has no model-specific provider limit; zero blocks calls through this
+	// model; a positive value is the per-minute cap.
+	RPM       *int      `json:"rpm" gorm:""`
+	TPM       *int      `json:"tpm" gorm:""`
 	Status    string    `json:"status" gorm:"size:16;not null"`
 	CreatedBy int64     `json:"created_by" gorm:"not null"`
 	CreatedAt time.Time `json:"created_at"`
@@ -310,7 +311,7 @@ func (Model) TableName() string {
 // one model and backup for another.
 //
 // UpstreamModel, RPM, TPM and ContextLength are optional overrides for this
-// link. Empty strings and zero values inherit the catalog model's own setting,
+// link. Empty strings and null limits inherit the catalog model's own setting,
 // which is what an upstream account usually shares across several channels.
 type ChannelModel struct {
 	ID            int64   `json:"id" gorm:"primaryKey;autoIncrement"`
@@ -320,8 +321,8 @@ type ChannelModel struct {
 	Priority      int     `json:"priority" gorm:"not null;default:0"`
 	Weight        int     `json:"weight" gorm:"not null;default:100"`
 	UpstreamModel string  `json:"upstream_model" gorm:"size:128;not null;default:''"`
-	RPM           int     `json:"rpm" gorm:"not null;default:0"`
-	TPM           int     `json:"tpm" gorm:"not null;default:0"`
+	RPM           *int    `json:"rpm" gorm:""`
+	TPM           *int    `json:"tpm" gorm:""`
 	ContextLength int     `json:"context_length" gorm:"not null;default:0"`
 	// Scheduled marks whether the link may serve this model when the gateway
 	// picks a channel. Links keep their priority and weight when scheduled is

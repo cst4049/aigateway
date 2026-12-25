@@ -36,8 +36,8 @@ type BYOKModel struct {
 	ModelName       string    `json:"model_name" gorm:"size:128;not null"`
 	ModelKey        string    `json:"-" gorm:"size:128;not null;uniqueIndex:idx_byok_model_route_name,priority:3"`
 	FallbackModelID int64     `json:"fallback_model_id" gorm:"not null;default:0"`
-	RPM             int       `json:"rpm" gorm:"not null;default:0"`
-	TPM             int       `json:"tpm" gorm:"not null;default:0"`
+	RPM             *int      `json:"rpm" gorm:""`
+	TPM             *int      `json:"tpm" gorm:""`
 	BillingMode     string    `json:"billing_mode" gorm:"size:16;not null;default:'token'"`
 	InputPrice      float64   `json:"input_price" gorm:"not null;default:0"`
 	OutputPrice     float64   `json:"output_price" gorm:"not null;default:0"`

@@ -615,7 +615,7 @@ func TestLLMPlatformChannelsAndTokens(t *testing.T) {
 	require.NoError(t, e.db.Where("action = ? AND metadata::jsonb->>'name' = ?", "channel.create", "Platform Upstream").First(&auditEntry).Error)
 	require.NotContains(t, auditEntry.Metadata, "sk-platform", "upstream API keys must never be written to the audit log")
 
-	created, err := e.llm.CreateToken(owner, orgA.ID, service.TokenInput{Name: "Tenant key", RPM: 5}, testMeta)
+	created, err := e.llm.CreateToken(owner, orgA.ID, service.TokenInput{Name: "Tenant key", RPM: intPtr(5)}, testMeta)
 	require.NoError(t, err)
 	require.NotEmpty(t, created.Key)
 	require.NotContains(t, created.Token.KeyPrefix, created.Key)
@@ -945,19 +945,19 @@ func TestChannelModelOverridesAndInheritance(t *testing.T) {
 	created, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
 		Name: "catalog-model", DisplayName: "Catalog Model",
 		InputPrice: 1, OutputPrice: 2, Currency: "CNY",
-		ContextLength: 128000, MaxOutput: 4096, RPM: 600, TPM: 90000,
+		ContextLength: 128000, MaxOutput: 4096, RPM: intPtr(600), TPM: intPtr(90000),
 		Status: "active",
 	}, testMeta)
 	require.NoError(t, err)
-	require.Equal(t, 600, created.RPM)
-	require.Equal(t, 90000, created.TPM)
+	require.Equal(t, 600, *created.RPM)
+	require.Equal(t, 90000, *created.TPM)
 
 	channel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
 		Name: "override upstream", Provider: "openai", BaseURL: "https://upstream.example/v1",
 		APIKey: "sk-override", Status: "active",
 		ModelLinks: []service.ChannelModelInput{{
 			ModelID: created.ID, UpstreamModel: "vendor-model",
-			RPM: 120, TPM: 30000, ContextLength: 64000,
+			RPM: intPtr(120), TPM: intPtr(30000), ContextLength: 64000,
 		}},
 	}, testMeta)
 	require.NoError(t, err)
@@ -965,12 +965,12 @@ func TestChannelModelOverridesAndInheritance(t *testing.T) {
 	link := channel.Models[0]
 	require.Equal(t, created.ID, link.ModelID)
 	require.Equal(t, "vendor-model", link.UpstreamModel)
-	require.Equal(t, 120, link.RPM)
-	require.Equal(t, 30000, link.TPM)
+	require.Equal(t, 120, *link.RPM)
+	require.Equal(t, 30000, *link.TPM)
 	require.Equal(t, 64000, link.ContextLength)
 	require.Equal(t, "vendor-model", link.EffectiveUpstreamModel)
-	require.Equal(t, 120, link.EffectiveRPM)
-	require.Equal(t, 30000, link.EffectiveTPM)
+	require.Equal(t, 120, *link.EffectiveRPM)
+	require.Equal(t, 30000, *link.EffectiveTPM)
 	require.Equal(t, 64000, link.EffectiveContextLength)
 
 	preserved, err := e.llm.UpdateChannel(e.platformAdmin, channel.ID, service.ChannelInput{
@@ -980,8 +980,8 @@ func TestChannelModelOverridesAndInheritance(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, preserved.Models, 1)
 	require.Equal(t, "vendor-model", preserved.Models[0].UpstreamModel)
-	require.Equal(t, 120, preserved.Models[0].RPM)
-	require.Equal(t, 30000, preserved.Models[0].TPM)
+	require.Equal(t, 120, *preserved.Models[0].RPM)
+	require.Equal(t, 30000, *preserved.Models[0].TPM)
 	require.Equal(t, 64000, preserved.Models[0].ContextLength)
 
 	inherited, err := e.llm.UpdateChannel(e.platformAdmin, channel.ID, service.ChannelInput{
@@ -992,12 +992,12 @@ func TestChannelModelOverridesAndInheritance(t *testing.T) {
 	require.Len(t, inherited.Models, 1)
 	link = inherited.Models[0]
 	require.Empty(t, link.UpstreamModel)
-	require.Zero(t, link.RPM)
-	require.Zero(t, link.TPM)
+	require.Nil(t, link.RPM)
+	require.Nil(t, link.TPM)
 	require.Zero(t, link.ContextLength)
 	require.Equal(t, "catalog-model", link.EffectiveUpstreamModel)
-	require.Equal(t, 600, link.EffectiveRPM)
-	require.Equal(t, 90000, link.EffectiveTPM)
+	require.Equal(t, 600, *link.EffectiveRPM)
+	require.Equal(t, 90000, *link.EffectiveTPM)
 	require.Equal(t, 128000, link.EffectiveContextLength)
 }
 
@@ -1055,6 +1055,10 @@ func TestChannelModelUpstreamMappingReachesProvider(t *testing.T) {
 // microsPtr returns a pointer to v, the nullable form of a quota: nil means
 // unlimited, zero means no allowance.
 func microsPtr(v int64) *int64 { return &v }
+
+// intPtr returns a pointer to v, the nullable form of an RPM/TPM limit: nil
+// inherits the limit above (or means no limit), zero blocks calls.
+func intPtr(v int) *int { return &v }
 
 func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	e := setupEnv(t)
@@ -1123,7 +1127,7 @@ func TestLLMBillingQuotaAndTrial(t *testing.T) {
 	// An organization token without an assigned allowance cannot start a paid
 	// request, even before the wallet is funded.
 	orgToken, err := e.llm.CreateToken(member, org.ID, service.TokenInput{
-		Name: "Org paid", RPM: 100,
+		Name: "Org paid", RPM: intPtr(100),
 	}, testMeta)
 	require.NoError(t, err)
 	orgResolved, err := e.llm.ResolveToken(orgToken.Key)
@@ -1954,23 +1958,23 @@ func TestOrganizationMemberViewIsIsolated(t *testing.T) {
 
 	// Traffic limits live in traffic control, not on the key. A member controls
 	// only their own keys, and renaming a key never changes its limits.
-	_, err = e.llm.SetTokenTraffic(member, org.ID, otherKey.Token.ID, 10, 0, testMeta)
+	_, err = e.llm.SetTokenTraffic(member, org.ID, otherKey.Token.ID, intPtr(10), nil, testMeta)
 	require.ErrorIs(t, err, service.ErrNotFound)
-	memberTraffic, err := e.llm.SetTokenTraffic(member, org.ID, memberKey.Token.ID, 10, 20, testMeta)
+	memberTraffic, err := e.llm.SetTokenTraffic(member, org.ID, memberKey.Token.ID, intPtr(10), intPtr(20), testMeta)
 	require.NoError(t, err)
-	require.Equal(t, 10, memberTraffic.RPM)
-	require.Equal(t, 20, memberTraffic.TPM)
+	require.Equal(t, 10, *memberTraffic.RPM)
+	require.Equal(t, 20, *memberTraffic.TPM)
 	_, err = e.llm.UpdateToken(member, org.ID, memberKey.Token.ID, service.TokenInput{Name: "renamed-key"}, testMeta)
 	require.NoError(t, err)
-	require.Equal(t, 10, e.llm.TokenTrafficLimits(memberKey.Token.ID).RPM, "renaming a key keeps its traffic limits")
+	require.Equal(t, 10, *e.llm.TokenTrafficLimits(memberKey.Token.ID).RPM, "renaming a key keeps its traffic limits")
 	// Deleting the rule leaves the key in place and clears its stored limits.
 	_, err = e.llm.DeleteTokenTraffic(member, org.ID, memberKey.Token.ID, testMeta)
 	require.NoError(t, err)
-	require.Zero(t, e.llm.TokenTrafficLimits(memberKey.Token.ID).RPM, "deleting a rule clears the stored limits")
-	// Saving a rule with every limit at zero is the same as deleting it.
-	_, err = e.llm.SetTokenTraffic(member, org.ID, memberKey.Token.ID, 0, 0, testMeta)
+	require.Nil(t, e.llm.TokenTrafficLimits(memberKey.Token.ID).RPM, "deleting a rule clears the stored limits")
+	// Saving a rule with every limit unset is the same as deleting it.
+	_, err = e.llm.SetTokenTraffic(member, org.ID, memberKey.Token.ID, nil, nil, testMeta)
 	require.NoError(t, err)
-	require.Zero(t, e.llm.TokenTrafficLimits(memberKey.Token.ID).TPM, "an empty rule stores no limits")
+	require.Nil(t, e.llm.TokenTrafficLimits(memberKey.Token.ID).TPM, "an empty rule stores no limits")
 
 	// Member chat resolves only keys the caller created in this organization.
 	_, err = e.llm.ResolveMemberToken(member.ID, org.ID, otherKey.Token.ID)
@@ -2046,41 +2050,41 @@ func TestTrafficControlLimits(t *testing.T) {
 	require.Equal(t, 300, e.settings.UserDefaultRPM())
 	require.Equal(t, 30000, e.settings.UserDefaultTPM())
 
-	tenant, err := e.llm.SetTenantTraffic(e.platformAdmin, org.ID, 20000, 200000, testMeta)
+	tenant, err := e.llm.SetTenantTraffic(e.platformAdmin, org.ID, intPtr(20000), intPtr(200000), testMeta)
 	require.NoError(t, err)
 	require.Equal(t, 20000, tenant.EffectiveRPM)
 	require.Equal(t, 200000, tenant.EffectiveTPM)
 
 	// A member limit cannot exceed the tenant limit.
-	_, err = e.llm.SetMemberTraffic(owner, org.ID, member.ID, 20001, 200000, testMeta)
+	_, err = e.llm.SetMemberTraffic(owner, org.ID, member.ID, intPtr(20001), intPtr(200000), testMeta)
 	requireCode(t, err, "member_limits_exceed_tenant")
 
-	memberView, err := e.llm.SetMemberTraffic(owner, org.ID, member.ID, 5000, 50000, testMeta)
+	memberView, err := e.llm.SetMemberTraffic(owner, org.ID, member.ID, intPtr(5000), intPtr(50000), testMeta)
 	require.NoError(t, err)
 	require.Equal(t, 5000, memberView.EffectiveRPM)
 	require.Equal(t, 50000, memberView.EffectiveTPM)
 
 	// An API key that bills to the member cannot exceed the member limit.
 	_, err = e.llm.CreateToken(member, org.ID, service.TokenInput{
-		Name: "Too fast", RPM: 5001,
+		Name: "Too fast", RPM: intPtr(5001),
 	}, testMeta)
 	requireCode(t, err, "token_limits_exceed_parent")
 	_, err = e.llm.CreateToken(member, org.ID, service.TokenInput{
-		Name: "Within limits", RPM: 5000, TPM: 50000,
+		Name: "Within limits", RPM: intPtr(5000), TPM: intPtr(50000),
 	}, testMeta)
 	require.NoError(t, err)
 
 	// The administrator may lower a tenant limit at any time, even below an
 	// existing member limit. The stored member limit is kept, but the smaller
 	// tenant limit takes effect.
-	lowered, err := e.llm.SetTenantTraffic(e.platformAdmin, org.ID, 4000, 40000, testMeta)
+	lowered, err := e.llm.SetTenantTraffic(e.platformAdmin, org.ID, intPtr(4000), intPtr(40000), testMeta)
 	require.NoError(t, err)
 	require.Equal(t, 4000, lowered.EffectiveRPM)
 	require.Equal(t, 40000, lowered.EffectiveTPM)
 	loweredView, err := e.llm.OrgTraffic(owner.ID, org.ID)
 	require.NoError(t, err)
 	require.Len(t, loweredView.Members, 1)
-	require.Equal(t, 5000, loweredView.Members[0].RPM, "the stored member limit is kept")
+	require.Equal(t, 5000, *loweredView.Members[0].RPM, "the stored member limit is kept")
 	require.Equal(t, 4000, loweredView.Members[0].EffectiveRPM, "the smaller tenant limit takes effect")
 	require.Equal(t, 40000, loweredView.Members[0].EffectiveTPM)
 
@@ -2095,15 +2099,15 @@ func TestTrafficControlLimits(t *testing.T) {
 			break
 		}
 	}
-	require.Equal(t, 5000, cappedToken.RPM, "the configured token limit is kept")
+	require.Equal(t, 5000, *cappedToken.RPM, "the configured token limit is kept")
 	require.Equal(t, 4000, cappedToken.EffectiveRPM)
-	require.Equal(t, 50000, cappedToken.TPM)
+	require.Equal(t, 50000, *cappedToken.TPM)
 	require.Equal(t, 40000, cappedToken.EffectiveTPM)
 
 	// Personal keys inherit the global personal default, not the tenant limit.
-	_, err = e.llm.CreateUserToken(member, service.TokenInput{Name: "Personal too fast", RPM: 301}, testMeta)
+	_, err = e.llm.CreateUserToken(member, service.TokenInput{Name: "Personal too fast", RPM: intPtr(301)}, testMeta)
 	requireCode(t, err, "token_limits_exceed_parent")
-	_, err = e.llm.CreateUserToken(member, service.TokenInput{Name: "Personal within limits", RPM: 300, TPM: 30000}, testMeta)
+	_, err = e.llm.CreateUserToken(member, service.TokenInput{Name: "Personal within limits", RPM: intPtr(300), TPM: intPtr(30000)}, testMeta)
 	require.NoError(t, err)
 
 	// Lowering a global default below an explicit child limit is refused so the
@@ -2134,12 +2138,12 @@ func TestTrafficControlLimits(t *testing.T) {
 	ownerView, err := e.llm.OrgTraffic(owner.ID, org.ID)
 	require.NoError(t, err)
 	require.Len(t, ownerView.Members, 1)
-	require.Equal(t, 5000, ownerView.Members[0].RPM)
+	require.Equal(t, 5000, *ownerView.Members[0].RPM)
 	require.Equal(t, 4000, ownerView.Members[0].EffectiveRPM)
 
 	// Clearing a member override deletes the record and falls back to the tenant
 	// limit. The cleared member no longer appears in the list.
-	_, err = e.llm.SetMemberTraffic(owner, org.ID, member.ID, 0, 0, testMeta)
+	_, err = e.llm.SetMemberTraffic(owner, org.ID, member.ID, nil, nil, testMeta)
 	require.NoError(t, err)
 	view, err := e.llm.OrgTraffic(member.ID, org.ID)
 	require.NoError(t, err)
@@ -2149,7 +2153,7 @@ func TestTrafficControlLimits(t *testing.T) {
 	require.Equal(t, 40000, view.EffectiveTPM)
 
 	// Clearing the tenant limit removes it from the administrator's list.
-	_, err = e.llm.SetTenantTraffic(e.platformAdmin, org.ID, 0, 0, testMeta)
+	_, err = e.llm.SetTenantTraffic(e.platformAdmin, org.ID, nil, nil, testMeta)
 	require.NoError(t, err)
 	admin, err = e.llm.AdminTraffic(e.platformAdmin)
 	require.NoError(t, err)
@@ -2157,13 +2161,13 @@ func TestTrafficControlLimits(t *testing.T) {
 
 	// A tenant limit has no upper bound of its own: the administrator may set it
 	// above the global validation ceiling used for member and key limits.
-	big, err := e.llm.SetTenantTraffic(e.platformAdmin, org.ID, 2_000_000, 2_000_000_000, testMeta)
+	big, err := e.llm.SetTenantTraffic(e.platformAdmin, org.ID, intPtr(2_000_000), intPtr(2_000_000_000), testMeta)
 	require.NoError(t, err)
 	require.Equal(t, 2_000_000, big.EffectiveRPM)
 	require.Equal(t, 2_000_000_000, big.EffectiveTPM)
 
 	// Only owners and admins may change another member's limit.
-	_, err = e.llm.SetMemberTraffic(member, org.ID, owner.ID, 100, 100, testMeta)
+	_, err = e.llm.SetMemberTraffic(member, org.ID, owner.ID, intPtr(100), intPtr(100), testMeta)
 	requireCode(t, err, "forbidden")
 
 	// Personal traffic limits apply to a regular account's personal API keys,
@@ -2180,10 +2184,10 @@ func TestTrafficControlLimits(t *testing.T) {
 	require.True(t, optionIDs[owner.ID])
 	require.False(t, optionIDs[e.platformAdmin.ID], "staff accounts are not offered")
 
-	_, err = e.llm.SetUserTraffic(owner, personalUser.ID, 1, 1, testMeta)
+	_, err = e.llm.SetUserTraffic(owner, personalUser.ID, intPtr(1), intPtr(1), testMeta)
 	requireCode(t, err, "forbidden")
 
-	personalView, err := e.llm.SetUserTraffic(e.platformAdmin, personalUser.ID, 3000, 30000, testMeta)
+	personalView, err := e.llm.SetUserTraffic(e.platformAdmin, personalUser.ID, intPtr(3000), intPtr(30000), testMeta)
 	require.NoError(t, err)
 	require.Equal(t, 3000, personalView.EffectiveRPM)
 	require.Equal(t, 30000, personalView.EffectiveTPM)
@@ -2195,10 +2199,10 @@ func TestTrafficControlLimits(t *testing.T) {
 
 	// A personal API key cannot exceed the account limit and inherits it when
 	// the key has no limit of its own.
-	_, err = e.llm.CreateUserToken(personalUser, service.TokenInput{Name: "Personal user too fast", RPM: 3001}, testMeta)
+	_, err = e.llm.CreateUserToken(personalUser, service.TokenInput{Name: "Personal user too fast", RPM: intPtr(3001)}, testMeta)
 	requireCode(t, err, "token_limits_exceed_parent")
 	personalTokenCreated, err := e.llm.CreateUserToken(personalUser, service.TokenInput{
-		Name: "Personal user within", RPM: 3000, TPM: 30000,
+		Name: "Personal user within", RPM: intPtr(3000), TPM: intPtr(30000),
 	}, testMeta)
 	require.NoError(t, err)
 	require.Equal(t, 3000, personalTokenCreated.Token.EffectiveRPM)
@@ -2206,19 +2210,19 @@ func TestTrafficControlLimits(t *testing.T) {
 
 	// Lowering the user limit keeps the configured key limits but the smaller
 	// account limit takes effect.
-	_, err = e.llm.SetUserTraffic(e.platformAdmin, personalUser.ID, 2000, 20000, testMeta)
+	_, err = e.llm.SetUserTraffic(e.platformAdmin, personalUser.ID, intPtr(2000), intPtr(20000), testMeta)
 	require.NoError(t, err)
 	userTokens, err := e.llm.ListUserTokens(personalUser)
 	require.NoError(t, err)
 	require.Len(t, userTokens, 1)
-	require.Equal(t, 3000, userTokens[0].RPM)
+	require.Equal(t, 3000, *userTokens[0].RPM)
 	require.Equal(t, 2000, userTokens[0].EffectiveRPM)
-	require.Equal(t, 30000, userTokens[0].TPM)
+	require.Equal(t, 30000, *userTokens[0].TPM)
 	require.Equal(t, 20000, userTokens[0].EffectiveTPM)
 
 	// Clearing the user limit removes the record and falls back to the global
 	// personal default.
-	cleared, err := e.llm.SetUserTraffic(e.platformAdmin, personalUser.ID, 0, 0, testMeta)
+	cleared, err := e.llm.SetUserTraffic(e.platformAdmin, personalUser.ID, nil, nil, testMeta)
 	require.NoError(t, err)
 	require.Equal(t, e.settings.UserDefaultRPM(), cleared.EffectiveRPM)
 	require.Equal(t, e.settings.UserDefaultTPM(), cleared.EffectiveTPM)
@@ -3942,7 +3946,7 @@ func TestModelSeriesManagement(t *testing.T) {
 	created, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
 		SeriesID: series.ID, Name: "deepseek-chat",
 		DisplayName: "DeepSeek Chat", InputPrice: 1, OutputPrice: 2,
-		RPM: 60, TPM: 120000, Currency: "CNY", Status: "active",
+		RPM: intPtr(60), TPM: intPtr(120000), Currency: "CNY", Status: "active",
 	}, testMeta)
 	require.NoError(t, err)
 	require.Equal(t, series.ID, created.SeriesID)
@@ -3967,13 +3971,13 @@ func TestModelSeriesManagement(t *testing.T) {
 	require.Equal(t, series.ID, catalog[0].SeriesID)
 	require.Equal(t, "DeepSeek", catalog[0].SeriesName)
 	require.Equal(t, model.ChannelProviderOpenAI, catalog[0].ProviderCategory)
-	require.Equal(t, 60, catalog[0].RPM)
-	require.Equal(t, 120000, catalog[0].TPM)
+	require.Equal(t, 60, *catalog[0].RPM)
+	require.Equal(t, 120000, *catalog[0].TPM)
 	detail, _, _, err := e.llm.CatalogModel(created.ID)
 	require.NoError(t, err)
 	require.Equal(t, "DeepSeek", detail.SeriesName)
-	require.Equal(t, 60, detail.RPM)
-	require.Equal(t, 120000, detail.TPM)
+	require.Equal(t, 60, *detail.RPM)
+	require.Equal(t, 120000, *detail.TPM)
 
 	seriesList, err := e.llm.ListModelSeries(e.platformAdmin)
 	require.NoError(t, err)
@@ -5067,7 +5071,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, service.BillingSourceUserBalance, plan.Source)
 
-	rpmCreated, err := e.llm.CreateUserToken(personal, service.TokenInput{Name: "rpm key", RPM: 1}, testMeta)
+	rpmCreated, err := e.llm.CreateUserToken(personal, service.TokenInput{Name: "rpm key", RPM: intPtr(1)}, testMeta)
 	require.NoError(t, err)
 	rpmToken, err := e.llm.ResolveToken(rpmCreated.Key)
 	require.NoError(t, err)
@@ -5076,7 +5080,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	_, err = e.llm.CheckCall(rpmToken, &item, service.MicrosPerCNY, 1)
 	requireCode(t, err, "api_key_rate_limited")
 
-	tpmCreated, err := e.llm.CreateUserToken(personal, service.TokenInput{Name: "tpm key", TPM: 100}, testMeta)
+	tpmCreated, err := e.llm.CreateUserToken(personal, service.TokenInput{Name: "tpm key", TPM: intPtr(100)}, testMeta)
 	require.NoError(t, err)
 	tpmToken, err := e.llm.ResolveToken(tpmCreated.Key)
 	require.NoError(t, err)
@@ -5096,9 +5100,9 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	// An explicit personal user limit applies to every personal key of the
 	// account, replacing the global personal default as the shared user layer.
 	overrideUser := e.register(t, "checkuserlimit")
-	_, err = e.llm.SetUserTraffic(e.platformAdmin, overrideUser.ID, 1, 100, testMeta)
+	_, err = e.llm.SetUserTraffic(e.platformAdmin, overrideUser.ID, intPtr(1), intPtr(100), testMeta)
 	require.NoError(t, err)
-	_, err = e.llm.CreateUserToken(overrideUser, service.TokenInput{Name: "user cap too fast", RPM: 2}, testMeta)
+	_, err = e.llm.CreateUserToken(overrideUser, service.TokenInput{Name: "user cap too fast", RPM: intPtr(2)}, testMeta)
 	requireCode(t, err, "token_limits_exceed_parent")
 	overrideCreated, err := e.llm.CreateUserToken(overrideUser, service.TokenInput{Name: "account limited key"}, testMeta)
 	require.NoError(t, err)
@@ -5174,7 +5178,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	require.NoError(t, err)
 	_, err = e.llm.SetMemberQuota(tenantOwner, tenantOrg.ID, tenantMember.ID, service.MemberQuotaInput{MonthlyQuotaMicros: microsPtr(5 * service.MicrosPerCNY)}, testMeta)
 	require.NoError(t, err)
-	_, err = e.llm.SetTenantTraffic(e.platformAdmin, tenantOrg.ID, 2, 100000, testMeta)
+	_, err = e.llm.SetTenantTraffic(e.platformAdmin, tenantOrg.ID, intPtr(2), intPtr(100000), testMeta)
 	require.NoError(t, err)
 	tenantCreated, err := e.llm.CreateToken(tenantMember, tenantOrg.ID, service.TokenInput{
 		Name: "tenant key",
@@ -5188,7 +5192,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	}
 	_, err = e.llm.CheckCall(tenantToken, &item, service.MicrosPerCNY, 10)
 	requireCode(t, err, "organization_rate_limited")
-	_, err = e.llm.SetTenantTraffic(e.platformAdmin, tenantOrg.ID, 100000, 100, testMeta)
+	_, err = e.llm.SetTenantTraffic(e.platformAdmin, tenantOrg.ID, intPtr(100000), intPtr(100), testMeta)
 	require.NoError(t, err)
 	_, err = e.llm.CheckCall(tenantToken, &item, service.MicrosPerCNY, 81)
 	requireCode(t, err, "organization_tpm_exceeded")
@@ -5207,7 +5211,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 		return u
 	}
 	memberRPMUser := newMember("memberrpmuser")
-	_, err = e.llm.SetMemberTraffic(memberOwner, memberOrg.ID, memberRPMUser.ID, 1, 100000, testMeta)
+	_, err = e.llm.SetMemberTraffic(memberOwner, memberOrg.ID, memberRPMUser.ID, intPtr(1), intPtr(100000), testMeta)
 	require.NoError(t, err)
 	memberRPMCreated, err := e.llm.CreateToken(memberRPMUser, memberOrg.ID, service.TokenInput{
 		Name: "member rpm key",
@@ -5221,7 +5225,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	requireCode(t, err, "user_rate_limited")
 
 	memberTPMUser := newMember("membertpmuser")
-	_, err = e.llm.SetMemberTraffic(memberOwner, memberOrg.ID, memberTPMUser.ID, 0, 100, testMeta)
+	_, err = e.llm.SetMemberTraffic(memberOwner, memberOrg.ID, memberTPMUser.ID, nil, intPtr(100), testMeta)
 	require.NoError(t, err)
 	memberTPMCreated, err := e.llm.CreateToken(memberTPMUser, memberOrg.ID, service.TokenInput{
 		Name: "member tpm key",
@@ -5235,7 +5239,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	// Traffic-control TPM reserves only the prompt estimate before the call
 	// and records the measured completion tokens when settlement runs.
 	settleTPMUser := newMember("settletpmuser")
-	_, err = e.llm.SetMemberTraffic(memberOwner, memberOrg.ID, settleTPMUser.ID, 0, 100, testMeta)
+	_, err = e.llm.SetMemberTraffic(memberOwner, memberOrg.ID, settleTPMUser.ID, nil, intPtr(100), testMeta)
 	require.NoError(t, err)
 	settleTPMCreated, err := e.llm.CreateToken(settleTPMUser, memberOrg.ID, service.TokenInput{
 		Name: "settle tpm key",
@@ -5253,7 +5257,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 
 	tokenLimitUser := newMember("tokenlimituser")
 	tokenRPMLimitCreated, err := e.llm.CreateToken(tokenLimitUser, memberOrg.ID, service.TokenInput{
-		Name: "token rpm key", RPM: 1,
+		Name: "token rpm key", RPM: intPtr(1),
 	}, testMeta)
 	require.NoError(t, err)
 	tokenRPMLimit, err := e.llm.ResolveToken(tokenRPMLimitCreated.Key)
@@ -5264,7 +5268,7 @@ func TestCallChecksCoverStatusesQuotaAndRateChain(t *testing.T) {
 	requireCode(t, err, "api_key_rate_limited")
 
 	tokenTPMLimitCreated, err := e.llm.CreateToken(tokenLimitUser, memberOrg.ID, service.TokenInput{
-		Name: "token tpm key", TPM: 100,
+		Name: "token tpm key", TPM: intPtr(100),
 	}, testMeta)
 	require.NoError(t, err)
 	tokenTPMLimit, err := e.llm.ResolveToken(tokenTPMLimitCreated.Key)
@@ -5282,19 +5286,19 @@ func TestChannelModelRateLimitsAndFallback(t *testing.T) {
 	limitModel, err := e.llm.CreateModel(e.platformAdmin, service.ModelInput{
 		Name: "limit-model", DisplayName: "Limit Model",
 		InputPrice: 1, OutputPrice: 1, Currency: "CNY",
-		ContextLength: 128000, MaxOutput: 4096, RPM: 600, TPM: 90000, Status: "active",
+		ContextLength: 128000, MaxOutput: 4096, RPM: intPtr(600), TPM: intPtr(90000), Status: "active",
 	}, testMeta)
 	require.NoError(t, err)
 	limitChannel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
 		Name: "limit channel", Provider: "openai", BaseURL: "https://upstream.example/v1",
 		APIKey: "sk-limit", Status: "active",
-		ModelLinks: []service.ChannelModelInput{{ModelID: limitModel.ID, RPM: 1, TPM: 100}},
+		ModelLinks: []service.ChannelModelInput{{ModelID: limitModel.ID, RPM: intPtr(1), TPM: intPtr(100)}},
 	}, testMeta)
 	require.NoError(t, err)
 	tpmChannel, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
 		Name: "tpm channel", Provider: "openai", BaseURL: "https://upstream.example/v1",
 		APIKey: "sk-tpm", Status: "active",
-		ModelLinks: []service.ChannelModelInput{{ModelID: limitModel.ID, TPM: 50}},
+		ModelLinks: []service.ChannelModelInput{{ModelID: limitModel.ID, TPM: intPtr(50)}},
 	}, testMeta)
 	require.NoError(t, err)
 	var storedLimit model.Model
@@ -5325,7 +5329,7 @@ func TestChannelModelRateLimitsAndFallback(t *testing.T) {
 	chatChannel1, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
 		Name: "chat rate 1", Provider: "openai", BaseURL: chatUpstream1.URL,
 		APIKey: "sk-chat-1", Status: "active",
-		ModelLinks: []service.ChannelModelInput{{ModelID: chatModel.ID, RPM: 1}},
+		ModelLinks: []service.ChannelModelInput{{ModelID: chatModel.ID, RPM: intPtr(1)}},
 	}, testMeta)
 	require.NoError(t, err)
 	chatChannel2, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
@@ -5374,7 +5378,7 @@ func TestChannelModelRateLimitsAndFallback(t *testing.T) {
 	imageChannel1, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
 		Name: "image rate 1", Provider: "openai", BaseURL: imageUpstream1.URL,
 		APIKey: "sk-image-1", Status: "active",
-		ModelLinks: []service.ChannelModelInput{{ModelID: imageModel.ID, RPM: 1}},
+		ModelLinks: []service.ChannelModelInput{{ModelID: imageModel.ID, RPM: intPtr(1)}},
 	}, testMeta)
 	require.NoError(t, err)
 	imageChannel2, err := e.llm.CreateChannel(e.platformAdmin, service.ChannelInput{
@@ -5475,11 +5479,11 @@ func TestBYOKConfigurationEncryptionAndMatching(t *testing.T) {
 	}), testMeta)
 	requireCode(t, err, "invalid_byok_fallback_model")
 	_, err = e.llm.CreateBYOKRoute(user, base(service.BYOKRouteInput{
-		Models: []service.BYOKModelInput{{Name: "custom-model", FallbackModelID: platformModel.ID, RPM: service.MaxTrafficRPM + 1}},
+		Models: []service.BYOKModelInput{{Name: "custom-model", FallbackModelID: platformModel.ID, RPM: intPtr(service.MaxTrafficRPM + 1)}},
 	}), testMeta)
 	requireCode(t, err, "invalid_byok_rpm")
 	_, err = e.llm.CreateBYOKRoute(user, base(service.BYOKRouteInput{
-		Models: []service.BYOKModelInput{{Name: "custom-model", FallbackModelID: platformModel.ID, TPM: service.MaxTrafficTPM + 1}},
+		Models: []service.BYOKModelInput{{Name: "custom-model", FallbackModelID: platformModel.ID, TPM: intPtr(service.MaxTrafficTPM + 1)}},
 	}), testMeta)
 	requireCode(t, err, "invalid_byok_tpm")
 	_, err = e.llm.CreateBYOKRoute(user, base(service.BYOKRouteInput{
@@ -5512,7 +5516,7 @@ func TestBYOKConfigurationEncryptionAndMatching(t *testing.T) {
 		APIKey: "sk-primary-secret-9876",
 		Models: []service.BYOKModelInput{
 			{
-				Name: "custom-model", FallbackModelID: platformModel.ID, RPM: 10, TPM: 1000,
+				Name: "custom-model", FallbackModelID: platformModel.ID, RPM: intPtr(10), TPM: intPtr(1000),
 				BillingMode: " TOKEN ", InputPrice: 2.5, OutputPrice: 5, UnitPrice: 1, Currency: " usd ",
 			},
 			{Name: "extra-model", FallbackModelID: platformModel.ID},
@@ -5530,8 +5534,8 @@ func TestBYOKConfigurationEncryptionAndMatching(t *testing.T) {
 	assert.Equal(t, platformModel.ID, primary.Models[0].FallbackModelID)
 	assert.Equal(t, "platform-chat", primary.Models[0].FallbackModelName)
 	assert.Equal(t, "Platform Chat", primary.Models[0].FallbackModelDisplayName)
-	assert.Equal(t, 10, primary.Models[0].RPM)
-	assert.Equal(t, 1000, primary.Models[0].TPM)
+	assert.Equal(t, 10, *primary.Models[0].RPM)
+	assert.Equal(t, 1000, *primary.Models[0].TPM)
 	assert.Equal(t, model.BillingModeToken, primary.Models[0].BillingMode)
 	assert.Equal(t, 2.5, primary.Models[0].InputPrice)
 	assert.Equal(t, 5.0, primary.Models[0].OutputPrice)
@@ -5598,7 +5602,7 @@ func TestBYOKConfigurationEncryptionAndMatching(t *testing.T) {
 		APIKey: "",
 		Models: []service.BYOKModelInput{
 			{
-				Name: "custom-model", FallbackModelID: platformModel.ID, RPM: 10, TPM: 1000,
+				Name: "custom-model", FallbackModelID: platformModel.ID, RPM: intPtr(10), TPM: intPtr(1000),
 				BillingMode: model.BillingModeDuration, UnitPrice: 0.5, Currency: "cny",
 			},
 			{Name: "extra-model", FallbackModelID: platformModel.ID},
@@ -5608,8 +5612,8 @@ func TestBYOKConfigurationEncryptionAndMatching(t *testing.T) {
 	assert.Equal(t, "9876", updated.APIKeySuffix)
 	require.Len(t, updated.Models, 2)
 	assert.Equal(t, platformModel.ID, updated.Models[0].FallbackModelID)
-	assert.Equal(t, 10, updated.Models[0].RPM)
-	assert.Equal(t, 1000, updated.Models[0].TPM)
+	assert.Equal(t, 10, *updated.Models[0].RPM)
+	assert.Equal(t, 1000, *updated.Models[0].TPM)
 	assert.Equal(t, model.BillingModeDuration, updated.Models[0].BillingMode)
 	assert.Equal(t, 0.5, updated.Models[0].UnitPrice)
 	assert.Equal(t, "CNY", updated.Models[0].Currency)
@@ -6461,14 +6465,14 @@ func TestBYOKModelLimitsAreIsolatedFromPlatformTraffic(t *testing.T) {
 
 	_, err = e.llm.AdjustUserBalance(e.platformAdmin, user.ID, service.MicrosPerCNY, "top-up", testMeta)
 	require.NoError(t, err)
-	_, err = e.llm.SetUserTraffic(e.platformAdmin, user.ID, 1, service.MaxTrafficTPM, testMeta)
+	_, err = e.llm.SetUserTraffic(e.platformAdmin, user.ID, intPtr(1), intPtr(service.MaxTrafficTPM), testMeta)
 	require.NoError(t, err)
 
 	rpmRoute, err := e.llm.CreateBYOKRoute(user, service.BYOKRouteInput{
 		Name: "RPM Relay", Provider: "openai", BaseURL: byokServer.URL + "/v1",
 		APIKey: "sk-byok-rpm-secret",
 		Models: []service.BYOKModelInput{{
-			Name: "custom-model", FallbackModelID: platformModel.ID, RPM: 1,
+			Name: "custom-model", FallbackModelID: platformModel.ID, RPM: intPtr(1),
 			BillingMode: model.BillingModeToken, InputPrice: 10, OutputPrice: 2, Currency: "CNY",
 		}},
 	}, testMeta)
@@ -6554,7 +6558,7 @@ func TestBYOKModelLimitsAreIsolatedFromPlatformTraffic(t *testing.T) {
 		Name: "TPM Relay", Provider: "openai", BaseURL: byokServer.URL + "/v1",
 		APIKey: "sk-byok-tpm-secret",
 		Models: []service.BYOKModelInput{{
-			Name: "tpm-model", FallbackModelID: platformModel.ID, TPM: 50,
+			Name: "tpm-model", FallbackModelID: platformModel.ID, TPM: intPtr(50),
 		}},
 	}, testMeta)
 	require.NoError(t, err)

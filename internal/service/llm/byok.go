@@ -27,18 +27,20 @@ const (
 // mandatory platform fallback model, its BYOK-only RPM/TPM limits and its
 // reference pricing for call logs.
 type BYOKModelView struct {
-	ID                       int64   `json:"id"`
-	Name                     string  `json:"name"`
-	FallbackModelID          int64   `json:"fallback_model_id"`
-	FallbackModelName        string  `json:"fallback_model_name,omitempty"`
-	FallbackModelDisplayName string  `json:"fallback_model_display_name,omitempty"`
-	RPM                      int     `json:"rpm"`
-	TPM                      int     `json:"tpm"`
-	BillingMode              string  `json:"billing_mode"`
-	InputPrice               float64 `json:"input_price"`
-	OutputPrice              float64 `json:"output_price"`
-	UnitPrice                float64 `json:"unit_price"`
-	Currency                 string  `json:"currency"`
+	ID                       int64  `json:"id"`
+	Name                     string `json:"name"`
+	FallbackModelID          int64  `json:"fallback_model_id"`
+	FallbackModelName        string `json:"fallback_model_name,omitempty"`
+	FallbackModelDisplayName string `json:"fallback_model_display_name,omitempty"`
+	// RPM and TPM are the BYOK-only limits. A nil value means no limit; an
+	// explicit zero blocks BYOK calls to this model.
+	RPM         *int    `json:"rpm"`
+	TPM         *int    `json:"tpm"`
+	BillingMode string  `json:"billing_mode"`
+	InputPrice  float64 `json:"input_price"`
+	OutputPrice float64 `json:"output_price"`
+	UnitPrice   float64 `json:"unit_price"`
+	Currency    string  `json:"currency"`
 }
 
 // BYOKRouteView is the personal console's view of one BYOK relay. The stored
@@ -65,14 +67,15 @@ type BYOKView struct {
 
 // BYOKModelInput is one custom model row on a BYOK relay form. FallbackModelID
 // is mandatory so every unavailable BYOK call can fall back to the platform.
-// RPM and TPM bound only BYOK-served calls; zero means unlimited. Pricing uses
+// RPM and TPM bound only BYOK-served calls; a null value means no limit, an
+// explicit zero blocks the model. Pricing uses
 // the same billing modes and units as platform models but only feeds the
 // reference cost recorded in call logs.
 type BYOKModelInput struct {
 	Name            string  `json:"name"`
 	FallbackModelID int64   `json:"fallback_model_id"`
-	RPM             int     `json:"rpm"`
-	TPM             int     `json:"tpm"`
+	RPM             *int    `json:"rpm"`
+	TPM             *int    `json:"tpm"`
 	BillingMode     string  `json:"billing_mode"`
 	InputPrice      float64 `json:"input_price"`
 	OutputPrice     float64 `json:"output_price"`
@@ -535,24 +538,35 @@ func (s *Service) ChatBYOKStream(ctx context.Context, token *model.APIToken, mat
 }
 
 // allowBYOKModel reserves one attempt against the relay/model's BYOK-only
-// RPM/TPM budget. A zero limit disables that dimension. On success the TPM
+// RPM/TPM budget. A nil limit disables that dimension; an explicit zero blocks
+// the model. On success the TPM
 // key is recorded on the plan so settlement can add the measured completion
 // tokens. Platform traffic counters are never touched.
 func (s *Service) allowBYOKModel(routeID int64, modelRow model.BYOKModel, promptTokens int, plan *ChargePlan) bool {
-	if s.limiter == nil || (modelRow.RPM <= 0 && modelRow.TPM <= 0) {
+	if s.limiter == nil {
+		return true
+	}
+	// An explicit zero blocks BYOK calls to this model outright.
+	if (modelRow.RPM != nil && *modelRow.RPM == 0) || (modelRow.TPM != nil && *modelRow.TPM == 0) {
+		return false
+	}
+	if modelRow.RPM == nil && modelRow.TPM == nil {
 		return true
 	}
 	base := strconv.FormatInt(routeID, 10) + ":" + modelRow.ModelKey
 	rpmKey := "byok:rpm:" + base
 	tpmKey := "byok:tpm:" + base
-	checks := []common.RateCheck{
-		{Key: rpmKey, Limit: modelRow.RPM, Weight: 1},
-		{Key: tpmKey, Limit: modelRow.TPM, Weight: promptTokens},
+	checks := make([]common.RateCheck, 0, 2)
+	if modelRow.RPM != nil {
+		checks = append(checks, common.RateCheck{Key: rpmKey, Limit: *modelRow.RPM, Weight: 1})
+	}
+	if modelRow.TPM != nil {
+		checks = append(checks, common.RateCheck{Key: tpmKey, Limit: *modelRow.TPM, Weight: promptTokens})
 	}
 	if s.limiter.AllowBatch(checks, time.Minute) >= 0 {
 		return false
 	}
-	if plan != nil && modelRow.TPM > 0 {
+	if plan != nil && modelRow.TPM != nil {
 		plan.rateTPMKeys = []string{tpmKey}
 		plan.rateReservedTokens = promptTokens
 	}
@@ -672,10 +686,10 @@ func normalizeBYOKModels(raw []BYOKModelInput) ([]BYOKModelInput, error) {
 		if entry.FallbackModelID <= 0 {
 			return nil, byokFallbackRequiredError()
 		}
-		if entry.RPM < 0 || entry.RPM > settingspkg.MaxTrafficRPM {
+		if entry.RPM != nil && (*entry.RPM < 0 || *entry.RPM > settingspkg.MaxTrafficRPM) {
 			return nil, common.NewFieldError(400, "invalid_byok_rpm", "RPM must be between 0 and 1000000", map[string]string{"rpm": "Use 0-1000000"})
 		}
-		if entry.TPM < 0 || entry.TPM > settingspkg.MaxTrafficTPM {
+		if entry.TPM != nil && (*entry.TPM < 0 || *entry.TPM > settingspkg.MaxTrafficTPM) {
 			return nil, common.NewFieldError(400, "invalid_byok_tpm", "TPM must be between 0 and 1000000000", map[string]string{"tpm": "Use 0-1000000000"})
 		}
 		pricing, err := normalizeBYOKPricing(entry)

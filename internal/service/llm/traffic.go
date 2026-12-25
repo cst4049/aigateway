@@ -17,21 +17,26 @@ import (
 //	global tenant default -> tenant limit -> member limit -> API key limit
 //	global personal default -> personal user limit -> personal API key limit
 //
-// A zero value means "inherit the next limit up the chain", never "unlimited".
-// The global defaults are always positive, so every call has a limit. CheckCall
-// enforces this chain on the shared limiter; the channel-model effective
-// RPM/TPM is enforced per routing attempt by AllowChannelModel.
+// Every configured limit uses the platform-wide semantics: null inherits the
+// limit above, zero blocks calls outright, and a positive value caps the
+// level (still bounded by the levels above it). The global defaults are always
+// positive, so a chain without explicit zeroes always resolves to a positive
+// limit. CheckCall enforces this chain on the shared limiter; the
+// channel-model effective RPM/TPM is enforced per routing attempt by
+// AllowChannelModel.
 
 // TenantTrafficView is one tenant row on the platform traffic-control page.
 type TenantTrafficView struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	Status       string `json:"status"`
-	MemberCount  int64  `json:"member_count"`
-	RPM          int    `json:"rpm"`
-	TPM          int    `json:"tpm"`
-	EffectiveRPM int    `json:"effective_rpm"`
-	EffectiveTPM int    `json:"effective_tpm"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+	MemberCount int64  `json:"member_count"`
+	// RPM and TPM are null when the level inherits the limit above, zero when
+	// calls are blocked, and positive for a configured per-minute cap.
+	RPM          *int `json:"rpm"`
+	TPM          *int `json:"tpm"`
+	EffectiveRPM int  `json:"effective_rpm"`
+	EffectiveTPM int  `json:"effective_tpm"`
 }
 
 // UserTrafficView is one personal-user row on the platform traffic-control
@@ -40,8 +45,8 @@ type UserTrafficView struct {
 	UserID       int64  `json:"user_id"`
 	Username     string `json:"username"`
 	DisplayName  string `json:"display_name"`
-	RPM          int    `json:"rpm"`
-	TPM          int    `json:"tpm"`
+	RPM          *int   `json:"rpm"`
+	TPM          *int   `json:"tpm"`
 	EffectiveRPM int    `json:"effective_rpm"`
 	EffectiveTPM int    `json:"effective_tpm"`
 }
@@ -84,8 +89,8 @@ type MemberTrafficView struct {
 	Username     string `json:"username"`
 	DisplayName  string `json:"display_name"`
 	Role         string `json:"role"`
-	RPM          int    `json:"rpm"`
-	TPM          int    `json:"tpm"`
+	RPM          *int   `json:"rpm"`
+	TPM          *int   `json:"tpm"`
 	EffectiveRPM int    `json:"effective_rpm"`
 	EffectiveTPM int    `json:"effective_tpm"`
 }
@@ -93,56 +98,60 @@ type MemberTrafficView struct {
 type OrgTrafficView struct {
 	OrganizationID int64               `json:"organization_id"`
 	Name           string              `json:"name"`
-	RPM            int                 `json:"rpm"`
-	TPM            int                 `json:"tpm"`
+	RPM            *int                `json:"rpm"`
+	TPM            *int                `json:"tpm"`
 	EffectiveRPM   int                 `json:"effective_rpm"`
 	EffectiveTPM   int                 `json:"effective_tpm"`
 	CanManage      bool                `json:"can_manage"`
 	Members        []MemberTrafficView `json:"members"`
 }
 
-// resolveTenantLimits applies the tenant override over the global default.
-func (s *Service) resolveTenantLimits(rpm, tpm int) (int, int) {
+// resolveTenantLimits applies the tenant override over the global default. A
+// nil override inherits the default; an explicit zero blocks the tenant; a
+// positive value replaces the default for that dimension.
+func (s *Service) resolveTenantLimits(rpm, tpm *int) (int, int) {
 	defaultRPM, defaultTPM := s.settings.TenantDefaultRPM(), s.settings.TenantDefaultTPM()
-	if rpm > 0 {
-		defaultRPM = rpm
+	if rpm != nil {
+		defaultRPM = *rpm
 	}
-	if tpm > 0 {
-		defaultTPM = tpm
+	if tpm != nil {
+		defaultTPM = *tpm
 	}
 	return defaultRPM, defaultTPM
 }
 
 // orgTrafficLimits loads the enabled tenant override from traffic_orgs. A
-// missing or disabled row resolves to zero, which means inherit.
-func orgTrafficLimits(db *gorm.DB, orgID int64) (int, int, error) {
+// missing or disabled row resolves to nil, which means inherit.
+func orgTrafficLimits(db *gorm.DB, orgID int64) (*int, *int, error) {
 	var row model.TrafficOrg
 	err := db.Where("org_id = ? AND enabled = ?", orgID, true).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return 0, 0, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return 0, 0, err
+		return nil, nil, err
 	}
 	return row.RPM, row.TPM, nil
 }
 
 // userTrafficLimits loads one user-scoped override. orgID zero is the personal
 // account limit; a positive orgID is that organization's member limit.
-func userTrafficLimits(db *gorm.DB, orgID, userID int64) (int, int, error) {
+func userTrafficLimits(db *gorm.DB, orgID, userID int64) (*int, *int, error) {
 	var row model.TrafficUser
 	err := db.Where("org_id = ? AND user_id = ? AND enabled = ?", orgID, userID, true).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return 0, 0, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return 0, 0, err
+		return nil, nil, err
 	}
 	return row.RPM, row.TPM, nil
 }
 
-func setOrgTrafficLimit(tx *gorm.DB, orgID int64, rpm, tpm int) error {
-	if rpm == 0 && tpm == 0 {
+// setOrgTrafficLimit stores the tenant override. Both limits nil removes the
+// row so the global defaults apply; an explicit zero is stored and blocks.
+func setOrgTrafficLimit(tx *gorm.DB, orgID int64, rpm, tpm *int) error {
+	if rpm == nil && tpm == nil {
 		return tx.Where("org_id = ?", orgID).Delete(&model.TrafficOrg{}).Error
 	}
 	row := model.TrafficOrg{OrganizationID: orgID, RPM: rpm, TPM: tpm, Enabled: true}
@@ -152,8 +161,10 @@ func setOrgTrafficLimit(tx *gorm.DB, orgID int64, rpm, tpm int) error {
 	}).Create(&row).Error
 }
 
-func setUserTrafficLimit(tx *gorm.DB, orgID, userID int64, rpm, tpm int) error {
-	if rpm == 0 && tpm == 0 {
+// setUserTrafficLimit stores the override. Both limits nil removes the row so
+// the level above applies; an explicit zero is stored and blocks.
+func setUserTrafficLimit(tx *gorm.DB, orgID, userID int64, rpm, tpm *int) error {
+	if rpm == nil && tpm == nil {
 		return tx.Where("org_id = ? AND user_id = ?", orgID, userID).Delete(&model.TrafficUser{}).Error
 	}
 	row := model.TrafficUser{
@@ -194,13 +205,15 @@ func (s *Service) tenantEffectiveLimitsForID(orgID int64) (int, int, error) {
 }
 
 // resolvePersonalLimits applies the account override over the global default.
-func (s *Service) resolvePersonalLimits(rpm, tpm int) (int, int) {
+// A nil override inherits the default; an explicit zero blocks the account; a
+// positive value replaces the default for that dimension.
+func (s *Service) resolvePersonalLimits(rpm, tpm *int) (int, int) {
 	defaultRPM, defaultTPM := s.settings.UserDefaultRPM(), s.settings.UserDefaultTPM()
-	if rpm > 0 {
-		defaultRPM = rpm
+	if rpm != nil {
+		defaultRPM = *rpm
 	}
-	if tpm > 0 {
-		defaultTPM = tpm
+	if tpm != nil {
+		defaultTPM = *tpm
 	}
 	return defaultRPM, defaultTPM
 }
@@ -233,23 +246,23 @@ func (s *Service) personalEffectiveLimitsForUser(userID int64) (int, int, error)
 // value is optional and is capped by the tenant limit: when a platform
 // administrator lowers the tenant limit below a stored member limit, the
 // smaller tenant limit takes effect.
-func memberEffectiveLimits(memberRPM, memberTPM, orgRPM, orgTPM int) (int, int) {
+func memberEffectiveLimits(memberRPM, memberTPM *int, orgRPM, orgTPM int) (int, int) {
 	rpm, tpm := orgRPM, orgTPM
-	if memberRPM > 0 && memberRPM < rpm {
-		rpm = memberRPM
+	if memberRPM != nil {
+		rpm = min(*memberRPM, rpm)
 	}
-	if memberTPM > 0 && memberTPM < tpm {
-		tpm = memberTPM
+	if memberTPM != nil {
+		tpm = min(*memberTPM, tpm)
 	}
 	return rpm, tpm
 }
 
-func validateTrafficLimits(rpm, tpm int) error {
-	if rpm < 0 || rpm > settingspkg.MaxTrafficRPM {
-		return common.NewFieldError(400, "invalid_rpm", "Rate limit must be between 0 and 1000000", map[string]string{"rpm": "Use 0-1000000 requests per minute; 0 inherits the limit above"})
+func validateTrafficLimits(rpm, tpm *int) error {
+	if rpm != nil && (*rpm < 0 || *rpm > settingspkg.MaxTrafficRPM) {
+		return common.NewFieldError(400, "invalid_rpm", "Rate limit must be between 0 and 1000000", map[string]string{"rpm": "Use 0-1000000 requests per minute; empty inherits the limit above, zero blocks calls"})
 	}
-	if tpm < 0 || tpm > settingspkg.MaxTrafficTPM {
-		return common.NewFieldError(400, "invalid_tpm", "Token rate limit must be between 0 and 1000000000", map[string]string{"tpm": "Use 0-1000000000 tokens per minute; 0 inherits the limit above"})
+	if tpm != nil && (*tpm < 0 || *tpm > settingspkg.MaxTrafficTPM) {
+		return common.NewFieldError(400, "invalid_tpm", "Token rate limit must be between 0 and 1000000000", map[string]string{"tpm": "Use 0-1000000000 tokens per minute; empty inherits the limit above, zero blocks calls"})
 	}
 	return nil
 }
@@ -257,12 +270,12 @@ func validateTrafficLimits(rpm, tpm int) error {
 // validateTenantTrafficLimits only rejects negative values. The platform
 // administrator may set a tenant limit above the global defaults without an
 // upper bound; members still inherit that tenant limit as their ceiling.
-func validateTenantTrafficLimits(rpm, tpm int) error {
-	if rpm < 0 {
-		return common.NewFieldError(400, "invalid_tenant_rpm", "Rate limit cannot be negative", map[string]string{"rpm": "Enter zero or more requests per minute; 0 inherits the platform default"})
+func validateTenantTrafficLimits(rpm, tpm *int) error {
+	if rpm != nil && *rpm < 0 {
+		return common.NewFieldError(400, "invalid_tenant_rpm", "Rate limit cannot be negative", map[string]string{"rpm": "Enter zero or more requests per minute; empty inherits the platform default, zero blocks calls"})
 	}
-	if tpm < 0 {
-		return common.NewFieldError(400, "invalid_tenant_tpm", "Token rate limit cannot be negative", map[string]string{"tpm": "Enter zero or more tokens per minute; 0 inherits the platform default"})
+	if tpm != nil && *tpm < 0 {
+		return common.NewFieldError(400, "invalid_tenant_tpm", "Token rate limit cannot be negative", map[string]string{"tpm": "Enter zero or more tokens per minute; empty inherits the platform default, zero blocks calls"})
 	}
 	return nil
 }
@@ -297,14 +310,14 @@ func (s *Service) AdminTraffic(actor *model.User) (*AdminTrafficView, error) {
 		ID     int64
 		Name   string
 		Status string
-		RPM    int
-		TPM    int
+		RPM    *int
+		TPM    *int
 	}
 	var orgs []tenantRow
 	if err := s.db.Table("organizations AS o").
 		Select("o.id, o.name, o.status, t.rpm, t.tpm").
 		Joins("JOIN traffic_orgs AS t ON t.org_id = o.id").
-		Where("o.status <> ? AND t.enabled = ? AND (t.rpm > 0 OR t.tpm > 0)",
+		Where("o.status <> ? AND t.enabled = ? AND (t.rpm IS NOT NULL OR t.tpm IS NOT NULL)",
 			model.OrgStatusArchived, true).
 		Order("o.name ASC").Scan(&orgs).Error; err != nil {
 		return nil, err
@@ -342,14 +355,14 @@ func (s *Service) AdminTraffic(actor *model.User) (*AdminTrafficView, error) {
 		ID          int64
 		Username    string
 		DisplayName string
-		RPM         int
-		TPM         int
+		RPM         *int
+		TPM         *int
 	}
 	var users []userRow
 	if err := s.db.Table("users AS u").
 		Select("u.id, u.username, u.display_name, t.rpm, t.tpm").
 		Joins("JOIN traffic_users AS t ON t.user_id = u.id AND t.org_id = 0").
-		Where("t.enabled = ? AND (t.rpm > 0 OR t.tpm > 0)", true).
+		Where("t.enabled = ? AND (t.rpm IS NOT NULL OR t.tpm IS NOT NULL)", true).
 		Order("u.username ASC").Scan(&users).Error; err != nil {
 		return nil, err
 	}
@@ -394,11 +407,12 @@ func (s *Service) UserTrafficOptions(actor *model.User) ([]UserTrafficOption, er
 	return options, nil
 }
 
-// SetUserTraffic stores a personal account limit. Zero clears the override so
-// the global personal default applies. Lowering the limit is allowed at any
-// time: existing API-key limits that exceed it stay stored, but the smaller
-// account limit takes effect.
-func (s *Service) SetUserTraffic(actor *model.User, userID int64, rpm, tpm int, meta common.RequestMeta) (*UserTrafficView, error) {
+// SetUserTraffic stores a personal account limit. Both limits nil clears the
+// override so the global personal default applies; an explicit zero blocks
+// the account. Lowering the limit is allowed at any time: existing API-key
+// limits that exceed it stay stored, but the smaller account limit takes
+// effect.
+func (s *Service) SetUserTraffic(actor *model.User, userID int64, rpm, tpm *int, meta common.RequestMeta) (*UserTrafficView, error) {
 	if actor == nil || !actor.IsStaff() {
 		return nil, common.ErrForbidden
 	}
@@ -458,11 +472,12 @@ func (s *Service) TenantTrafficOptions(actor *model.User) ([]TenantTrafficOption
 	return options, nil
 }
 
-// SetTenantTraffic stores a tenant limit. Zero clears the override so the
-// global tenant default applies. The platform administrator may lower a limit
-// at any time: existing member or API-key limits that exceed it stay stored,
-// but the smaller tenant limit takes effect.
-func (s *Service) SetTenantTraffic(actor *model.User, orgID int64, rpm, tpm int, meta common.RequestMeta) (*TenantTrafficView, error) {
+// SetTenantTraffic stores a tenant limit. Both limits nil clears the override
+// so the global tenant default applies; an explicit zero blocks the tenant.
+// The platform administrator may lower a limit at any time: existing member or
+// API-key limits that exceed it stay stored, but the smaller tenant limit
+// takes effect.
+func (s *Service) SetTenantTraffic(actor *model.User, orgID int64, rpm, tpm *int, meta common.RequestMeta) (*TenantTrafficView, error) {
 	if actor == nil || !actor.IsStaff() {
 		return nil, common.ErrForbidden
 	}
@@ -552,17 +567,17 @@ func (s *Service) memberTrafficViews(orgID, onlyUserID int64, orgRPM, orgTPM int
 		Username    string
 		DisplayName string
 		Role        string
-		RPM         int
-		TPM         int
+		RPM         *int
+		TPM         *int
 	}
 	var rows []row
 	query := s.db.Table("organization_members AS m").
-		Select("m.user_id, u.username, u.display_name, m.role, COALESCE(t.rpm, 0) AS rpm, COALESCE(t.tpm, 0) AS tpm").
+		Select("m.user_id, u.username, u.display_name, m.role, t.rpm, t.tpm").
 		Joins("JOIN users AS u ON u.id = m.user_id").
 		Joins("LEFT JOIN traffic_users AS t ON t.org_id = m.organization_id AND t.user_id = m.user_id AND t.enabled = TRUE").
 		Where("m.organization_id = ? AND m.status = ?", orgID, model.MemberStatusActive)
 	if configuredOnly {
-		query = query.Where("(COALESCE(t.rpm, 0) > 0 OR COALESCE(t.tpm, 0) > 0)")
+		query = query.Where("(t.rpm IS NOT NULL OR t.tpm IS NOT NULL)")
 	}
 	if onlyUserID > 0 {
 		query = query.Where("m.user_id = ?", onlyUserID)
@@ -588,11 +603,11 @@ func (s *Service) memberTrafficViews(orgID, onlyUserID int64, orgRPM, orgTPM int
 	return views, nil
 }
 
-// SetMemberTraffic stores a member limit. Zero clears the override so the
-// tenant limit applies. A positive value must stay within the tenant limit,
-// but existing API keys that already exceed it are capped by the smaller limit
-// rather than blocking the change.
-func (s *Service) SetMemberTraffic(actor *model.User, orgID, targetUserID int64, rpm, tpm int, meta common.RequestMeta) (*MemberTrafficView, error) {
+// SetMemberTraffic stores a member limit. Both limits nil clears the override
+// so the tenant limit applies; an explicit zero blocks the member. A positive
+// value must stay within the tenant limit, but existing API keys that already
+// exceed it are capped by the smaller limit rather than blocking the change.
+func (s *Service) SetMemberTraffic(actor *model.User, orgID, targetUserID int64, rpm, tpm *int, meta common.RequestMeta) (*MemberTrafficView, error) {
 	_, actorMember, err := s.orgs.Access(actor.ID, orgID)
 	if err != nil {
 		return nil, err
@@ -619,7 +634,10 @@ func (s *Service) SetMemberTraffic(actor *model.User, orgID, targetUserID int64,
 			return err
 		}
 		limitRPM, limitTPM := s.resolveTenantLimits(overrideRPM, overrideTPM)
-		if rpm > limitRPM || tpm > limitTPM {
+		if rpm != nil && *rpm > limitRPM {
+			return memberTrafficError()
+		}
+		if tpm != nil && *tpm > limitTPM {
 			return memberTrafficError()
 		}
 		var member model.OrganizationMember
@@ -694,16 +712,18 @@ func (s *Service) tokenTrafficCaps(scope string, owner, memberUserID int64) (int
 }
 
 // validateTokenTraffic checks an API key's explicit limits against the scope
-// that pays for it. Zero always inherits and passes.
-func (s *Service) validateTokenTraffic(scope string, owner, memberUserID int64, rpm, tpm int) error {
+// that pays for it. Nil inherits and passes; zero blocks but always fits the
+// parent; a positive value must stay within the parent cap. A zero parent cap
+// means the parent itself is blocked, so the child check is moot.
+func (s *Service) validateTokenTraffic(scope string, owner, memberUserID int64, rpm, tpm *int) error {
 	capRPM, capTPM, err := s.tokenTrafficCaps(scope, owner, memberUserID)
 	if err != nil {
 		return err
 	}
-	if capRPM == 0 && capTPM == 0 {
+	if capRPM <= 0 && capTPM <= 0 {
 		return nil
 	}
-	if (rpm > 0 && capRPM > 0 && rpm > capRPM) || (tpm > 0 && capTPM > 0 && tpm > capTPM) {
+	if (rpm != nil && *rpm > 0 && capRPM > 0 && *rpm > capRPM) || (tpm != nil && *tpm > 0 && capTPM > 0 && *tpm > capTPM) {
 		return tokenTrafficError()
 	}
 	return nil

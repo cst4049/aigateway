@@ -180,12 +180,14 @@ export interface ChannelModel {
   display_name: string
   type: ModelType
   upstream_model: string
-  rpm: number
-  tpm: number
+  // Null inherits the catalog model's own limit; zero blocks the link.
+  rpm: number | null
+  tpm: number | null
   context_length: number
   effective_upstream_model: string
-  effective_rpm: number
-  effective_tpm: number
+  // Null means no upstream limit; zero blocks the link.
+  effective_rpm: number | null
+  effective_tpm: number | null
   effective_context_length: number
 }
 
@@ -246,8 +248,9 @@ export interface ManagedModel {
   currency: Currency
   context_length: number
   max_output: number
-  rpm: number
-  tpm: number
+  // Null means no model-specific limit; zero blocks calls.
+  rpm: number | null
+  tpm: number | null
   status: ResourceStatus
   channels: ModelChannel[]
   created_at: string
@@ -274,8 +277,9 @@ export interface CatalogModel {
   currency: Currency
   context_length: number
   max_output: number
-  rpm: number
-  tpm: number
+  // Null means no model-specific limit; zero blocks calls.
+  rpm: number | null
+  tpm: number | null
   channel_count: number
   organization_id: number
   organization_name?: string
@@ -486,8 +490,9 @@ export interface APIToken {
   name: string
   key_prefix: string
   key?: string
-  rpm: number
-  tpm: number
+  // Null means no key rule and the limit above applies; zero blocks the key.
+  rpm: number | null
+  tpm: number | null
   effective_rpm: number
   effective_tpm: number
   allowed_models: string[]
@@ -507,8 +512,9 @@ export interface BYOKModel {
   fallback_model_id: number
   fallback_model_name?: string
   fallback_model_display_name?: string
-  rpm: number
-  tpm: number
+  // Null means no BYOK limit; zero blocks BYOK calls to this model.
+  rpm: number | null
+  tpm: number | null
   billing_mode: BillingMode
   input_price: number
   output_price: number
@@ -794,8 +800,9 @@ export interface OrgUsageOverview {
   members: MemberUsage[]
 }
 
-// Traffic control limits are inherited down a chain: a zero value means the
-// number from the level above applies, never "unlimited".
+// Traffic control limits are inherited down a chain: null inherits the level
+// above, zero blocks, a positive value caps. The defaults themselves are
+// always positive.
 export interface TrafficDefaults {
   tenant_rpm: number
   tenant_tpm: number
@@ -808,8 +815,9 @@ export interface TenantTraffic {
   name: string
   status: string
   member_count: number
-  rpm: number
-  tpm: number
+  // Null inherits the global default; zero blocks the tenant.
+  rpm: number | null
+  tpm: number | null
   effective_rpm: number
   effective_tpm: number
 }
@@ -818,8 +826,9 @@ export interface UserTraffic {
   user_id: number
   username: string
   display_name: string
-  rpm: number
-  tpm: number
+  // Null inherits the global default; zero blocks the account.
+  rpm: number | null
+  tpm: number | null
   effective_rpm: number
   effective_tpm: number
 }
@@ -846,8 +855,9 @@ export interface MemberTraffic {
   username: string
   display_name: string
   role: OrgRole
-  rpm: number
-  tpm: number
+  // Null inherits the tenant limit; zero blocks the member.
+  rpm: number | null
+  tpm: number | null
   effective_rpm: number
   effective_tpm: number
 }
@@ -855,8 +865,9 @@ export interface MemberTraffic {
 export interface OrgTraffic {
   organization_id: number
   name: string
-  rpm: number
-  tpm: number
+  // Null inherits the tenant limit; zero blocks the organization.
+  rpm: number | null
+  tpm: number | null
   effective_rpm: number
   effective_tpm: number
   can_manage: boolean

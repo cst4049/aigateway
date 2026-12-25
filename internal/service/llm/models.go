@@ -354,11 +354,11 @@ func normalizeModelInput(input ModelInput) (ModelInput, error) {
 	if input.ContextLength < 0 || input.ContextLength > maxModelTokens || input.MaxOutput < 0 || input.MaxOutput > maxModelTokens {
 		return input, common.NewFieldError(400, "invalid_context", "Context length is out of range", map[string]string{"context_length": "Use 0-10000000"})
 	}
-	if input.RPM < 0 || input.RPM > settingspkg.MaxTrafficRPM {
-		return input, common.NewFieldError(400, "invalid_rpm", "Rate limit must be between 0 and 1000000", map[string]string{"rpm": "Use 0-1000000 requests per minute; 0 means no model-specific limit"})
+	if input.RPM != nil && (*input.RPM < 0 || *input.RPM > settingspkg.MaxTrafficRPM) {
+		return input, common.NewFieldError(400, "invalid_rpm", "Rate limit must be between 0 and 1000000", map[string]string{"rpm": "Use 0-1000000 requests per minute; empty means no model-specific limit, zero blocks calls"})
 	}
-	if input.TPM < 0 || input.TPM > settingspkg.MaxTrafficTPM {
-		return input, common.NewFieldError(400, "invalid_tpm", "Token rate limit must be between 0 and 1000000000", map[string]string{"tpm": "Use 0-1000000000 tokens per minute; 0 means no model-specific limit"})
+	if input.TPM != nil && (*input.TPM < 0 || *input.TPM > settingspkg.MaxTrafficTPM) {
+		return input, common.NewFieldError(400, "invalid_tpm", "Token rate limit must be between 0 and 1000000000", map[string]string{"tpm": "Use 0-1000000000 tokens per minute; empty means no model-specific limit, zero blocks calls"})
 	}
 	input.Status = normalizeStatus(input.Status)
 	return input, nil

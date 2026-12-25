@@ -15,15 +15,17 @@ import (
 )
 
 type byokModelRequest struct {
-	Name            string  `json:"name"`
-	FallbackModelID int64   `json:"fallback_model_id"`
-	RPM             int     `json:"rpm"`
-	TPM             int     `json:"tpm"`
-	BillingMode     string  `json:"billing_mode"`
-	InputPrice      float64 `json:"input_price"`
-	OutputPrice     float64 `json:"output_price"`
-	UnitPrice       float64 `json:"unit_price"`
-	Currency        string  `json:"currency"`
+	Name            string `json:"name"`
+	FallbackModelID int64  `json:"fallback_model_id"`
+	// RPM and TPM bound only BYOK-served calls. Null means no limit; zero
+	// blocks the model.
+	RPM         *int    `json:"rpm"`
+	TPM         *int    `json:"tpm"`
+	BillingMode string  `json:"billing_mode"`
+	InputPrice  float64 `json:"input_price"`
+	OutputPrice float64 `json:"output_price"`
+	UnitPrice   float64 `json:"unit_price"`
+	Currency    string  `json:"currency"`
 }
 
 type byokRouteRequest struct {

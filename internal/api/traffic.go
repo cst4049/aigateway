@@ -42,11 +42,13 @@ func (a *App) handleAdminUserTrafficOptions(c *gin.Context) {
 }
 
 type trafficLimitRequest struct {
-	RPM int `json:"rpm"`
-	TPM int `json:"tpm"`
+	// Null clears the override so the level above applies; an explicit zero
+	// blocks calls.
+	RPM *int `json:"rpm"`
+	TPM *int `json:"tpm"`
 }
 
-// handleSetTenantTraffic updates one tenant limit. Zero clears the override so
+// handleSetTenantTraffic updates one tenant limit. Null clears the override so
 // the global tenant default applies.
 func (a *App) handleSetTenantTraffic(c *gin.Context) {
 	orgID, ok := pathID(c, "orgId")
@@ -65,7 +67,7 @@ func (a *App) handleSetTenantTraffic(c *gin.Context) {
 	respond(c, http.StatusOK, view)
 }
 
-// handleSetUserTraffic updates one personal account limit. Zero clears the
+// handleSetUserTraffic updates one personal account limit. Null clears the
 // override so the global personal default applies.
 func (a *App) handleSetUserTraffic(c *gin.Context) {
 	userID, ok := pathID(c, "userId")

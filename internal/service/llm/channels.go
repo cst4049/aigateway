@@ -62,11 +62,11 @@ func (s *Service) channelModelsByChannel(channelIDs []int64) (map[int64][]Channe
 		DisplayName        string
 		Type               int
 		UpstreamModel      string
-		LinkRPM            int
-		LinkTPM            int
+		LinkRPM            *int
+		LinkTPM            *int
 		LinkContextLength  int
-		ModelRPM           int
-		ModelTPM           int
+		ModelRPM           *int
+		ModelTPM           *int
 		ModelContextLength int
 	}
 	var rows []row
@@ -106,18 +106,19 @@ type channelModelSelection struct {
 }
 
 // channelModelSettings holds the raw and inherited values needed to render one
-// channel-model link.
+// channel-model link. The RPM/TPM pointers are null when that level has no
+// override.
 type channelModelSettings struct {
 	ModelID            int64
 	Name               string
 	DisplayName        string
 	Type               int
 	UpstreamModel      string
-	RPM                int
-	TPM                int
+	RPM                *int
+	TPM                *int
 	ContextLength      int
-	ModelRPM           int
-	ModelTPM           int
+	ModelRPM           *int
+	ModelTPM           *int
 	ModelContextLength int
 }
 
@@ -126,12 +127,14 @@ func buildChannelModelView(settings channelModelSettings) ChannelModelView {
 	if effectiveUpstreamModel == "" {
 		effectiveUpstreamModel = settings.Name
 	}
+	// The link override wins per dimension; a null link inherits the catalog
+	// model, and a null model value means no upstream limit.
 	effectiveRPM := settings.RPM
-	if effectiveRPM == 0 {
+	if effectiveRPM == nil {
 		effectiveRPM = settings.ModelRPM
 	}
 	effectiveTPM := settings.TPM
-	if effectiveTPM == 0 {
+	if effectiveTPM == nil {
 		effectiveTPM = settings.ModelTPM
 	}
 	effectiveContextLength := settings.ContextLength
@@ -225,10 +228,10 @@ func normalizeChannelModelInput(link ChannelModelInput) (ChannelModelInput, erro
 	if len(link.UpstreamModel) > maxModelNameLen || (link.UpstreamModel != "" && !modelNamePattern.MatchString(link.UpstreamModel)) {
 		return link, common.NewFieldError(400, "invalid_upstream_model", "Upstream model name must use letters, numbers or . _ : / @ + -", map[string]string{"upstream_model": "Use the provider's model identifier"})
 	}
-	if link.RPM < 0 || link.RPM > settingspkg.MaxTrafficRPM {
+	if link.RPM != nil && (*link.RPM < 0 || *link.RPM > settingspkg.MaxTrafficRPM) {
 		return link, common.NewFieldError(400, "invalid_rpm", "Rate limit must be between 0 and 1000000", map[string]string{"rpm": "Use 0-1000000 requests per minute or leave empty to inherit"})
 	}
-	if link.TPM < 0 || link.TPM > settingspkg.MaxTrafficTPM {
+	if link.TPM != nil && (*link.TPM < 0 || *link.TPM > settingspkg.MaxTrafficTPM) {
 		return link, common.NewFieldError(400, "invalid_tpm", "Token rate limit must be between 0 and 1000000000", map[string]string{"tpm": "Use 0-1000000000 tokens per minute or leave empty to inherit"})
 	}
 	if link.ContextLength < 0 || link.ContextLength > maxModelTokens {

@@ -67,6 +67,43 @@ func callRateLayer(base string, rpm, tpm, tokens int, scope callRateScope) []cal
 	}
 }
 
+// scopeRateError maps one chain layer onto the error reported when that layer
+// refuses a call.
+func scopeRateError(scope callRateScope, tpm bool) error {
+	switch scope {
+	case callRateScopeOrganization:
+		if tpm {
+			return common.ErrOrgTPMExceeded
+		}
+		return common.ErrOrgRateLimited
+	case callRateScopeUser:
+		if tpm {
+			return common.ErrUserTPMExceeded
+		}
+		return common.ErrUserRateLimited
+	case callRateScopeAPIKey:
+		if tpm {
+			return common.ErrAPIKeyTPMExceeded
+		}
+		return common.ErrAPIKeyRateLimited
+	default:
+		return common.ErrRateLimited
+	}
+}
+
+// blockedRateError reports the error for a layer whose effective limit is an
+// explicit zero: the layer blocks every call. The limiter itself treats a
+// non-positive limit as unlimited, so the zero is caught before it.
+func blockedRateError(rpm, tpm int, scope callRateScope) error {
+	if rpm == 0 {
+		return scopeRateError(scope, false)
+	}
+	if tpm == 0 {
+		return scopeRateError(scope, true)
+	}
+	return nil
+}
+
 // allowCallRates commits every layer of one call together. If any layer is
 // full, no counter moves, so a parent total always equals the sum of the
 // requests admitted for its children. On success it records the TPM counters
@@ -79,25 +116,7 @@ func (s *Service) allowCallRates(plan *ChargePlan, checks []callRateCheck, reser
 	failed := s.limiter.AllowBatch(requests, time.Minute)
 	if failed >= 0 && failed < len(checks) {
 		item := checks[failed]
-		switch item.scope {
-		case callRateScopeOrganization:
-			if item.tpm {
-				return common.ErrOrgTPMExceeded
-			}
-			return common.ErrOrgRateLimited
-		case callRateScopeUser:
-			if item.tpm {
-				return common.ErrUserTPMExceeded
-			}
-			return common.ErrUserRateLimited
-		case callRateScopeAPIKey:
-			if item.tpm {
-				return common.ErrAPIKeyTPMExceeded
-			}
-			return common.ErrAPIKeyRateLimited
-		default:
-			return common.ErrRateLimited
-		}
+		return scopeRateError(item.scope, item.tpm)
 	}
 	if plan != nil {
 		keys := make([]string, 0, len(checks))
@@ -143,6 +162,14 @@ func (s *Service) checkCallRateLimits(token *model.APIToken, plan *ChargePlan, t
 		base := "user:" + userID
 		tokenBase := base + ":token:" + tokenID
 		rpm, tpm := effectiveTokenLimits(traffic, userRPM, userTPM)
+		// An explicit zero anywhere in the chain blocks the call before any
+		// counter is touched.
+		if err := blockedRateError(userRPM, userTPM, callRateScopeUser); err != nil {
+			return err
+		}
+		if err := blockedRateError(rpm, tpm, callRateScopeAPIKey); err != nil {
+			return err
+		}
 		checks := callRateLayer(base, userRPM, userTPM, tokens, callRateScopeUser)
 		checks = append(checks, callRateLayer(tokenBase, rpm, tpm, tokens, callRateScopeAPIKey)...)
 		return s.allowCallRates(plan, checks, tokens)
@@ -174,6 +201,15 @@ func (s *Service) checkCallRateLimits(token *model.APIToken, plan *ChargePlan, t
 		}
 		memberRPM, memberTPM := memberEffectiveLimits(memberOverrideRPM, memberOverrideTPM, tenantRPM, tenantTPM)
 		rpm, tpm := effectiveTokenLimits(traffic, memberRPM, memberTPM)
+		if err := blockedRateError(tenantRPM, tenantTPM, callRateScopeOrganization); err != nil {
+			return err
+		}
+		if err := blockedRateError(memberRPM, memberTPM, callRateScopeUser); err != nil {
+			return err
+		}
+		if err := blockedRateError(rpm, tpm, callRateScopeAPIKey); err != nil {
+			return err
+		}
 		checks := callRateLayer(tenantBase, tenantRPM, tenantTPM, tokens, callRateScopeOrganization)
 		checks = append(checks, callRateLayer(memberBase, memberRPM, memberTPM, tokens, callRateScopeUser)...)
 		checks = append(checks, callRateLayer(tokenBase, rpm, tpm, tokens, callRateScopeAPIKey)...)
@@ -185,8 +221,9 @@ func (s *Service) checkCallRateLimits(token *model.APIToken, plan *ChargePlan, t
 
 // AllowChannelModel enforces the effective RPM/TPM of one channel-model link
 // before an upstream attempt. The link override wins over the catalog model
-// default, matching the effective values shown in channel configuration. Zero
-// disables that dimension. The counters are keyed by channel and model, so
+// default per dimension: a nil link value inherits the catalog model, and a
+// nil model value means no upstream limit. An explicit zero blocks the
+// channel-model pair. The counters are keyed by channel and model, so
 // every caller sharing the upstream provider shares the same budget; a limited
 // channel is skipped and routing falls back to the next channel.
 func (s *Service) AllowChannelModel(channelID int64, item *model.Model, tokens int) error {
@@ -199,20 +236,28 @@ func (s *Service) AllowChannelModel(channelID int64, item *model.Model, tokens i
 	}
 	rpm, tpm := item.RPM, item.TPM
 	if link != nil {
-		if link.RPM > 0 {
+		if link.RPM != nil {
 			rpm = link.RPM
 		}
-		if link.TPM > 0 {
+		if link.TPM != nil {
 			tpm = link.TPM
 		}
 	}
-	if rpm <= 0 && tpm <= 0 {
+	if rpm == nil && tpm == nil {
 		return nil
 	}
+	// An explicit zero blocks the pair outright; the limiter itself treats a
+	// non-positive limit as unlimited.
+	if (rpm != nil && *rpm == 0) || (tpm != nil && *tpm == 0) {
+		return common.ErrRateLimited
+	}
 	base := strconv.FormatInt(channelID, 10) + ":" + strconv.FormatInt(item.ID, 10)
-	checks := []common.RateCheck{
-		{Key: "channel_model:rpm:" + base, Limit: rpm, Weight: 1},
-		{Key: "channel_model:tpm:" + base, Limit: tpm, Weight: tokens},
+	checks := make([]common.RateCheck, 0, 2)
+	if rpm != nil {
+		checks = append(checks, common.RateCheck{Key: "channel_model:rpm:" + base, Limit: *rpm, Weight: 1})
+	}
+	if tpm != nil {
+		checks = append(checks, common.RateCheck{Key: "channel_model:tpm:" + base, Limit: *tpm, Weight: tokens})
 	}
 	if s.limiter.AllowBatch(checks, time.Minute) >= 0 {
 		return common.ErrRateLimited

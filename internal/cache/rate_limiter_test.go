@@ -202,10 +202,11 @@ func TestTrafficLimitCacheReadsAndInvalidates(t *testing.T) {
 
 	_, ok := cache.GetToken(tokenID)
 	assert.False(t, ok)
-	cache.SetToken(tokenID, TrafficLimit{RPM: 12, TPM: 34})
+	rpm, tpm := 12, 34
+	cache.SetToken(tokenID, TrafficLimit{RPM: &rpm, TPM: &tpm})
 	limit, ok := cache.GetToken(tokenID)
 	require.True(t, ok)
-	assert.Equal(t, TrafficLimit{RPM: 12, TPM: 34}, limit)
+	assert.Equal(t, TrafficLimit{RPM: &rpm, TPM: &tpm}, limit)
 	cache.InvalidateToken(tokenID)
 	_, ok = cache.GetToken(tokenID)
 	assert.False(t, ok)
