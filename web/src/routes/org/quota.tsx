@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Coins, MessageCircle, Pencil, ScanLine } from 'lucide-react'
+import { Coins, Pencil, Plus } from 'lucide-react'
 import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import { formatMicros, yuanToMicros } from '@/lib/format'
 import { notifyError, notifySuccess } from '@/lib/notify'
 import type { MemberQuota, OrgQuota } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, EmptyState, Field, Input, Modal, PageHeader, Spinner } from '@/components/ui'
+import { RechargeModal } from '@/components/llm/recharge-modal'
 import { cn } from '@/lib/utils'
 import { orgRoleLabel } from '@/lib/roles'
 import { useOrg } from './layout'
@@ -212,7 +213,7 @@ function WalletQuotaTab(props: { data: OrgQuota; canManage: boolean }) {
         </CardBody>
       </Card>
 
-      {props.canManage ? <RechargeCard balance={data.balance_micros} /> : null}
+      {props.canManage ? <RechargeCard balance={data.balance_micros} orgId={data.organization_id} /> : null}
     </div>
   )
 }
@@ -328,45 +329,31 @@ function QuotaBar(props: { used: number; total: number | null; language: string 
   )
 }
 
-function RechargeCard(props: { balance: number }) {
-  const { t } = useTranslation()
+function RechargeCard(props: { balance: number; orgId: number }) {
+  const { t, i18n } = useTranslation()
+  const [recharging, setRecharging] = useState(false)
   return (
     <Card>
       <CardHeader
         title={t('Recharge management')}
-        description={t('The organization wallet pays for member usage. Contact an operations administrator to top up the balance.')}
+        description={t('The organization wallet pays for member usage. Recharge it with WeChat Pay or Alipay; the balance updates as soon as the payment is confirmed.')}
       />
       <CardBody className="space-y-4">
         <div className="rounded-lg border bg-muted/30 px-4 py-3">
           <p className="text-xs uppercase tracking-wide text-muted-foreground">{t('Organization wallet')}</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">{formatMicros(props.balance, 'en')}</p>
+          <p className="mt-1 text-2xl font-semibold tabular-nums">{formatMicros(props.balance, i18n.language)}</p>
           <p className="mt-1 text-xs text-muted-foreground">{t('The total funded amount. Only actual usage is deducted.')}</p>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="flex items-center gap-3 rounded-lg border px-4 py-3">
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[#07C160]/10 text-[#07C160]">
-              <MessageCircle className="size-5" aria-hidden="true" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="font-medium">{t('WeChat Pay')}</p>
-              <p className="text-xs text-muted-foreground">{t('Scan the operations team’s QR code to transfer.')}</p>
-            </div>
-            <Badge>{t('Coming soon')}</Badge>
-          </div>
-          <div className="flex items-center gap-3 rounded-lg border px-4 py-3">
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[#1677FF]/10 text-[#1677FF]">
-              <ScanLine className="size-5" aria-hidden="true" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="font-medium">{t('Alipay')}</p>
-              <p className="text-xs text-muted-foreground">{t('Scan the operations team’s QR code to transfer.')}</p>
-            </div>
-            <Badge>{t('Coming soon')}</Badge>
-          </div>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          {t('Self-service payment is not available yet. After you transfer, an operations administrator credits the organization wallet and records the payment voucher.')}
-        </p>
+        <Button className="w-full" onClick={() => setRecharging(true)}>
+          <Plus className="size-4" aria-hidden="true" />
+          {t('Recharge')}
+        </Button>
+        <RechargeModal
+          open={recharging}
+          onClose={() => setRecharging(false)}
+          apiBase={`/orgs/${props.orgId}`}
+          invalidateKeys={[queryKeys.orgQuota(props.orgId), ['admin', 'orgs']]}
+        />
       </CardBody>
     </Card>
   )

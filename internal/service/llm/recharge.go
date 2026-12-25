@@ -161,7 +161,7 @@ func (s *Service) recharge(actor *model.User, ownerType string, ownerID int64, i
 		record := &model.WalletTransaction{
 			OwnerType: ownerType, OwnerID: ownerID,
 			AmountMicros: input.AmountMicros, BalanceAfterMicros: balance,
-			Kind: model.WalletKindTopup, Note: note, CreatedBy: actor.ID,
+			Kind: model.WalletKindAdminTopup, Note: note, CreatedBy: actor.ID,
 		}
 		if voucher != nil {
 			record.VoucherMIME = voucher.mime
@@ -212,7 +212,8 @@ func (s *Service) ListWalletRecords(actor *model.User, ownerType string, ownerID
 		Select(`id, owner_type, owner_id, amount_micros, balance_after_micros, kind, note,
 			voucher_name, (voucher_data IS NOT NULL AND length(voucher_data) > 0) AS has_voucher,
 			created_by, created_at`).
-		Where("owner_type = ? AND owner_id = ?", ownerType, ownerID).
+		Where("owner_type = ? AND owner_id = ? AND kind IN ?", ownerType, ownerID,
+			[]string{model.WalletKindTopup, model.WalletKindAdminTopup}).
 		Order("id DESC").Limit(100).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -257,7 +258,9 @@ func (s *Service) ListAllWalletRecords(actor *model.User, filter WalletRecordFil
 		return nil, 0, common.NewFieldError(400, "invalid_owner_type", "Choose a user or organization", map[string]string{"owner_type": "Choose a user or organization"})
 	}
 	switch filter.Kind {
-	case "", model.WalletKindTopup, model.WalletKindAdjustment, model.WalletKindAllocation, model.WalletKindReclaim:
+	// Recharge records only carry the two top-up kinds; adjustments and quota
+	// moves live in the ledger but not in the recharge history.
+	case "", model.WalletKindTopup, model.WalletKindAdminTopup:
 	default:
 		return nil, 0, common.NewFieldError(400, "invalid_kind", "Choose a supported record type", map[string]string{"kind": "Choose a supported record type"})
 	}

@@ -34,6 +34,11 @@ func (a *App) routes() {
 	public.POST("/trial/image", a.handleTrialImage)
 	public.POST("/trial/compare", a.handleTrialModelComparison)
 
+	// Payment channel callbacks are public: the channels have no session and
+	// are authenticated by their own signatures instead.
+	api.POST("/payment/wechat/notify", a.handleWechatNotify)
+	api.POST("/payment/alipay/notify", a.handleAlipayNotify)
+
 	api.POST("/v1/chat/completions", a.handleTokenChat)
 	api.POST("/v1/images/generations", a.handleTokenImage)
 
@@ -72,6 +77,10 @@ func (a *App) routes() {
 	secured.PATCH("/me/byok/routes/:routeId/status", a.handleSetBYOKRouteStatus)
 	secured.DELETE("/me/byok/routes/:routeId", a.handleDeleteBYOKRoute)
 	secured.GET("/me/wallet", a.handleMyWallet)
+	secured.GET("/me/wallet/recharge/options", a.handleMyRechargeOptions)
+	secured.POST("/me/wallet/recharge", a.handleCreateMyRecharge)
+	secured.GET("/me/wallet/recharge/:paymentNo", a.handleGetMyRecharge)
+	secured.GET("/me/wallet/recharges", a.handleListMyRecharges)
 	secured.GET("/me/usage", a.handleMyUsage)
 	secured.GET("/me/usage/:usageId/chain", a.handleMyUsageChain)
 	secured.GET("/me/usage/:usageId/payload", a.handleUsagePayload)
@@ -115,6 +124,10 @@ func (a *App) routes() {
 	org.PATCH("/tokens/:tokenId/status", a.handleSetTokenStatus)
 	org.DELETE("/tokens/:tokenId", a.handleDeleteToken)
 	org.GET("/quota", a.handleOrgQuota)
+	org.GET("/wallet/recharge/options", a.handleOrgRechargeOptions)
+	org.POST("/wallet/recharge", a.handleCreateOrgRecharge)
+	org.GET("/wallet/recharge/:paymentNo", a.handleGetOrgRecharge)
+	org.GET("/wallet/recharges", a.handleListOrgRecharges)
 	org.PATCH("/members/:userId/quota", a.handleSetMemberQuota)
 	org.GET("/traffic", a.handleOrgTraffic)
 	org.PATCH("/traffic/members/:userId", a.handleSetMemberTraffic)
@@ -163,6 +176,10 @@ func (a *App) routes() {
 	admin.GET("/overview", a.handleAdminOverview)
 	admin.GET("/ops-settings", a.handleGetOpsSettings)
 	admin.PATCH("/ops-settings", a.handleUpdateOpsSettings)
+	admin.GET("/payment-config", a.handleGetPaymentConfig)
+	admin.PATCH("/payment-config", a.handleUpdatePaymentConfig)
+	admin.POST("/payment-config/verify/wechat", a.handleVerifyWechatPayment)
+	admin.POST("/payment-config/verify/alipay", a.handleVerifyAlipayPayment)
 	admin.GET("/login-security", a.handleGetSecuritySettings)
 	admin.PATCH("/login-security", a.handleUpdateSecuritySettings)
 	admin.GET("/password-policy", a.handleGetPasswordPolicy)

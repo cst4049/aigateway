@@ -25,6 +25,7 @@ type App struct {
 	notify        *service.NotificationService
 	license       *service.LicenseService
 	llm           *service.LLMService
+	payment       *service.PaymentService
 	systemMonitor *service.SystemMonitorService
 	systemAlerts  *service.SystemAlertService
 	announcements *service.AnnouncementService
@@ -82,6 +83,7 @@ func New(cfg config.Config, db *gorm.DB, logStores ...*logstore.Store) *App {
 		notify:        notify,
 		license:       license,
 		llm:           llm,
+		payment:       service.NewPaymentService(db, audit, orgs),
 		systemMonitor: service.NewSystemMonitorService(db, settings, cfg.DiskPath, systemAlerts),
 		systemAlerts:  systemAlerts,
 		announcements: service.NewAnnouncementService(db, audit),

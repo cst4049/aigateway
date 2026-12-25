@@ -10,6 +10,7 @@ import { queryKeys } from '@/lib/queries'
 import { notifyError, notifySuccess } from '@/lib/notify'
 import type { Settings } from '@/lib/types'
 import { Button, Card, CardBody, CardHeader, Field, Input, PageHeader, Spinner } from '@/components/ui'
+import { PaymentPanel } from './payment-config'
 
 const settingsSchema = z.object({
   default_max_orgs: z.number({ message: 'Enter a number' }).int().min(1, 'Use 1-100').max(100, 'Use 1-100'),
@@ -303,6 +304,11 @@ export function AdminOpsSettingsPage() {
           </CardBody>
         </Card>
       </form>
+
+      {/* 自助充值支付渠道：独立保存按钮，放在运营设置表单之外避免嵌套表单。 */}
+      <div className="mt-6">
+        <PaymentPanel />
+      </div>
     </div>
   )
 }

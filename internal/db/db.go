@@ -153,6 +153,7 @@ func Migrate(gdb *gorm.DB) error {
 		&model.UsageLog{},
 		&model.UsagePayload{},
 		&model.WalletTransaction{},
+		&model.PaymentOrder{},
 		&model.Announcement{},
 		&model.AlertRule{},
 		&model.Alert{},

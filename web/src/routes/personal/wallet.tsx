@@ -1,18 +1,36 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { MessageCircle, ScanLine, Wallet } from 'lucide-react'
+import { MessageCircle, Plus, ScanLine, Wallet } from 'lucide-react'
 import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
-import { formatMicros } from '@/lib/format'
-import type { Wallet as WalletView } from '@/lib/types'
-import { Badge, Card, CardBody, CardHeader, EmptyState, PageHeader, Spinner } from '@/components/ui'
-import { UsageTable } from '@/components/llm/usage-table'
+import { formatDateTime, formatMicros } from '@/lib/format'
+import type { RechargeOrder, Wallet as WalletView } from '@/lib/types'
+import { Button, Card, CardBody, CardHeader, EmptyState, Spinner } from '@/components/ui'
+import { RechargeModal } from '@/components/llm/recharge-modal'
+
+// channelIcon picks the brand mark for one payment channel.
+function channelIcon(channel: string) {
+  if (channel === 'wechat') return <MessageCircle className="size-4" aria-hidden="true" />
+  return <ScanLine className="size-4" aria-hidden="true" />
+}
+
+// channelLabel translates the channel id into the record label.
+function channelLabel(channel: string, t: (key: string) => string) {
+  if (channel === 'wechat') return t('WeChat Pay')
+  return t('Alipay')
+}
 
 export function PersonalWalletPage() {
   const { t, i18n } = useTranslation()
+  const [recharging, setRecharging] = useState(false)
   const wallet = useQuery({
     queryKey: queryKeys.wallet,
     queryFn: () => api<WalletView>('/me/wallet'),
+  })
+  const recharges = useQuery({
+    queryKey: ['me', 'recharges'],
+    queryFn: () => api<RechargeOrder[]>('/me/wallet/recharges'),
   })
 
   if (wallet.isPending) {
@@ -22,62 +40,69 @@ export function PersonalWalletPage() {
     return <EmptyState icon={<Wallet className="size-6" />} title={t('Wallet')} description={t('Could not load your wallet.')} />
   }
 
+  const records = recharges.data ?? []
+
   return (
     <div>
-      <PageHeader
-        title={t('Wallet')}
-        description={t('Your personal balance pays for platform models. Requests to your own channels are always free.')}
-      />
-      <div className="mb-6 grid gap-4 sm:grid-cols-2">
-        <Card>
-          <CardBody>
+      <RechargeModal open={recharging} onClose={() => setRecharging(false)} apiBase="/me" invalidateKeys={[queryKeys.wallet, ['me', 'recharges']]} />
+
+      {/* 余额与充值入口放在同一张卡片里，操作不用跨屏寻找。 */}
+      <Card>
+        <CardBody className="flex flex-wrap items-center justify-between gap-4">
+          <div>
             <p className="text-xs uppercase tracking-wide text-muted-foreground">{t('Available balance')}</p>
             <p className="mt-2 text-3xl font-semibold tabular-nums">{formatMicros(wallet.data.balance_micros, i18n.language)}</p>
-            <p className="mt-2 text-xs text-muted-foreground">{t('Contact an operations administrator to top up your balance.')}</p>
-          </CardBody>
-        </Card>
+            <p className="mt-2 text-xs text-muted-foreground">{t('The balance pays for platform model usage as it happens.')}</p>
+          </div>
+          <Button onClick={() => setRecharging(true)}>
+            <Plus className="size-4" aria-hidden="true" />
+            {t('Recharge')}
+          </Button>
+        </CardBody>
+      </Card>
+
+      <div className="mt-6">
         <Card>
-          <CardBody>
-            <p className="text-xs uppercase tracking-wide text-muted-foreground">{t('Recent requests')}</p>
-            <p className="mt-2 text-3xl font-semibold tabular-nums">{wallet.data.usage.length}</p>
-            <p className="mt-2 text-xs text-muted-foreground">{t('Only the latest 50 requests are shown.')}</p>
+          <CardHeader title={t('Recharge records')} description={t('Your latest completed recharges. Unpaid orders are not kept.')} />
+          <CardBody className="p-0">
+            {recharges.isPending ? (
+              <div className="flex justify-center py-12"><Spinner /></div>
+            ) : records.length === 0 ? (
+              <p className="px-6 py-10 text-center text-sm text-muted-foreground">{t('No recharge records yet.')}</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
+                      <th className="px-6 py-3 font-medium">{t('Time')}</th>
+                      <th className="px-6 py-3 font-medium">{t('Channel')}</th>
+                      <th className="px-6 py-3 font-medium">{t('Amount')}</th>
+                      <th className="px-6 py-3 font-medium">{t('Order no.')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {records.map((order) => (
+                      <tr key={order.payment_no} className="border-b last:border-0">
+                        <td className="whitespace-nowrap px-6 py-3 text-xs tabular-nums text-muted-foreground">
+                          {formatDateTime(order.paid_at ?? order.created_at, i18n.language)}
+                        </td>
+                        <td className="px-6 py-3">
+                          <span className="inline-flex items-center gap-2">
+                            <span className="text-[#07C160]" aria-hidden="true">{channelIcon(order.channel)}</span>
+                            {channelLabel(order.channel, t)}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap px-6 py-3 font-medium tabular-nums">{formatMicros(order.amount_micros, i18n.language)}</td>
+                        <td className="px-6 py-3 font-mono text-xs">{order.payment_no}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </CardBody>
         </Card>
       </div>
-      <Card className="mb-6">
-        <CardHeader title={t('Recharge balance')} description={t('Pay with WeChat or Alipay, then the operations team credits your wallet.')} />
-        <CardBody>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="flex items-center gap-3 rounded-lg border px-4 py-3">
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[#07C160]/10 text-[#07C160]">
-                <MessageCircle className="size-5" aria-hidden="true" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="font-medium">{t('WeChat Pay')}</p>
-                <p className="text-xs text-muted-foreground">{t('Scan the operations team’s QR code to transfer.')}</p>
-              </div>
-              <Badge>{t('Coming soon')}</Badge>
-            </div>
-            <div className="flex items-center gap-3 rounded-lg border px-4 py-3">
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[#1677FF]/10 text-[#1677FF]">
-                <ScanLine className="size-5" aria-hidden="true" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="font-medium">{t('Alipay')}</p>
-                <p className="text-xs text-muted-foreground">{t('Scan the operations team’s QR code to transfer.')}</p>
-              </div>
-              <Badge>{t('Coming soon')}</Badge>
-            </div>
-          </div>
-          <p className="mt-3 text-xs text-muted-foreground">
-            {t('Self-service payment is not available yet. After you transfer, an operations administrator credits your balance and records the payment voucher.')}
-          </p>
-        </CardBody>
-      </Card>
-      <Card>
-        <CardHeader title={t('Usage history')} description={t('What each request cost and who paid for it.')} />
-        <UsageTable entries={wallet.data.usage} />
-      </Card>
     </div>
   )
 }

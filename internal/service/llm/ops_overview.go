@@ -568,7 +568,8 @@ func (s *Service) rangeRechargeSummary(start, endExclusive time.Time) (rangeRech
 	var row rangeRechargeRow
 	err := s.db.Model(&model.WalletTransaction{}).
 		Select(`COUNT(*) AS total, COALESCE(SUM(amount_micros), 0) AS amount_micros`).
-		Where("kind = ? AND created_at >= ? AND created_at < ?", model.WalletKindTopup, start, endExclusive).
+		Where("kind IN ? AND created_at >= ? AND created_at < ?",
+			[]string{model.WalletKindTopup, model.WalletKindAdminTopup}, start, endExclusive).
 		Scan(&row).Error
 	if err != nil {
 		return row, err

@@ -1176,3 +1176,49 @@ export interface LicenseState {
   server_time: string
   expires_in_days: number
 }
+
+export interface RechargeOptions {
+  enabled: boolean
+  channels: string[]
+  presets: number[]
+  custom_enabled: boolean
+  custom_min_micros: number
+  custom_max_micros: number
+  timeout_minutes: number
+}
+
+export interface RechargeOrder {
+  payment_no: string
+  channel: string
+  owner_type: string
+  owner_id: number
+  amount_micros: number
+  status: string
+  qr_code?: string
+  trade_no?: string
+  paid_at?: string | null
+  expires_at: string
+  created_at: string
+}
+
+export interface PaymentConfig {
+  enabled: boolean
+  wechat_enabled: boolean
+  wechat_app_id: string
+  wechat_mch_id: string
+  wechat_serial_no: string
+  wechat_private_key: string
+  wechat_api_v3_key: string
+  wechat_notify_url: string
+  alipay_enabled: boolean
+  alipay_app_id: string
+  alipay_private_key: string
+  alipay_public_key: string
+  alipay_notify_url: string
+  alipay_sandbox: boolean
+  presets: number[]
+  custom_enabled: boolean
+  custom_min_micros: number
+  custom_max_micros: number
+  timeout_minutes: number
+}

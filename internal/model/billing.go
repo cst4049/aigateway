@@ -6,7 +6,11 @@ const (
 	WalletOwnerUser = "user"
 	WalletOwnerOrg  = "org"
 
-	WalletKindTopup      = "topup"
+	// WalletKindTopup credits a wallet through the self-service payment flow.
+	WalletKindTopup = "topup"
+	// WalletKindAdminTopup credits a wallet manually by a platform administrator.
+	WalletKindAdminTopup = "admin_topup"
+	// WalletKindAdjustment records a negative admin correction of the balance.
 	WalletKindAdjustment = "adjustment"
 	WalletKindAllocation = "allocation"
 	WalletKindReclaim    = "reclaim"

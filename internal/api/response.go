@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"org-portal/internal/service"
 
@@ -79,6 +80,20 @@ func pathID(c *gin.Context, name string) (int64, bool) {
 			Message: "Invalid resource identifier",
 		}})
 		return 0, false
+	}
+	return value, true
+}
+
+// pathString reads a non-empty string path parameter such as a payment order
+// number. The 404-style rejection matches pathID's invalid-path behaviour.
+func pathString(c *gin.Context, name string) (string, bool) {
+	value := strings.TrimSpace(c.Param(name))
+	if value == "" {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": errorBody{
+			Code:    "invalid_path",
+			Message: "Invalid resource identifier",
+		}})
+		return "", false
 	}
 	return value, true
 }

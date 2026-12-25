@@ -1321,7 +1321,7 @@ func (s *Service) AdjustUserBalance(actor *model.User, userID, amountMicros int6
 		if err := tx.Model(&model.User{}).Where("id = ?", user.ID).Update("balance_micros", next).Error; err != nil {
 			return err
 		}
-		kind := model.WalletKindTopup
+		kind := model.WalletKindAdminTopup
 		if amountMicros < 0 {
 			kind = model.WalletKindAdjustment
 		}
@@ -1377,7 +1377,7 @@ func (s *Service) AdjustOrgBalance(actor *model.User, orgID, amountMicros int64,
 			Update("balance_micros", next).Error; err != nil {
 			return err
 		}
-		kind := model.WalletKindTopup
+		kind := model.WalletKindAdminTopup
 		if amountMicros < 0 {
 			kind = model.WalletKindAdjustment
 		}

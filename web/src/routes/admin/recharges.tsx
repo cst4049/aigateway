@@ -33,13 +33,9 @@ type RechargeTarget = { id: number; name: string }
 function kindLabel(kind: string, t: (key: string) => string) {
   switch (kind) {
     case 'topup':
-      return t('Recharge')
-    case 'adjustment':
-      return t('Adjustment')
-    case 'allocation':
-      return t('Allocation')
-    case 'reclaim':
-      return t('Reclaim')
+      return t('Self-service recharge')
+    case 'admin_topup':
+      return t('Admin recharge')
     default:
       return kind
   }
@@ -49,9 +45,7 @@ function kindTone(kind: string): KindTone {
   switch (kind) {
     case 'topup':
       return 'success'
-    case 'adjustment':
-      return 'warning'
-    case 'allocation':
+    case 'admin_topup':
       return 'accent'
     default:
       return 'neutral'
@@ -258,10 +252,8 @@ export function AdminRechargesPage() {
                 }}
               >
                 <option value="">{t('All')}</option>
-                <option value="topup">{t('Recharge')}</option>
-                <option value="adjustment">{t('Adjustment')}</option>
-                <option value="allocation">{t('Allocation')}</option>
-                <option value="reclaim">{t('Reclaim')}</option>
+                <option value="topup">{t('Self-service recharge')}</option>
+                <option value="admin_topup">{t('Admin recharge')}</option>
               </Select>
               <Button type="submit" variant="outline">{t('Search')}</Button>
             </form>
