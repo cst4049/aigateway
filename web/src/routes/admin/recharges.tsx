@@ -1,5 +1,5 @@
-import { useState, type ChangeEvent } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState, type ChangeEvent, type UIEvent } from 'react'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Coins, Eye, Paperclip, Plus, Search, Wallet, X } from 'lucide-react'
 import { api, apiList } from '@/lib/api'
@@ -24,6 +24,7 @@ import {
 import { cn } from '@/lib/utils'
 
 const PAGE_SIZE = 20
+const TARGET_PAGE_SIZE = 20
 
 type OwnerType = 'user' | 'org'
 type KindTone = 'success' | 'warning' | 'accent' | 'neutral'
@@ -70,11 +71,21 @@ export function AdminRechargesPage() {
   const [open, setOpen] = useState(false)
   const [targetType, setTargetType] = useState<OwnerType>('user')
   const [targetSearch, setTargetSearch] = useState('')
-  const [targetId, setTargetId] = useState(0)
+  const [targetQuery, setTargetQuery] = useState('')
+  const [selectedTarget, setSelectedTarget] = useState<RechargeTarget | null>(null)
+  const [listOpen, setListOpen] = useState(false)
   const [amount, setAmount] = useState('')
   const [note, setNote] = useState('')
   const [voucher, setVoucher] = useState<{ data: string; name: string } | null>(null)
   const [formError, setFormError] = useState('')
+
+  // Search-as-you-type with a small debounce. The list loads one page at a
+  // time — the first page shows immediately, scrolling loads more — so the
+  // picker never pulls the whole user or organization table.
+  useEffect(() => {
+    const timer = setTimeout(() => setTargetQuery(targetSearch.trim()), 300)
+    return () => clearTimeout(timer)
+  }, [targetSearch])
 
   const records = useQuery({
     queryKey: queryKeys.adminRecharges(appliedSearch, ownerType, kind, page),
@@ -84,23 +95,27 @@ export function AdminRechargesPage() {
       ),
   })
 
-  const targets = useQuery<RechargeTarget[]>({
-    queryKey: ['admin', 'recharge-targets', targetType, targetSearch],
-    queryFn: async () => {
+  const targets = useInfiniteQuery({
+    queryKey: ['admin', 'recharge-targets', targetType, targetQuery],
+    queryFn: async ({ pageParam }) => {
       if (targetType === 'user') {
-        const result = await apiList<AdminUser>(`/admin/users${buildQuery({ q: targetSearch, page: 1, page_size: 20 })}`)
-        return result.data.map((user) => ({ id: user.id, name: `${user.display_name} (${user.username})` }))
+        const result = await apiList<AdminUser>(`/admin/users${buildQuery({ q: targetQuery, page: pageParam, page_size: TARGET_PAGE_SIZE })}`)
+        return { items: result.data.map((user) => ({ id: user.id, name: `${user.display_name} (${user.username})` })), total: result.meta.total }
       }
-      const result = await apiList<AdminOrg>(`/admin/organizations${buildQuery({ q: targetSearch, page: 1, page_size: 20 })}`)
-      return result.data.map((org) => ({ id: org.id, name: org.name }))
+      const result = await apiList<AdminOrg>(`/admin/organizations${buildQuery({ q: targetQuery, page: pageParam, page_size: TARGET_PAGE_SIZE })}`)
+      return { items: result.data.map((org) => ({ id: org.id, name: org.name })), total: result.meta.total }
     },
-    enabled: open,
+    initialPageParam: 1,
+    getNextPageParam: (lastPage, allPages) =>
+      allPages.reduce((sum, page) => sum + page.items.length, 0) < lastPage.total ? allPages.length + 1 : undefined,
+    enabled: listOpen,
     staleTime: 30_000,
   })
+  const flatTargets = targets.data?.pages.flatMap((page) => page.items) ?? []
 
   const recharge = useMutation({
     mutationFn: () => {
-      const path = targetType === 'user' ? `/admin/users/${targetId}/recharge` : `/admin/organizations/${targetId}/recharge`
+      const path = targetType === 'user' ? `/admin/users/${selectedTarget?.id}/recharge` : `/admin/organizations/${selectedTarget?.id}/recharge`
       return api<{ balance_micros: number }>(path, {
         method: 'POST',
         body: {
@@ -144,7 +159,9 @@ export function AdminRechargesPage() {
   function openRecharge() {
     setTargetType('user')
     setTargetSearch('')
-    setTargetId(0)
+    setTargetQuery('')
+    setSelectedTarget(null)
+    setListOpen(false)
     setAmount('')
     setNote('')
     setVoucher(null)
@@ -154,7 +171,7 @@ export function AdminRechargesPage() {
 
   function submitRecharge() {
     const value = Number(amount)
-    if (!targetId) {
+    if (!selectedTarget) {
       setFormError(t('Choose a target'))
       return
     }
@@ -171,6 +188,16 @@ export function AdminRechargesPage() {
   }
 
   const rows = records.data?.data ?? []
+
+  // Load the next page when the dropdown is scrolled near its bottom.
+  function onTargetListScroll(event: UIEvent<HTMLDivElement>) {
+    const el = event.currentTarget
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 24) {
+      if (targets.hasNextPage && !targets.isFetchingNextPage) {
+        void targets.fetchNextPage()
+      }
+    }
+  }
 
   return (
     <div>
@@ -337,7 +364,8 @@ export function AdminRechargesPage() {
               onChange={(event) => {
                 setTargetType(event.target.value as OwnerType)
                 setTargetSearch('')
-                setTargetId(0)
+                setTargetQuery('')
+                setSelectedTarget(null)
                 setFormError('')
               }}
             >
@@ -347,30 +375,61 @@ export function AdminRechargesPage() {
           </Field>
 
           <Field
-            label={t('Target')}
+            label={targetType === 'user' ? t('User account') : t('Organization')}
             htmlFor="recharge-target"
-            hint={t('Type a name to narrow the list, then choose the wallet to credit.')}
+            hint={t('The first page is listed by default; scroll to the bottom to load more. Type a keyword to filter.')}
           >
-            <div className="space-y-2">
+            <div className="relative">
               <Input
-                value={targetSearch}
+                value={selectedTarget ? selectedTarget.name : targetSearch}
                 onChange={(event) => {
                   setTargetSearch(event.target.value)
-                  setTargetId(0)
+                  setSelectedTarget(null)
+                  setListOpen(true)
+                  setFormError('')
                 }}
+                onFocus={() => setListOpen(true)}
+                onBlur={() => setTimeout(() => setListOpen(false), 150)}
                 placeholder={targetType === 'user' ? t('Search by username or display name') : t('Search organizations')}
                 aria-label={targetType === 'user' ? t('Search by username or display name') : t('Search organizations')}
+                role="combobox"
+                aria-expanded={listOpen && !selectedTarget}
+                aria-controls="recharge-target-list"
+                autoComplete="off"
               />
-              <Select
-                id="recharge-target"
-                value={targetId}
-                onChange={(event) => setTargetId(Number(event.target.value))}
-              >
-                <option value={0}>{t('Choose a target')}</option>
-                {(targets.data ?? []).map((target) => (
-                  <option key={target.id} value={target.id}>{target.name}</option>
-                ))}
-              </Select>
+              {listOpen && !selectedTarget ? (
+                <div
+                  id="recharge-target-list"
+                  className="absolute inset-x-0 top-full z-10 mt-1 max-h-56 overflow-y-auto rounded-lg border bg-card shadow-sm"
+                  onScroll={onTargetListScroll}
+                >
+                  {targets.isFetching && flatTargets.length === 0 ? (
+                    <p className="px-3 py-2 text-xs text-muted-foreground">{t('Searching…')}</p>
+                  ) : flatTargets.length === 0 ? (
+                    <p className="px-3 py-2 text-xs text-muted-foreground">{t('No matches found')}</p>
+                  ) : (
+                    <>
+                      {flatTargets.map((target) => (
+                        <button
+                          key={target.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedTarget(target)
+                            setListOpen(false)
+                            setFormError('')
+                          }}
+                          className="block w-full px-3 py-2 text-left text-sm hover:bg-muted/60"
+                        >
+                          {target.name}
+                        </button>
+                      ))}
+                      {targets.isFetchingNextPage ? (
+                        <p className="px-3 py-2 text-xs text-muted-foreground">{t('Loading more…')}</p>
+                      ) : null}
+                    </>
+                  )}
+                </div>
+              ) : null}
             </div>
           </Field>
 

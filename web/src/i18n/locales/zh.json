@@ -1251,7 +1251,6 @@
   "Recharge target": "充值对象",
   "User wallet": "用户钱包",
   "Organization wallet": "组织钱包",
-  "Type a name to narrow the list, then choose the wallet to credit.": "输入名称筛选列表，然后选择要充值的钱包。",
   "Review every wallet top-up and adjustment, and credit user or organization wallets from one place.": "集中查看所有钱包充值与调整记录，并为用户或组织钱包充值。",
   "Every recharge is kept with its amount, balance after the change, note and payment voucher.": "每笔充值都会记录金额、变动后余额、备注和支付凭证。",
   "Recharges appear here after you credit a user or organization wallet.": "为用户或组织钱包充值后，记录会显示在这里。",
@@ -2365,5 +2364,10 @@
   "Leave empty for no limit (unlimited); enter 0 for no allowance (calls are blocked).": "留空表示不设上限（无限制）；填 0 表示无额度（禁止调用）。",
   "Empty means unlimited": "留空表示无限制",
   "No allowance is assigned to you in this organization. An administrator must set a daily or monthly quota before calls are allowed.": "该组织尚未为你分配额度。管理员设置每日或每月额度后才能调用。",
-  "Wallet quota": "钱包额度"
+  "Wallet quota": "钱包额度",
+  "User account": "用户账号",
+  "Searching…": "搜索中…",
+  "No matches found": "没有匹配的结果",
+  "The first page is listed by default; scroll to the bottom to load more. Type a keyword to filter.": "默认展示第一页，下拉到底部自动加载更多；也可输入关键词搜索过滤。",
+  "Loading more…": "加载中…"
 }
