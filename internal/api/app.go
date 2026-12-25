@@ -58,6 +58,9 @@ func New(cfg config.Config, db *gorm.DB, logStores ...*logstore.Store) *App {
 	admin.SetUnitCache(unitCache)
 	llm.SetUnitCache(unitCache)
 	llm.SetTrafficLimitCache(cache.NewTrafficLimitCache(cfg.RedisAddr))
+	// Overview chart buckets are cut in the configured display timezone so a
+	// UTC database still groups calls by the days the users live in.
+	llm.SetTimezone(cfg.Timezone)
 	var limiter common.RateLimiter = NewRateLimiter()
 	if redisLimiter := cache.NewRedisRateLimiter(cfg.RedisAddr); redisLimiter != nil {
 		limiter = redisLimiter

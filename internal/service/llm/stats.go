@@ -195,7 +195,7 @@ type OrgUsageOverviewView struct {
 	Members          []MemberUsageView `json:"members"`
 }
 
-func usageWindow(raw string) (string, time.Time, int, error) {
+func (s *Service) usageWindow(raw string) (string, time.Time, int, error) {
 	window := strings.TrimSpace(raw)
 	if window == "" {
 		window = defaultOverviewWindow
@@ -211,8 +211,8 @@ func usageWindow(raw string) (string, time.Time, int, error) {
 	default:
 		return "", time.Time{}, 0, common.NewError(400, "invalid_window", "Overview window must be 7d, 30d or 90d")
 	}
-	now := time.Now().UTC()
-	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -(days - 1))
+	now := time.Now().In(s.tz)
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, s.tz).AddDate(0, 0, -(days - 1))
 	return window, start, days, nil
 }
 
@@ -313,7 +313,7 @@ func (s *Service) PersonalOverview(actor *model.User, window string) (*OverviewV
 	if actor.IsStaff() {
 		return nil, common.ErrAdminPersonal
 	}
-	label, start, days, err := usageWindow(window)
+	label, start, days, err := s.usageWindow(window)
 	if err != nil {
 		return nil, err
 	}
@@ -354,7 +354,7 @@ func (s *Service) PersonalOverviewRange(actor *model.User, from, to, granularity
 // buildScopedOverviewRange aggregates a scoped usage query over a custom range
 // or, when both endpoints are empty, across every record visible in the scope.
 func (s *Service) buildScopedOverviewRange(scope *gorm.DB, from, to, granularity string) (*OverviewView, error) {
-	dateRange, err := parseOverviewRange(from, to)
+	dateRange, err := s.parseOverviewRange(from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +363,7 @@ func (s *Service) buildScopedOverviewRange(scope *gorm.DB, from, to, granularity
 	startLabel := dateRange.startLabel
 	endLabel := dateRange.endLabel
 	if dateRange.allTime {
-		start, endExclusive, err = overviewAllTimeBounds(scope)
+		start, endExclusive, err = s.overviewAllTimeBounds(scope)
 		if err != nil {
 			return nil, err
 		}
@@ -372,12 +372,12 @@ func (s *Service) buildScopedOverviewRange(scope *gorm.DB, from, to, granularity
 	if err != nil {
 		return nil, err
 	}
-	if countOverviewBuckets(start, endExclusive, resolvedGranularity) > maxOverviewBuckets {
+	if s.countOverviewBuckets(start, endExclusive, resolvedGranularity) > maxOverviewBuckets {
 		return nil, invalidOverviewGranularityError()
 	}
 	if dateRange.allTime {
-		startLabel = overviewRangeBoundLabel(start, resolvedGranularity)
-		endLabel = overviewRangeBoundLabel(endExclusive.Add(-time.Second), resolvedGranularity)
+		startLabel = s.overviewRangeBoundLabel(start, resolvedGranularity)
+		endLabel = s.overviewRangeBoundLabel(endExclusive.Add(-time.Second), resolvedGranularity)
 	}
 	query := scope.Where("created_at < ?", endExclusive)
 	overview, err := s.buildOverviewSeries(query, "custom", start, endExclusive, resolvedGranularity)
@@ -396,7 +396,7 @@ func (s *Service) OrgOverview(userID, orgID int64, window string) (*OverviewView
 	if err != nil {
 		return nil, err
 	}
-	label, start, days, err := usageWindow(window)
+	label, start, days, err := s.usageWindow(window)
 	if err != nil {
 		return nil, err
 	}
@@ -429,7 +429,7 @@ func (s *Service) OrgOverviewRange(userID, orgID int64, from, to, granularity st
 		return nil, err
 	}
 	scope := s.orgOverviewUsageQuery(orgID, userID, member, unitIDs, unitScoped)
-	dateRange, err := parseOverviewRange(from, to)
+	dateRange, err := s.parseOverviewRange(from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -438,7 +438,7 @@ func (s *Service) OrgOverviewRange(userID, orgID int64, from, to, granularity st
 	startLabel := dateRange.startLabel
 	endLabel := dateRange.endLabel
 	if dateRange.allTime {
-		start, endExclusive, err = overviewAllTimeBounds(scope)
+		start, endExclusive, err = s.overviewAllTimeBounds(scope)
 		if err != nil {
 			return nil, err
 		}
@@ -447,12 +447,12 @@ func (s *Service) OrgOverviewRange(userID, orgID int64, from, to, granularity st
 	if err != nil {
 		return nil, err
 	}
-	if countOverviewBuckets(start, endExclusive, resolvedGranularity) > maxOverviewBuckets {
+	if s.countOverviewBuckets(start, endExclusive, resolvedGranularity) > maxOverviewBuckets {
 		return nil, invalidOverviewGranularityError()
 	}
 	if dateRange.allTime {
-		startLabel = overviewRangeBoundLabel(start, resolvedGranularity)
-		endLabel = overviewRangeBoundLabel(endExclusive.Add(-time.Second), resolvedGranularity)
+		startLabel = s.overviewRangeBoundLabel(start, resolvedGranularity)
+		endLabel = s.overviewRangeBoundLabel(endExclusive.Add(-time.Second), resolvedGranularity)
 	}
 	query := scope.Where("created_at < ?", endExclusive)
 	overview, err := s.buildOverviewSeries(query, "custom", start, endExclusive, resolvedGranularity)
@@ -530,7 +530,7 @@ func (s *Service) OrgMemberOverview(userID, orgID int64, window string) (*Overvi
 	if err != nil {
 		return nil, err
 	}
-	label, start, days, err := usageWindow(window)
+	label, start, days, err := s.usageWindow(window)
 	if err != nil {
 		return nil, err
 	}
@@ -577,7 +577,7 @@ func (s *Service) OrgUsageOverview(userID, orgID int64, window string) (*OrgUsag
 	if err != nil {
 		return nil, err
 	}
-	label, start, days, err := usageWindow(window)
+	label, start, days, err := s.usageWindow(window)
 	if err != nil {
 		return nil, err
 	}
@@ -694,7 +694,7 @@ func (s *Service) AdminOverview(actor *model.User, window string) (*OverviewView
 	if actor == nil || !actor.IsStaff() {
 		return nil, common.ErrForbidden
 	}
-	label, start, days, err := usageWindow(window)
+	label, start, days, err := s.usageWindow(window)
 	if err != nil {
 		return nil, err
 	}
@@ -761,7 +761,7 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, window string, start, endE
 			COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
 			COALESCE(SUM(cost_micros), 0) AS cost_micros,
 			COALESCE(SUM(charged_micros), 0) AS charged_micros,
-			COALESCE(AVG(latency_millis), 0) AS avg_latency_millis`, overviewBucketSQL(granularity, s.isClickHouseLogs()))).
+			COALESCE(AVG(latency_millis), 0) AS avg_latency_millis`, s.overviewBucketSQL(granularity, s.isClickHouseLogs()))).
 		Where("created_at >= ?", start).
 		Group("bucket").
 		Order("bucket ASC").
@@ -787,8 +787,8 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, window string, start, endE
 		overview.ChargedMicros += point.ChargedMicros
 	}
 	overview.Series = make([]UsagePoint, 0)
-	for bucket := truncateOverviewTime(start, granularity); bucket.Before(endExclusive); bucket = nextOverviewBucket(bucket, granularity) {
-		label := overviewBucketLabel(bucket, granularity)
+	for bucket := s.truncateOverviewTime(start, granularity); bucket.Before(endExclusive); bucket = nextOverviewBucket(bucket, granularity) {
+		label := s.overviewBucketLabel(bucket, granularity)
 		if point, ok := byBucket[label]; ok {
 			overview.Series = append(overview.Series, point)
 		} else {

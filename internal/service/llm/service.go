@@ -336,6 +336,10 @@ type Service struct {
 	// code stays independent of this service's state.
 	relayText  *relaytext.Service
 	relayImage *relayimage.Service
+	// tz is the display timezone for the overview charts: call-log buckets are
+	// cut and labeled in this zone. It defaults to UTC and the HTTP layer
+	// injects the configured zone at startup.
+	tz *time.Location
 	// limiter holds every rate-limit window (personal, tenant, member, API key
 	// and channel-model). It is an interface so Redis can replace the in-memory
 	// store later without touching the call path.
@@ -373,6 +377,7 @@ func New(db *gorm.DB, audit *common.AuditService, orgs *orgpkg.Service, settings
 		usdToCNY:     usdToCNY,
 		probeQueue:   make(chan int64, 128),
 		limiter:      common.NewMemoryLimiter(),
+		tz:           time.UTC,
 	}
 	s.relayText = relaytext.New(relaytext.Deps{
 		Client:        s.client,
@@ -417,6 +422,14 @@ func (s *Service) SetUnitCache(unitCache *cache.MemberUnitCache) {
 // SetTrafficLimitCache injects the shared RPM/TPM override cache.
 func (s *Service) SetTrafficLimitCache(limitCache *cache.TrafficLimitCache) {
 	s.limitCache = limitCache
+}
+
+// SetTimezone injects the display timezone used to cut the overview chart
+// buckets. A nil location keeps the current one.
+func (s *Service) SetTimezone(loc *time.Location) {
+	if loc != nil {
+		s.tz = loc
+	}
 }
 
 // decryptChannelKey opens the stored channel credential. A missing box means

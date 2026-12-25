@@ -81,7 +81,7 @@ func (s *Service) AdminOverviewRange(actor *model.User, from, to, granularity st
 		return nil, common.ErrForbidden
 	}
 	base := s.logQuery()
-	dateRange, err := parseOverviewRange(from, to)
+	dateRange, err := s.parseOverviewRange(from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +90,7 @@ func (s *Service) AdminOverviewRange(actor *model.User, from, to, granularity st
 	startLabel := dateRange.startLabel
 	endLabel := dateRange.endLabel
 	if dateRange.allTime {
-		start, endExclusive, err = overviewAllTimeBounds(base)
+		start, endExclusive, err = s.overviewAllTimeBounds(base)
 		if err != nil {
 			return nil, err
 		}
@@ -99,12 +99,12 @@ func (s *Service) AdminOverviewRange(actor *model.User, from, to, granularity st
 	if err != nil {
 		return nil, err
 	}
-	if countOverviewBuckets(start, endExclusive, resolvedGranularity) > maxOverviewBuckets {
+	if s.countOverviewBuckets(start, endExclusive, resolvedGranularity) > maxOverviewBuckets {
 		return nil, invalidOverviewGranularityError()
 	}
 	if dateRange.allTime {
-		startLabel = overviewRangeBoundLabel(start, resolvedGranularity)
-		endLabel = overviewRangeBoundLabel(endExclusive.Add(-time.Second), resolvedGranularity)
+		startLabel = s.overviewRangeBoundLabel(start, resolvedGranularity)
+		endLabel = s.overviewRangeBoundLabel(endExclusive.Add(-time.Second), resolvedGranularity)
 	}
 
 	scoped := base.Where("created_at < ?", endExclusive)
@@ -253,7 +253,7 @@ func (s *Service) fillProbeLatencyRanks(start, endExclusive time.Time, overview 
 	return nil
 }
 
-func parseOverviewRange(from, to string) (overviewRange, error) {
+func (s *Service) parseOverviewRange(from, to string) (overviewRange, error) {
 	fromText := strings.TrimSpace(from)
 	toText := strings.TrimSpace(to)
 	if fromText == "" && toText == "" {
@@ -262,10 +262,10 @@ func parseOverviewRange(from, to string) (overviewRange, error) {
 	if fromText == "" || toText == "" {
 		return overviewRange{}, invalidOverviewRangeError()
 	}
-	if startDate, err := time.Parse(overviewDateLayout, fromText); err == nil {
-		if endDate, err := time.Parse(overviewDateLayout, toText); err == nil {
-			start := time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 0, 0, 0, 0, time.UTC)
-			end := time.Date(endDate.Year(), endDate.Month(), endDate.Day(), 0, 0, 0, 0, time.UTC)
+	if startDate, err := time.ParseInLocation(overviewDateLayout, fromText, s.tz); err == nil {
+		if endDate, err := time.ParseInLocation(overviewDateLayout, toText, s.tz); err == nil {
+			start := time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 0, 0, 0, 0, s.tz)
+			end := time.Date(endDate.Year(), endDate.Month(), endDate.Day(), 0, 0, 0, 0, s.tz)
 			if end.Before(start) {
 				return overviewRange{}, invalidOverviewRangeError()
 			}
@@ -281,11 +281,11 @@ func parseOverviewRange(from, to string) (overviewRange, error) {
 			}, nil
 		}
 	}
-	start, startHasTime, err := parseOverviewInstant(fromText)
+	start, startHasTime, err := s.parseOverviewInstant(fromText)
 	if err != nil {
 		return overviewRange{}, invalidOverviewRangeError()
 	}
-	end, endHasTime, err := parseOverviewInstant(toText)
+	end, endHasTime, err := s.parseOverviewInstant(toText)
 	if err != nil {
 		return overviewRange{}, invalidOverviewRangeError()
 	}
@@ -310,8 +310,9 @@ func parseOverviewRange(from, to string) (overviewRange, error) {
 
 // overviewAllTimeBounds derives the inclusive bounds for an unfiltered range
 // from the records visible in the scoped query. A scope with no records gets
-// the current UTC day so the trend chart still renders a stable axis.
-func overviewAllTimeBounds(base *gorm.DB) (time.Time, time.Time, error) {
+// the current day in the display timezone so the trend chart still renders a
+// stable axis.
+func (s *Service) overviewAllTimeBounds(base *gorm.DB) (time.Time, time.Time, error) {
 	var bounds struct {
 		Total int64
 		MinAt sql.NullTime
@@ -325,24 +326,24 @@ func overviewAllTimeBounds(base *gorm.DB) (time.Time, time.Time, error) {
 	// ClickHouse returns the column default (1970) for MIN over an empty table
 	// instead of NULL, so the row count decides whether bounds are real.
 	if bounds.Total > 0 && bounds.MinAt.Valid && bounds.MaxAt.Valid {
-		start := bounds.MinAt.Time.UTC()
-		endExclusive := bounds.MaxAt.Time.UTC().Add(time.Second)
+		start := bounds.MinAt.Time.In(s.tz)
+		endExclusive := bounds.MaxAt.Time.In(s.tz).Add(time.Second)
 		return start, endExclusive, nil
 	}
-	now := time.Now().UTC()
-	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	now := time.Now().In(s.tz)
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, s.tz)
 	return start, start.AddDate(0, 0, 1), nil
 }
 
-func overviewRangeBoundLabel(value time.Time, granularity string) string {
-	value = value.UTC()
+func (s *Service) overviewRangeBoundLabel(value time.Time, granularity string) string {
+	value = value.In(s.tz)
 	if granularity == overviewGranularityMinute || granularity == overviewGranularityHour {
 		return value.Format(overviewMinuteLayout)
 	}
 	return value.Format(overviewDateLayout)
 }
 
-func parseOverviewInstant(value string) (time.Time, bool, error) {
+func (s *Service) parseOverviewInstant(value string) (time.Time, bool, error) {
 	layouts := []struct {
 		layout  string
 		hasTime bool
@@ -355,9 +356,9 @@ func parseOverviewInstant(value string) (time.Time, bool, error) {
 		{overviewDateLayout, false},
 	}
 	for _, candidate := range layouts {
-		parsed, err := time.Parse(candidate.layout, value)
+		parsed, err := time.ParseInLocation(candidate.layout, value, s.tz)
 		if err == nil {
-			return parsed.UTC(), candidate.hasTime, nil
+			return parsed.In(s.tz), candidate.hasTime, nil
 		}
 	}
 	return time.Time{}, false, invalidOverviewRangeError()
@@ -402,50 +403,52 @@ func defaultOverviewGranularity(duration time.Duration) string {
 	}
 }
 
-func overviewBucketSQL(granularity string, clickhouse bool) string {
+func (s *Service) overviewBucketSQL(granularity string, clickhouse bool) string {
+	zone := s.tz.String()
 	if clickhouse {
-		// ClickHouse formatDateTime formats in the column's timezone; the UTC
-		// argument pins buckets to UTC just like the PostgreSQL expression.
+		// ClickHouse formatDateTime formats in the column's timezone; the zone
+		// argument pins buckets to the display timezone just like the
+		// PostgreSQL expression.
 		switch granularity {
 		case overviewGranularityMinute:
-			return "formatDateTime(created_at, '%Y-%m-%d %H:%i', 'UTC')"
+			return fmt.Sprintf("formatDateTime(created_at, '%%Y-%%m-%%d %%H:%%i', '%s')", zone)
 		case overviewGranularityHour:
-			return "formatDateTime(created_at, '%Y-%m-%d %H:00', 'UTC')"
+			return fmt.Sprintf("formatDateTime(created_at, '%%Y-%%m-%%d %%H:00', '%s')", zone)
 		case overviewGranularityMonth:
-			return "formatDateTime(created_at, '%Y-%m', 'UTC')"
+			return fmt.Sprintf("formatDateTime(created_at, '%%Y-%%m', '%s')", zone)
 		case overviewGranularityYear:
-			return "formatDateTime(created_at, '%Y', 'UTC')"
+			return fmt.Sprintf("formatDateTime(created_at, '%%Y', '%s')", zone)
 		default:
-			return "formatDateTime(created_at, '%Y-%m-%d', 'UTC')"
+			return fmt.Sprintf("formatDateTime(created_at, '%%Y-%%m-%%d', '%s')", zone)
 		}
 	}
 	switch granularity {
 	case overviewGranularityMinute:
-		return "TO_CHAR(date_trunc('minute', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD HH24:MI')"
+		return fmt.Sprintf("TO_CHAR(date_trunc('minute', created_at AT TIME ZONE '%s'), 'YYYY-MM-DD HH24:MI')", zone)
 	case overviewGranularityHour:
-		return "TO_CHAR(date_trunc('hour', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD HH24') || ':00'"
+		return fmt.Sprintf("TO_CHAR(date_trunc('hour', created_at AT TIME ZONE '%s'), 'YYYY-MM-DD HH24') || ':00'", zone)
 	case overviewGranularityMonth:
-		return "TO_CHAR(date_trunc('month', created_at AT TIME ZONE 'UTC'), 'YYYY-MM')"
+		return fmt.Sprintf("TO_CHAR(date_trunc('month', created_at AT TIME ZONE '%s'), 'YYYY-MM')", zone)
 	case overviewGranularityYear:
-		return "TO_CHAR(date_trunc('year', created_at AT TIME ZONE 'UTC'), 'YYYY')"
+		return fmt.Sprintf("TO_CHAR(date_trunc('year', created_at AT TIME ZONE '%s'), 'YYYY')", zone)
 	default:
-		return "TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')"
+		return fmt.Sprintf("TO_CHAR(created_at AT TIME ZONE '%s', 'YYYY-MM-DD')", zone)
 	}
 }
 
-func truncateOverviewTime(value time.Time, granularity string) time.Time {
-	value = value.UTC()
+func (s *Service) truncateOverviewTime(value time.Time, granularity string) time.Time {
+	value = value.In(s.tz)
 	switch granularity {
 	case overviewGranularityMinute:
-		return time.Date(value.Year(), value.Month(), value.Day(), value.Hour(), value.Minute(), 0, 0, time.UTC)
+		return time.Date(value.Year(), value.Month(), value.Day(), value.Hour(), value.Minute(), 0, 0, s.tz)
 	case overviewGranularityHour:
-		return time.Date(value.Year(), value.Month(), value.Day(), value.Hour(), 0, 0, 0, time.UTC)
+		return time.Date(value.Year(), value.Month(), value.Day(), value.Hour(), 0, 0, 0, s.tz)
 	case overviewGranularityMonth:
-		return time.Date(value.Year(), value.Month(), 1, 0, 0, 0, 0, time.UTC)
+		return time.Date(value.Year(), value.Month(), 1, 0, 0, 0, 0, s.tz)
 	case overviewGranularityYear:
-		return time.Date(value.Year(), 1, 1, 0, 0, 0, 0, time.UTC)
+		return time.Date(value.Year(), 1, 1, 0, 0, 0, 0, s.tz)
 	default:
-		return time.Date(value.Year(), value.Month(), value.Day(), 0, 0, 0, 0, time.UTC)
+		return time.Date(value.Year(), value.Month(), value.Day(), 0, 0, 0, 0, s.tz)
 	}
 }
 
@@ -464,8 +467,8 @@ func nextOverviewBucket(value time.Time, granularity string) time.Time {
 	}
 }
 
-func overviewBucketLabel(value time.Time, granularity string) string {
-	value = value.UTC()
+func (s *Service) overviewBucketLabel(value time.Time, granularity string) string {
+	value = value.In(s.tz)
 	switch granularity {
 	case overviewGranularityMinute:
 		return value.Format("2006-01-02 15:04")
@@ -480,9 +483,9 @@ func overviewBucketLabel(value time.Time, granularity string) string {
 	}
 }
 
-func countOverviewBuckets(start, endExclusive time.Time, granularity string) int {
+func (s *Service) countOverviewBuckets(start, endExclusive time.Time, granularity string) int {
 	count := 0
-	for bucket := truncateOverviewTime(start, granularity); bucket.Before(endExclusive); bucket = nextOverviewBucket(bucket, granularity) {
+	for bucket := s.truncateOverviewTime(start, granularity); bucket.Before(endExclusive); bucket = nextOverviewBucket(bucket, granularity) {
 		count++
 		if count > maxOverviewBuckets {
 			break

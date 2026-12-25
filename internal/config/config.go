@@ -60,6 +60,10 @@ type Config struct {
 	// absent, the server generates and stores a keypair in the settings table.
 	LicensePublicKey  string
 	LicensePrivateKey string
+	// Timezone is the display timezone for overview charts and range parsing.
+	// Call-log buckets are cut in this zone so a UTC database still shows
+	// day boundaries where the users are.
+	Timezone *time.Location
 }
 
 func Load() (Config, error) {
@@ -160,6 +164,12 @@ func Load() (Config, error) {
 
 	cfg.LicensePublicKey = strings.TrimSpace(os.Getenv("ORG_PORTAL_LICENSE_PUBLIC_KEY"))
 	cfg.LicensePrivateKey = strings.TrimSpace(os.Getenv("ORG_PORTAL_LICENSE_PRIVATE_KEY"))
+
+	timezone, err := time.LoadLocation(strings.TrimSpace(env("ORG_PORTAL_TIMEZONE", "Asia/Shanghai")))
+	if err != nil {
+		return Config{}, fmt.Errorf("ORG_PORTAL_TIMEZONE: %w", err)
+	}
+	cfg.Timezone = timezone
 
 	return cfg, nil
 }
