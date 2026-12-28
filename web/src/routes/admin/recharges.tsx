@@ -30,15 +30,16 @@ type OwnerType = 'user' | 'org'
 type KindTone = 'success' | 'warning' | 'accent' | 'neutral'
 type RechargeTarget = { id: number; name: string }
 
-function kindLabel(kind: string, t: (key: string) => string) {
-  switch (kind) {
-    case 'topup':
-      return t('Self-service recharge')
-    case 'admin_topup':
-      return t('Admin recharge')
-    default:
-      return kind
+// recordKindLabel refines self-service top-ups into their payment channel;
+// admin recharges keep their own label.
+function recordKindLabel(record: { kind: string; channel?: string }, t: (key: string) => string) {
+  if (record.kind === 'topup') {
+    if (record.channel === 'alipay') return t('Alipay')
+    if (record.channel === 'wechat') return t('WeChat Pay')
+    return t('Self-service recharge')
   }
+  if (record.kind === 'admin_topup') return t('Admin recharge')
+  return record.kind
 }
 
 function kindTone(kind: string): KindTone {
@@ -298,7 +299,7 @@ export function AdminRechargesPage() {
                       </p>
                     </td>
                     <td className="px-5 py-3">
-                      <Badge tone={kindTone(record.kind)}>{kindLabel(record.kind, t)}</Badge>
+                      <Badge tone={kindTone(record.kind)}>{recordKindLabel(record, t)}</Badge>
                     </td>
                     <td className={cn('px-5 py-3 font-medium tabular-nums', record.amount_micros < 0 ? 'text-danger' : 'text-emerald-600 dark:text-emerald-400')}>
                       {record.amount_micros > 0 ? '+' : ''}

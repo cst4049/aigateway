@@ -6,9 +6,10 @@ import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/queries'
 import { formatMicros, yuanToMicros } from '@/lib/format'
 import { notifyError, notifySuccess } from '@/lib/notify'
-import type { MemberQuota, OrgQuota } from '@/lib/types'
+import type { MemberQuota, OrgQuota, RechargeRecord } from '@/lib/types'
 import { Badge, Button, Card, CardBody, CardHeader, EmptyState, Field, Input, Modal, PageHeader, Spinner } from '@/components/ui'
 import { RechargeModal } from '@/components/llm/recharge-modal'
+import { RechargeRecordsTable } from '@/components/llm/recharge-records'
 import { cn } from '@/lib/utils'
 import { orgRoleLabel } from '@/lib/roles'
 import { useOrg } from './layout'
@@ -214,7 +215,30 @@ function WalletQuotaTab(props: { data: OrgQuota; canManage: boolean }) {
       </Card>
 
       {props.canManage ? <RechargeCard balance={data.balance_micros} orgId={data.organization_id} /> : null}
+
+      <div className="lg:col-span-2">
+        <OrgRechargeRecords orgId={data.organization_id} />
+      </div>
     </div>
+  )
+}
+
+// OrgRechargeRecords lists the organization wallet's recharge history with the
+// same columns as the administrator recharge management. Every member of the
+// organization may read it; placing recharges stays an administrator action.
+function OrgRechargeRecords(props: { orgId: number }) {
+  const { t } = useTranslation()
+  const records = useQuery({
+    queryKey: ['org', 'recharges', props.orgId],
+    queryFn: () => api<RechargeRecord[]>(`/orgs/${props.orgId}/wallet/recharges`),
+  })
+  return (
+    <Card>
+      <CardHeader title={t('Recharge records')} description={t('The latest completed recharges of the organization wallet. Unpaid orders are not kept.')} />
+      <CardBody className="p-0">
+        <RechargeRecordsTable records={records.data ?? []} isPending={records.isPending} />
+      </CardBody>
+    </Card>
   )
 }
 
@@ -352,7 +376,7 @@ function RechargeCard(props: { balance: number; orgId: number }) {
           open={recharging}
           onClose={() => setRecharging(false)}
           apiBase={`/orgs/${props.orgId}`}
-          invalidateKeys={[queryKeys.orgQuota(props.orgId), ['admin', 'orgs']]}
+          invalidateKeys={[queryKeys.orgQuota(props.orgId), ['org', 'recharges', props.orgId], ['admin', 'orgs']]}
         />
       </CardBody>
     </Card>

@@ -72,12 +72,17 @@ export function RechargeModal(props: {
     queryFn: () => api<RechargeOrder>(`${props.apiBase}/wallet/recharge/${order?.payment_no ?? ''}`),
   })
 
+  // The success side effects must run once per order: the poll can deliver
+  // the paid state several times and the invalidate keys array gets a new
+  // identity on every parent render, both of which re-run this effect.
+  const notifiedRef = useRef<string | null>(null)
   useEffect(() => {
     if (!status.data || status.data.status === 'pending') {
       return
     }
     setOrder(status.data)
-    if (status.data.status === 'paid') {
+    if (status.data.status === 'paid' && notifiedRef.current !== status.data.payment_no) {
+      notifiedRef.current = status.data.payment_no
       notifySuccess(t('Payment received. The balance has been credited.'))
       for (const key of props.invalidateKeys) {
         void queryClient.invalidateQueries({ queryKey: key })

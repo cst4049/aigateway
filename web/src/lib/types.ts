@@ -903,10 +903,24 @@ export interface WalletRecord {
   amount_micros: number
   balance_after_micros: number
   kind: string
+  channel?: string
   note: string
   voucher_name?: string
   has_voucher: boolean
   created_by: number
+  created_at: string
+}
+
+// RechargeRecord is the owner-facing view of one wallet top-up, sharing the
+// administrator recharge table's fields without the wallet owner columns.
+export interface RechargeRecord {
+  id: number
+  kind: string
+  channel?: string
+  amount_micros: number
+  balance_after_micros: number
+  note: string
+  created_by_name?: string
   created_at: string
 }
 

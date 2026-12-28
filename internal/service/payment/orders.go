@@ -231,11 +231,46 @@ func (s *Service) refreshPendingOrder(order *model.PaymentOrder) {
 	}
 }
 
-// ListRecharges returns the latest PAID recharge orders of one wallet, newest
-// first. Unpaid attempts are not history: expired ones are removed lazily on
-// the way through, so cancelled recharges never reach the records.
-func (s *Service) ListRecharges(actor *model.User, ownerType string, ownerID int64, limit int) ([]RechargeOrderView, error) {
-	if err := s.authorizeRechargeWallet(actor, ownerType, ownerID); err != nil {
+// RechargeRecordView is one entry of the owner-facing recharge history,
+// sharing the administrator recharge table's fields. Self-service top-ups
+// name their channel; admin top-ups leave it empty.
+type RechargeRecordView struct {
+	ID                 int64     `json:"id"`
+	Kind               string    `json:"kind"`
+	Channel            string    `json:"channel,omitempty"`
+	AmountMicros       int64     `json:"amount_micros"`
+	BalanceAfterMicros int64     `json:"balance_after_micros"`
+	Note               string    `json:"note"`
+	CreatedByName      string    `json:"created_by_name,omitempty"`
+	CreatedAt          time.Time `json:"created_at"`
+}
+
+// authorizeViewWallet checks the caller may read a wallet's recharge history:
+// a personal wallet is visible to its owner, an organization wallet to every
+// member. Moving money keeps the stricter authorizeRechargeWallet rules.
+func (s *Service) authorizeViewWallet(actor *model.User, ownerType string, ownerID int64) error {
+	if actor == nil {
+		return common.ErrForbidden
+	}
+	switch ownerType {
+	case model.WalletOwnerUser:
+		if actor.ID != ownerID {
+			return common.ErrForbidden
+		}
+		return nil
+	case model.WalletOwnerOrg:
+		_, _, err := s.orgs.Access(actor.ID, ownerID)
+		return err
+	default:
+		return common.ErrNotFound
+	}
+}
+
+// ListRecharges returns the latest PAID recharge records of one wallet,
+// newest first. Unpaid attempts are not history: expired ones are removed
+// lazily on the way through, so cancelled recharges never reach the records.
+func (s *Service) ListRecharges(actor *model.User, ownerType string, ownerID int64, limit int) ([]RechargeRecordView, error) {
+	if err := s.authorizeViewWallet(actor, ownerType, ownerID); err != nil {
 		return nil, err
 	}
 	if err := s.closeExpiredOrders(); err != nil {
@@ -244,17 +279,55 @@ func (s *Service) ListRecharges(actor *model.User, ownerType string, ownerID int
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	var orders []model.PaymentOrder
-	if err := s.db.Where("owner_type = ? AND owner_id = ? AND status = ?", ownerType, ownerID, model.PaymentStatusPaid).
-		Order("id DESC").Limit(limit).Find(&orders).Error; err != nil {
+	var rows []model.WalletTransaction
+	if err := s.db.Where("owner_type = ? AND owner_id = ? AND kind IN ?", ownerType, ownerID,
+		[]string{model.WalletKindTopup, model.WalletKindAdminTopup}).
+		Order("id DESC").Limit(limit).Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	view := make([]RechargeOrderView, 0, len(orders))
-	for _, order := range orders {
-		view = append(view, RechargeOrderView{
-			PaymentNo: order.PaymentNo, Channel: order.Channel, OwnerType: order.OwnerType, OwnerID: order.OwnerID,
-			AmountMicros: order.AmountMicros, Status: order.Status,
-			TradeNo: order.TradeNo, PaidAt: order.PaidAt, ExpiresAt: order.ExpiresAt, CreatedAt: order.CreatedAt,
+	// Self-service notes carry the payment number; it names the channel.
+	orderNos := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row.Kind == model.WalletKindTopup && row.Note != "" {
+			orderNos = append(orderNos, row.Note)
+		}
+	}
+	channels := map[string]string{}
+	if len(orderNos) > 0 {
+		var orders []model.PaymentOrder
+		if err := s.db.Select("payment_no", "channel").
+			Where("payment_no IN ?", orderNos).Find(&orders).Error; err != nil {
+			return nil, err
+		}
+		for _, order := range orders {
+			channels[order.PaymentNo] = order.Channel
+		}
+	}
+	creatorIDs := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		creatorIDs = append(creatorIDs, row.CreatedBy)
+	}
+	var creators []model.User
+	if len(creatorIDs) > 0 {
+		if err := s.db.Select("id", "username", "display_name").
+			Where("id IN ?", creatorIDs).Find(&creators).Error; err != nil {
+			return nil, err
+		}
+	}
+	names := make(map[int64]string, len(creators))
+	for _, creator := range creators {
+		name := creator.DisplayName
+		if name == "" {
+			name = creator.Username
+		}
+		names[creator.ID] = name
+	}
+	view := make([]RechargeRecordView, 0, len(rows))
+	for _, row := range rows {
+		view = append(view, RechargeRecordView{
+			ID: row.ID, Kind: row.Kind, Channel: channels[row.Note],
+			AmountMicros: row.AmountMicros, BalanceAfterMicros: row.BalanceAfterMicros,
+			Note: row.Note, CreatedByName: names[row.CreatedBy], CreatedAt: row.CreatedAt,
 		})
 	}
 	return view, nil

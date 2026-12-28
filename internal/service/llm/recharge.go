@@ -28,17 +28,48 @@ type RechargeInput struct {
 
 // WalletRecordView is one wallet transaction shown in the recharge history.
 type WalletRecordView struct {
-	ID                 int64     `json:"id"`
-	OwnerType          string    `json:"owner_type"`
-	OwnerID            int64     `json:"owner_id"`
-	AmountMicros       int64     `json:"amount_micros"`
-	BalanceAfterMicros int64     `json:"balance_after_micros"`
-	Kind               string    `json:"kind"`
-	Note               string    `json:"note"`
-	VoucherName        string    `json:"voucher_name,omitempty"`
-	HasVoucher         bool      `json:"has_voucher"`
-	CreatedBy          int64     `json:"created_by"`
-	CreatedAt          time.Time `json:"created_at"`
+	ID                 int64  `json:"id"`
+	OwnerType          string `json:"owner_type"`
+	OwnerID            int64  `json:"owner_id"`
+	AmountMicros       int64  `json:"amount_micros"`
+	BalanceAfterMicros int64  `json:"balance_after_micros"`
+	Kind               string `json:"kind"`
+	// Channel names the payment channel of a self-service top-up: wechat or
+	// alipay. Admin recharges leave it empty.
+	Channel     string    `json:"channel,omitempty"`
+	Note        string    `json:"note"`
+	VoucherName string    `json:"voucher_name,omitempty"`
+	HasVoucher  bool      `json:"has_voucher"`
+	CreatedBy   int64     `json:"created_by"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// attachChannels fills the payment channel of self-service top-ups, whose
+// notes carry the payment order number. Rows of other kinds are untouched.
+func attachChannels(db *gorm.DB, records []WalletRecordView) {
+	orderNos := make([]string, 0, len(records))
+	for _, record := range records {
+		if record.Kind == model.WalletKindTopup && record.Note != "" {
+			orderNos = append(orderNos, record.Note)
+		}
+	}
+	if len(orderNos) == 0 {
+		return
+	}
+	var orders []model.PaymentOrder
+	if err := db.Select("payment_no", "channel").
+		Where("payment_no IN ?", orderNos).Find(&orders).Error; err != nil {
+		return
+	}
+	channels := make(map[string]string, len(orders))
+	for _, order := range orders {
+		channels[order.PaymentNo] = order.Channel
+	}
+	for i := range records {
+		if records[i].Kind == model.WalletKindTopup {
+			records[i].Channel = channels[records[i].Note]
+		}
+	}
 }
 
 type voucherPayload struct {
@@ -226,6 +257,7 @@ func (s *Service) ListWalletRecords(actor *model.User, ownerType string, ownerID
 			HasVoucher: item.HasVoucher, CreatedBy: item.CreatedBy, CreatedAt: item.CreatedAt,
 		})
 	}
+	attachChannels(s.db, views)
 	return views, nil
 }
 
@@ -386,16 +418,20 @@ func (s *Service) ListAllWalletRecords(actor *model.User, filter WalletRecordFil
 		}
 	}
 
-	views := make([]AdminWalletRecordView, 0, len(rows))
+	records := make([]WalletRecordView, 0, len(rows))
 	for _, item := range rows {
-		view := AdminWalletRecordView{
-			WalletRecordView: WalletRecordView{
-				ID: item.ID, OwnerType: item.OwnerType, OwnerID: item.OwnerID,
-				AmountMicros: item.AmountMicros, BalanceAfterMicros: item.BalanceAfterMicros,
-				Kind: item.Kind, Note: item.Note, VoucherName: item.VoucherName,
-				HasVoucher: item.HasVoucher, CreatedBy: item.CreatedBy, CreatedAt: item.CreatedAt,
-			},
-		}
+		records = append(records, WalletRecordView{
+			ID: item.ID, OwnerType: item.OwnerType, OwnerID: item.OwnerID,
+			AmountMicros: item.AmountMicros, BalanceAfterMicros: item.BalanceAfterMicros,
+			Kind: item.Kind, Note: item.Note, VoucherName: item.VoucherName,
+			HasVoucher: item.HasVoucher, CreatedBy: item.CreatedBy, CreatedAt: item.CreatedAt,
+		})
+	}
+	attachChannels(s.db, records)
+
+	views := make([]AdminWalletRecordView, 0, len(rows))
+	for i, item := range rows {
+		view := AdminWalletRecordView{WalletRecordView: records[i]}
 		switch item.OwnerType {
 		case model.WalletOwnerUser:
 			if user, ok := users[item.OwnerID]; ok {
