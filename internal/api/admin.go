@@ -8,7 +8,7 @@ import (
 
 func (a *App) handleAdminListUsers(c *gin.Context) {
 	page, pageSize := pagination(c)
-	views, total, err := a.admin.ListUsers(currentUser(c), c.Query("q"), page, pageSize)
+	views, total, err := a.admin.ListUsers(currentUser(c), c.Query("q"), c.Query("role"), page, pageSize)
 	if err != nil {
 		fail(c, err)
 		return

@@ -49,15 +49,21 @@ func (s *AdminService) platformName() string {
 	return "Org Portal"
 }
 
-func (s *AdminService) ListUsers(actor *model.User, search string, page, pageSize int) ([]AdminUserView, int64, error) {
+func (s *AdminService) ListUsers(actor *model.User, search, role string, page, pageSize int) ([]AdminUserView, int64, error) {
 	if !actor.IsStaff() {
 		return nil, 0, common.ErrForbidden
+	}
+	if role != "" && !model.ValidPlatformRole(role) {
+		return nil, 0, common.NewFieldError(400, "invalid_role", "Role must be normal, ops_admin or admin", map[string]string{"role": "Choose normal, ops_admin or admin"})
 	}
 	base := func() *gorm.DB {
 		query := s.db.Model(&model.User{})
 		if term := strings.TrimSpace(search); term != "" {
 			pattern := "%" + common.EscapeLike(term) + "%"
 			query = query.Where("username ILIKE ? OR display_name ILIKE ?", pattern, pattern)
+		}
+		if role != "" {
+			query = query.Where("role = ?", role)
 		}
 		return query
 	}

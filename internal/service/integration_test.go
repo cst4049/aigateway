@@ -2557,7 +2557,7 @@ func TestOperatorRolePermissions(t *testing.T) {
 	require.True(t, operator.IsStaff())
 	require.False(t, operator.IsAdmin(), "operators are staff, not administrators")
 
-	users, total, err := e.admin.ListUsers(operator, "", 1, 20)
+	users, total, err := e.admin.ListUsers(operator, "", "", 1, 20)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, total, int64(2))
 	require.NotEmpty(t, users)

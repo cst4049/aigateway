@@ -361,8 +361,10 @@ export function UserPicker(props: { selected: AdminUser | null; onSelect: (user:
   const [term, setTerm] = useState('')
   const [open, setOpen] = useState(false)
   const users = useQuery({
+    // Only regular users can join an organization, so staff accounts never
+    // appear in the picker even when their name matches the search.
     queryKey: ['admin', 'user-picker', term],
-    queryFn: () => apiList<AdminUser>(`/admin/users${buildQuery({ q: term, page: 1, page_size: 8 })}`),
+    queryFn: () => apiList<AdminUser>(`/admin/users${buildQuery({ q: term, role: 'normal', page: 1, page_size: 8 })}`),
     enabled: open,
   })
 
