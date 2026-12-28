@@ -51,15 +51,14 @@ export function RechargeModal(props: {
     select: (data) => ({ ...data, channels: data.channels ?? [], presets: data.presets ?? [] }),
   })
 
-  // Reset the dialog state whenever it is reopened so a finished payment never
-  // leaks into the next run.
+  // Clear the dialog state on every open/close toggle: the paid order and the
+  // success view must never leak into the next run, and resetting on close
+  // keeps the next open from flashing the previous result first.
   useEffect(() => {
-    if (props.open) {
-      setChannel('')
-      setAmount('')
-      setOrder(null)
-      setCreating(false)
-    }
+    setChannel('')
+    setAmount('')
+    setOrder(null)
+    setCreating(false)
   }, [props.open])
 
   const effectiveChannel = channel || options.data?.channels[0] || ''

@@ -32,6 +32,9 @@ type PaymentOrder struct {
 	OwnerID      int64  `json:"owner_id" gorm:"not null;index:idx_payment_order_owner,priority:2"`
 	AmountMicros int64  `json:"amount_micros" gorm:"not null"`
 	Status       string `json:"status" gorm:"size:16;not null;index"`
+	// CreatedBy is the account that placed the order; the wallet transaction
+	// created on payment carries it as its operator.
+	CreatedBy int64 `json:"created_by" gorm:"not null;default:0"`
 	// TradeNo is the channel-side transaction id recorded for reconciliation.
 	TradeNo   string     `json:"trade_no" gorm:"size:64"`
 	PaidAt    *time.Time `json:"paid_at,omitempty"`

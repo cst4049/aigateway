@@ -93,6 +93,7 @@ func (s *Service) CreateRechargeOrder(actor *model.User, ownerType string, owner
 		OwnerID:      ownerID,
 		AmountMicros: input.AmountMicros,
 		Status:       model.PaymentStatusPending,
+		CreatedBy:    actor.ID,
 		ExpiresAt:    time.Now().Add(timeout),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -391,7 +392,7 @@ func (s *Service) completePaymentOrder(channel, paymentNo, tradeNo string, amoun
 			// Already paid or closed: the credit happened once, if at all.
 			return nil
 		}
-		return creditWallet(tx, order.OwnerType, order.OwnerID, order.AmountMicros, "自助充值 "+order.PaymentNo)
+		return creditWallet(tx, order.OwnerType, order.OwnerID, order.AmountMicros, order.CreatedBy, order.PaymentNo)
 	})
 }
 
@@ -464,8 +465,9 @@ func validateRechargeAmount(cfg PaymentConfig, amountMicros int64) error {
 }
 
 // creditWallet adds the paid amount to the user or organization wallet inside
-// the caller's transaction and records the top-up transaction.
-func creditWallet(tx *gorm.DB, ownerType string, ownerID, amountMicros int64, note string) error {
+// the caller's transaction and records the top-up transaction. The operator
+// of a self-service top-up is the account that placed the order.
+func creditWallet(tx *gorm.DB, ownerType string, ownerID, amountMicros, createdBy int64, note string) error {
 	switch ownerType {
 	case model.WalletOwnerUser:
 		var user model.User
@@ -478,7 +480,7 @@ func creditWallet(tx *gorm.DB, ownerType string, ownerID, amountMicros int64, no
 		}
 		return tx.Create(&model.WalletTransaction{
 			OwnerType: ownerType, OwnerID: ownerID, AmountMicros: amountMicros,
-			BalanceAfterMicros: balance, Kind: model.WalletKindTopup, Note: note,
+			BalanceAfterMicros: balance, Kind: model.WalletKindTopup, Note: note, CreatedBy: createdBy,
 		}).Error
 	case model.WalletOwnerOrg:
 		var org model.Organization
@@ -491,7 +493,7 @@ func creditWallet(tx *gorm.DB, ownerType string, ownerID, amountMicros int64, no
 		}
 		return tx.Create(&model.WalletTransaction{
 			OwnerType: ownerType, OwnerID: ownerID, AmountMicros: amountMicros,
-			BalanceAfterMicros: balance, Kind: model.WalletKindTopup, Note: note,
+			BalanceAfterMicros: balance, Kind: model.WalletKindTopup, Note: note, CreatedBy: createdBy,
 		}).Error
 	default:
 		return common.ErrNotFound
