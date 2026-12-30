@@ -10,7 +10,7 @@ import (
 
 func (a *App) handleMyUsage(c *gin.Context) {
 	page, pageSize := pagination(c)
-	views, total, err := a.llm.PersonalUsage(currentUser(c), c.Query("model"), page, pageSize)
+	views, total, err := a.llm.PersonalUsage(currentUser(c), c.Query("model"), c.Query("from"), c.Query("to"), page, pageSize)
 	if err != nil {
 		fail(c, err)
 		return
@@ -24,7 +24,7 @@ func (a *App) handleOrgUsage(c *gin.Context) {
 		return
 	}
 	page, pageSize := pagination(c)
-	views, total, err := a.llm.OrgUsage(currentUser(c).ID, orgID, c.Query("model"), page, pageSize)
+	views, total, err := a.llm.OrgUsage(currentUser(c).ID, orgID, c.Query("model"), c.Query("from"), c.Query("to"), page, pageSize)
 	if err != nil {
 		fail(c, err)
 		return
@@ -38,7 +38,7 @@ func (a *App) handleOrgMemberUsage(c *gin.Context) {
 		return
 	}
 	page, pageSize := pagination(c)
-	views, total, err := a.llm.OrgMemberUsage(currentUser(c).ID, orgID, c.Query("model"), page, pageSize)
+	views, total, err := a.llm.OrgMemberUsage(currentUser(c).ID, orgID, c.Query("model"), c.Query("from"), c.Query("to"), page, pageSize)
 	if err != nil {
 		fail(c, err)
 		return
@@ -65,7 +65,7 @@ func (a *App) handleAdminUsage(c *gin.Context) {
 		}
 		userID = parsed
 	}
-	views, total, err := a.llm.AdminUsage(currentUser(c), c.Query("model"), orgID, userID, page, pageSize)
+	views, total, err := a.llm.AdminUsage(currentUser(c), c.Query("model"), orgID, userID, c.Query("from"), c.Query("to"), page, pageSize)
 	if err != nil {
 		fail(c, err)
 		return

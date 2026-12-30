@@ -112,7 +112,7 @@ const personalNavItems: NavItem[] = [
   { key: MenuKeys.personalTokens, to: '/personal/tokens', label: 'API keys', icon: <KeyRound className="size-4" />, match: (p) => p.startsWith('/personal/tokens') },
   { key: MenuKeys.personalTraffic, to: '/personal/traffic', label: 'Traffic control', icon: <Gauge className="size-4" />, match: (p) => p.startsWith('/personal/traffic'), alwaysVisible: true },
   { key: MenuKeys.personalTrial, to: '/personal/trial', label: 'Online chat', icon: <Sparkles className="size-4" />, match: (p) => p.startsWith('/personal/trial') },
-  { key: MenuKeys.personalUsage, to: '/personal/usage', label: 'Call log', icon: <ClipboardList className="size-4" />, match: (p) => p.startsWith('/personal/usage') },
+  { key: MenuKeys.personalUsage, to: '/personal/usage', label: 'Billing details', icon: <ClipboardList className="size-4" />, match: (p) => p.startsWith('/personal/usage') },
   // "My organizations" belongs to the personal workspace only; the organization
   // workspace keeps the workspace switcher above the menu instead.
   { key: MenuKeys.personalOrganizations, to: '/organizations', label: 'My organizations', icon: <Building2 className="size-4" />, match: (p) => p.startsWith('/organizations') },
@@ -173,7 +173,7 @@ export function AppShell(props: AppShellProps) {
             },
             { key: MenuKeys.orgQuota, to: `${orgBase}/quota`, label: 'Quota management', icon: <Wallet className="size-4" />, match: (p) => p.startsWith(`${orgBase}/quota`) },
             { key: MenuKeys.orgTraffic, to: `${orgBase}/traffic`, label: 'Traffic control', icon: <Gauge className="size-4" />, match: (p) => p.startsWith(`${orgBase}/traffic`) },
-            { key: MenuKeys.orgUsage, to: `${orgBase}/usage`, label: 'Call log', icon: <ClipboardList className="size-4" />, match: (p) => p.startsWith(`${orgBase}/usage`) },
+            { key: MenuKeys.orgUsage, to: `${orgBase}/usage`, label: 'Billing details', icon: <ClipboardList className="size-4" />, match: (p) => p.startsWith(`${orgBase}/usage`) },
           ],
         },
       ]
@@ -205,7 +205,7 @@ export function AppShell(props: AppShellProps) {
             { key: MenuKeys.orgMemberTokens, to: `${orgBase}/me/tokens`, label: 'API keys', icon: <KeyRound className="size-4" />, match: (p) => p.startsWith(`${orgBase}/me/tokens`), alwaysVisible: true },
             { key: MenuKeys.orgMemberTraffic, to: `${orgBase}/me/traffic`, label: 'Traffic control', icon: <Gauge className="size-4" />, match: (p) => p.startsWith(`${orgBase}/me/traffic`), alwaysVisible: true },
             { key: MenuKeys.orgMemberChat, to: `${orgBase}/me/chat`, label: 'Online chat', icon: <Sparkles className="size-4" />, match: (p) => p.startsWith(`${orgBase}/me/chat`), alwaysVisible: true },
-            { key: MenuKeys.orgMemberUsage, to: `${orgBase}/me/usage`, label: 'Call log', icon: <ClipboardList className="size-4" />, match: (p) => p.startsWith(`${orgBase}/me/usage`), alwaysVisible: true },
+            { key: MenuKeys.orgMemberUsage, to: `${orgBase}/me/usage`, label: 'Billing details', icon: <ClipboardList className="size-4" />, match: (p) => p.startsWith(`${orgBase}/me/usage`), alwaysVisible: true },
           ],
         },
       ]

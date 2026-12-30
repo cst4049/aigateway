@@ -428,7 +428,7 @@ function RankedCard(props: {
   )
 }
 
-function KpiTile(props: { icon: ReactNode; label: string; value: string; caption?: string }) {
+export function KpiTile(props: { icon: ReactNode; label: string; value: string; caption?: string }) {
   return (
     <Card>
       <CardBody className="flex items-center gap-3">

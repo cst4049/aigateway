@@ -69,6 +69,7 @@ func mvScopeForOrg(orgID int64, member *model.OrganizationMember, userID int64, 
 type overviewBucketRow struct {
 	Bucket           string
 	Calls            int64
+	SuccessCalls     int64
 	PromptTokens     int64
 	CompletionTokens int64
 	CostMicros       int64
@@ -92,6 +93,7 @@ func (s *Service) mvSeriesRows(scope *mvScope, start, endExclusive time.Time, gr
 	query := s.logs.DB().Table("usage_daily_stats").
 		Select(`stat_hour,
 			SUM(calls) AS calls,
+			SUM(success_calls) AS success_calls,
 			SUM(prompt_tokens) AS prompt_tokens,
 			SUM(completion_tokens) AS completion_tokens,
 			SUM(cost_micros) AS cost_micros,
@@ -106,6 +108,7 @@ func (s *Service) mvSeriesRows(scope *mvScope, start, endExclusive time.Time, gr
 	var hours []struct {
 		StatHour         time.Time
 		Calls            int64
+		SuccessCalls     int64
 		PromptTokens     int64
 		CompletionTokens int64
 		CostMicros       int64
@@ -130,6 +133,7 @@ func (s *Service) mvSeriesRows(scope *mvScope, start, endExclusive time.Time, gr
 			byBucket[label] = row
 		}
 		row.Calls += hour.Calls
+		row.SuccessCalls += hour.SuccessCalls
 		row.PromptTokens += hour.PromptTokens
 		row.CompletionTokens += hour.CompletionTokens
 		row.CostMicros += hour.CostMicros
@@ -153,6 +157,7 @@ func (s *Service) mvTopTokens(scope *mvScope, start, endExclusive time.Time, lim
 	query := s.logs.DB().Table("usage_daily_stats").
 		Select(`token_id,
 			SUM(calls) AS calls,
+			SUM(success_calls) AS success_calls,
 			SUM(prompt_tokens) AS prompt_tokens,
 			SUM(completion_tokens) AS completion_tokens,
 			SUM(cost_micros) AS cost_micros,
@@ -166,6 +171,7 @@ func (s *Service) mvTopTokens(scope *mvScope, start, endExclusive time.Time, lim
 	var rows []struct {
 		TokenID          int64
 		Calls            int64
+		SuccessCalls     int64
 		PromptTokens     int64
 		CompletionTokens int64
 		CostMicros       int64
@@ -196,6 +202,7 @@ func (s *Service) mvTopTokens(scope *mvScope, start, endExclusive time.Time, lim
 			TokenID:       row.TokenID,
 			TokenName:     names[row.TokenID],
 			Calls:         row.Calls,
+			SuccessCalls:  row.SuccessCalls,
 			Tokens:        row.PromptTokens + row.CompletionTokens,
 			CostMicros:    row.CostMicros,
 			ChargedMicros: row.ChargedMicros,
@@ -212,6 +219,7 @@ func (s *Service) mvTopModels(scope *mvScope, start, endExclusive time.Time, ord
 	query := s.logs.DB().Table("usage_daily_stats").
 		Select(`model_id,
 			SUM(calls) AS calls,
+			SUM(success_calls) AS success_calls,
 			SUM(prompt_tokens) AS prompt_tokens,
 			SUM(completion_tokens) AS completion_tokens,
 			SUM(cost_micros) AS cost_micros,
@@ -225,6 +233,7 @@ func (s *Service) mvTopModels(scope *mvScope, start, endExclusive time.Time, ord
 	var rows []struct {
 		ModelID          int64
 		Calls            int64
+		SuccessCalls     int64
 		PromptTokens     int64
 		CompletionTokens int64
 		CostMicros       int64
@@ -258,6 +267,7 @@ func (s *Service) mvTopModels(scope *mvScope, start, endExclusive time.Time, ord
 		views = append(views, ModelUsageView{
 			ModelName:     names[row.ModelID],
 			Calls:         row.Calls,
+			SuccessCalls:  row.SuccessCalls,
 			Tokens:        row.PromptTokens + row.CompletionTokens,
 			CostMicros:    row.CostMicros,
 			ChargedMicros: row.ChargedMicros,

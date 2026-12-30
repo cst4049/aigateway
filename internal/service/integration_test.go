@@ -2005,7 +2005,7 @@ func TestOrganizationMemberViewIsIsolated(t *testing.T) {
 		BillingSource: service.BillingSourceUserBalance, CreatedAt: now.Add(-time.Hour),
 	}).Error)
 
-	entries, total, err := e.llm.OrgMemberUsage(member.ID, org.ID, "", 1, 20)
+	entries, total, err := e.llm.OrgMemberUsage(member.ID, org.ID, "", "", "", 1, 20)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), total)
 	require.Len(t, entries, 1)
@@ -2013,7 +2013,7 @@ func TestOrganizationMemberViewIsIsolated(t *testing.T) {
 	require.Equal(t, org.ID, entries[0].OrganizationID)
 
 	// The manager call log still sees both organization calls.
-	managerEntries, managerTotal, err := e.llm.OrgUsage(owner.ID, org.ID, "", 1, 20)
+	managerEntries, managerTotal, err := e.llm.OrgUsage(owner.ID, org.ID, "", "", "", 1, 20)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), managerTotal)
 	require.Len(t, managerEntries, 2)
@@ -2027,7 +2027,7 @@ func TestOrganizationMemberViewIsIsolated(t *testing.T) {
 
 	// Outsiders cannot read the member view.
 	outsider := e.register(t, "viewoutsider")
-	_, _, err = e.llm.OrgMemberUsage(outsider.ID, org.ID, "", 1, 20)
+	_, _, err = e.llm.OrgMemberUsage(outsider.ID, org.ID, "", "", "", 1, 20)
 	requireCode(t, err, "not_org_member")
 	_, err = e.llm.OrgMemberOverview(outsider.ID, org.ID, "7d")
 	requireCode(t, err, "not_org_member")
@@ -2506,7 +2506,7 @@ func TestAdministratorsManagePlatformOnly(t *testing.T) {
 	requireCode(t, err, "admin_personal_forbidden")
 	_, err = e.llm.ListUserTokens(e.platformAdmin)
 	requireCode(t, err, "admin_personal_forbidden")
-	_, _, err = e.llm.PersonalUsage(e.platformAdmin, "", 1, 20)
+	_, _, err = e.llm.PersonalUsage(e.platformAdmin, "", "", "", 1, 20)
 	requireCode(t, err, "admin_personal_forbidden")
 	_, err = e.llm.PersonalOverview(e.platformAdmin, "7d")
 	requireCode(t, err, "admin_personal_forbidden")
@@ -3048,7 +3048,7 @@ func TestUsagePayloadStorageAndAccess(t *testing.T) {
 
 	// The staff usage list marks rows whose payload can be opened; a personal
 	// account sees the same affordance on its own calls.
-	views, _, err := e.llm.AdminUsage(e.platformAdmin, "", 0, 0, 1, 100)
+	views, _, err := e.llm.AdminUsage(e.platformAdmin, "", 0, 0, "", "", 1, 100)
 	require.NoError(t, err)
 	var listed *service.UsageView
 	for i := range views {
@@ -3092,7 +3092,7 @@ func TestUsagePayloadStorageAndAccess(t *testing.T) {
 	_, err = e.llm.UsagePayload(e.platformAdmin, payload.ID)
 	// Bodies stay hidden while storage is disabled.
 	requireCode(t, err, "payload_not_found")
-	views, _, err = e.llm.AdminUsage(e.platformAdmin, "", 0, 0, 1, 100)
+	views, _, err = e.llm.AdminUsage(e.platformAdmin, "", 0, 0, "", "", 1, 100)
 	require.NoError(t, err)
 	for i := range views {
 		if views[i].RequestID == "req_payload_2" {
@@ -4239,19 +4239,19 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	}).Error)
 
 	// Personal usage and overview exclude organization calls.
-	personal, total, err := e.llm.PersonalUsage(alice, "", 1, 20)
+	personal, total, err := e.llm.PersonalUsage(alice, "", "", "", 1, 20)
 	require.NoError(t, err)
 	require.Equal(t, int64(3), total)
 	require.Len(t, personal, 3)
-	page, pageTotal, err := e.llm.PersonalUsage(alice, "", 1, 2)
+	page, pageTotal, err := e.llm.PersonalUsage(alice, "", "", "", 1, 2)
 	require.NoError(t, err)
 	require.Len(t, page, 2)
 	require.Equal(t, int64(3), pageTotal)
-	filtered, filteredTotal, err := e.llm.PersonalUsage(alice, "stats-mod", 1, 20)
+	filtered, filteredTotal, err := e.llm.PersonalUsage(alice, "stats-mod", "", "", 1, 20)
 	require.NoError(t, err)
 	require.Len(t, filtered, 3)
 	require.Equal(t, int64(3), filteredTotal)
-	empty, emptyTotal, err := e.llm.PersonalUsage(alice, "missing", 1, 20)
+	empty, emptyTotal, err := e.llm.PersonalUsage(alice, "missing", "", "", 1, 20)
 	require.NoError(t, err)
 	require.Empty(t, empty)
 	require.Zero(t, emptyTotal)
@@ -4280,17 +4280,17 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	requireCode(t, err, "invalid_window")
 
 	// Organization usage: managers see everything, members only their own.
-	orgUsage, orgTotal, err := e.llm.OrgUsage(alice.ID, org.ID, "", 1, 20)
+	orgUsage, orgTotal, err := e.llm.OrgUsage(alice.ID, org.ID, "", "", "", 1, 20)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), orgTotal)
 	require.Len(t, orgUsage, 1)
 	require.Equal(t, org.ID, orgUsage[0].OrganizationID)
 	require.Equal(t, org.Name, orgUsage[0].OrganizationName)
-	bobUsage, bobTotal, err := e.llm.OrgUsage(bob.ID, org.ID, "", 1, 20)
+	bobUsage, bobTotal, err := e.llm.OrgUsage(bob.ID, org.ID, "", "", "", 1, 20)
 	require.NoError(t, err)
 	require.Zero(t, bobTotal)
 	require.Empty(t, bobUsage)
-	_, _, err = e.llm.OrgUsage(outsider.ID, org.ID, "", 1, 20)
+	_, _, err = e.llm.OrgUsage(outsider.ID, org.ID, "", "", "", 1, 20)
 	requireCode(t, err, "not_org_member")
 
 	orgOverview, err := e.llm.OrgOverview(alice.ID, org.ID, "30d")
@@ -4343,7 +4343,7 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	requireCode(t, err, "invalid_window")
 
 	// Administrators can inspect every call and filter by organization.
-	allUsage, allTotal, err := e.llm.AdminUsage(e.platformAdmin, "", 0, 0, 1, 20)
+	allUsage, allTotal, err := e.llm.AdminUsage(e.platformAdmin, "", 0, 0, "", "", 1, 20)
 	require.NoError(t, err)
 	require.Equal(t, int64(4), allTotal)
 	require.Len(t, allUsage, 4)
@@ -4355,10 +4355,10 @@ func TestSettingsUsageAndOverview(t *testing.T) {
 	}
 	require.NotNil(t, tenantCall)
 	require.Equal(t, org.Name, tenantCall.OrganizationName)
-	_, orgFilteredTotal, err := e.llm.AdminUsage(e.platformAdmin, "", org.ID, 0, 1, 20)
+	_, orgFilteredTotal, err := e.llm.AdminUsage(e.platformAdmin, "", org.ID, 0, "", "", 1, 20)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), orgFilteredTotal)
-	_, _, err = e.llm.AdminUsage(alice, "", 0, 0, 1, 20)
+	_, _, err = e.llm.AdminUsage(alice, "", 0, 0, "", "", 1, 20)
 	requireCode(t, err, "forbidden")
 
 	adminOverview, err := e.llm.AdminOverview(e.platformAdmin, "7d")

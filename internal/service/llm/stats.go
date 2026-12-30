@@ -36,6 +36,7 @@ type UsagePoint struct {
 type ModelUsageView struct {
 	ModelName     string `json:"model_name"`
 	Calls         int64  `json:"calls"`
+	SuccessCalls  int64  `json:"success_calls"`
 	Tokens        int64  `json:"tokens"`
 	CostMicros    int64  `json:"cost_micros"`
 	ChargedMicros int64  `json:"charged_micros"`
@@ -47,6 +48,7 @@ type TokenUsageView struct {
 	TokenID       int64  `json:"token_id"`
 	TokenName     string `json:"token_name"`
 	Calls         int64  `json:"calls"`
+	SuccessCalls  int64  `json:"success_calls"`
 	Tokens        int64  `json:"tokens"`
 	CostMicros    int64  `json:"cost_micros"`
 	ChargedMicros int64  `json:"charged_micros"`
@@ -82,6 +84,7 @@ type UserUsageView struct {
 	Username      string `json:"username"`
 	DisplayName   string `json:"display_name"`
 	Calls         int64  `json:"calls"`
+	SuccessCalls  int64  `json:"success_calls"`
 	Tokens        int64  `json:"tokens"`
 	CostMicros    int64  `json:"cost_micros"`
 	ChargedMicros int64  `json:"charged_micros"`
@@ -216,9 +219,51 @@ func (s *Service) usageWindow(raw string) (string, time.Time, int, error) {
 	return window, start, days, nil
 }
 
+// usageRange parses the optional from/to bounds of a log list. A date-only
+// value is read in the display timezone: the start is that day's midnight and
+// the end covers through the last moment of that day. A timestamp is used as
+// an exclusive bound as written. Zero times mean unbounded.
+func (s *Service) usageRange(from, to string) (time.Time, time.Time, error) {
+	var start, end time.Time
+	for _, bound := range []struct {
+		raw    string
+		target *time.Time
+	}{
+		{from, &start},
+		{to, &end},
+	} {
+		raw := strings.TrimSpace(bound.raw)
+		if raw == "" {
+			continue
+		}
+		if value, err := time.ParseInLocation("2006-01-02", raw, s.tz); err == nil {
+			if bound.target == &end {
+				value = value.AddDate(0, 0, 1)
+			}
+			*bound.target = value
+			continue
+		}
+		value, err := time.ParseInLocation("2006-01-02T15:04:05", raw, s.tz)
+		if err != nil {
+			value, err = time.ParseInLocation("2006-01-02T15:04", raw, s.tz)
+		}
+		if err != nil {
+			value, err = time.Parse(time.RFC3339, raw)
+		}
+		if err != nil {
+			return time.Time{}, time.Time{}, common.NewError(400, "invalid_range", "from/to must be a date (YYYY-MM-DD) or a timestamp")
+		}
+		*bound.target = value
+	}
+	if !start.IsZero() && !end.IsZero() && !end.After(start) {
+		return time.Time{}, time.Time{}, common.NewError(400, "invalid_range", "to must be after from")
+	}
+	return start, end, nil
+}
+
 // PersonalUsage lists the caller's own pay-as-you-go calls. Organization calls
 // are kept out of the personal view so the two dashboards stay isolated.
-func (s *Service) PersonalUsage(actor *model.User, modelName string, page, pageSize int) ([]UsageView, int64, error) {
+func (s *Service) PersonalUsage(actor *model.User, modelName, from, to string, page, pageSize int) ([]UsageView, int64, error) {
 	if actor == nil {
 		return nil, 0, common.ErrForbidden
 	}
@@ -226,12 +271,12 @@ func (s *Service) PersonalUsage(actor *model.User, modelName string, page, pageS
 		return nil, 0, common.ErrAdminPersonal
 	}
 	query := s.logQuery().Where("user_id = ? AND organization_id = 0", actor.ID)
-	return s.usageList(query, modelName, page, pageSize)
+	return s.usageList(query, modelName, from, to, page, pageSize)
 }
 
 // OrgUsage lists calls billed inside one organization. Managers see the whole
 // organization; members see only their own calls.
-func (s *Service) OrgUsage(userID, orgID int64, modelName string, page, pageSize int) ([]UsageView, int64, error) {
+func (s *Service) OrgUsage(userID, orgID int64, modelName, from, to string, page, pageSize int) ([]UsageView, int64, error) {
 	org, member, err := s.orgs.Access(userID, orgID)
 	if err != nil {
 		return nil, 0, err
@@ -248,22 +293,22 @@ func (s *Service) OrgUsage(userID, orgID int64, modelName string, page, pageSize
 	default:
 		query = query.Where("user_id = ?", userID)
 	}
-	return s.usageList(query, modelName, page, pageSize)
+	return s.usageList(query, modelName, from, to, page, pageSize)
 }
 
 // OrgMemberUsage lists the caller's own calls inside one organization. It is
 // the member view: even an owner or admin sees only the calls they made here,
 // which keeps the member and administrator views isolated.
-func (s *Service) OrgMemberUsage(userID, orgID int64, modelName string, page, pageSize int) ([]UsageView, int64, error) {
+func (s *Service) OrgMemberUsage(userID, orgID int64, modelName, from, to string, page, pageSize int) ([]UsageView, int64, error) {
 	if _, _, err := s.orgs.Access(userID, orgID); err != nil {
 		return nil, 0, err
 	}
 	query := s.logQuery().Where("organization_id = ? AND user_id = ?", orgID, userID)
-	return s.usageList(query, modelName, page, pageSize)
+	return s.usageList(query, modelName, from, to, page, pageSize)
 }
 
 // AdminUsage lists calls across the platform with optional owner filters.
-func (s *Service) AdminUsage(actor *model.User, modelName string, orgID, userID int64, page, pageSize int) ([]UsageView, int64, error) {
+func (s *Service) AdminUsage(actor *model.User, modelName string, orgID, userID int64, from, to string, page, pageSize int) ([]UsageView, int64, error) {
 	if actor == nil || !actor.IsStaff() {
 		return nil, 0, common.ErrForbidden
 	}
@@ -274,10 +319,20 @@ func (s *Service) AdminUsage(actor *model.User, modelName string, orgID, userID 
 	if userID > 0 {
 		query = query.Where("user_id = ?", userID)
 	}
-	return s.usageList(query, modelName, page, pageSize)
+	return s.usageList(query, modelName, from, to, page, pageSize)
 }
 
-func (s *Service) usageList(query *gorm.DB, modelName string, page, pageSize int) ([]UsageView, int64, error) {
+func (s *Service) usageList(query *gorm.DB, modelName, from, to string, page, pageSize int) ([]UsageView, int64, error) {
+	start, end, err := s.usageRange(from, to)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !start.IsZero() {
+		query = query.Where("created_at >= ?", start)
+	}
+	if !end.IsZero() {
+		query = query.Where("created_at < ?", end)
+	}
 	if term := strings.TrimSpace(modelName); term != "" {
 		// Match the requested alias as well as the serving model, so a smart
 		// route's calls stay findable by the name the caller sent. LOWER keeps
@@ -768,6 +823,7 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, mv *mvScope, window string
 		if err := query.Session(&gorm.Session{}).
 			Select(fmt.Sprintf(`%s AS bucket,
 				COUNT(*) AS calls,
+				COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS success_calls,
 				COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
 				COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
 				COALESCE(SUM(cost_micros), 0) AS cost_micros,
@@ -793,6 +849,7 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, mv *mvScope, window string
 		}
 		byBucket[row.Bucket] = point
 		overview.Calls += point.Calls
+		overview.SuccessCalls += row.SuccessCalls
 		overview.PromptTokens += point.PromptTokens
 		overview.CompletionTokens += point.CompletionTokens
 		overview.CostMicros += point.CostMicros
@@ -825,6 +882,7 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, mv *mvScope, window string
 		var modelRows []struct {
 			ModelName     string
 			Calls         int64
+			SuccessCalls  int64
 			Tokens        int64
 			CostMicros    int64
 			ChargedMicros int64
@@ -832,6 +890,7 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, mv *mvScope, window string
 		if err := query.Session(&gorm.Session{}).
 			Select(`model_name,
 				COUNT(*) AS calls,
+				COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS success_calls,
 				COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
 				COALESCE(SUM(cost_micros), 0) AS cost_micros,
 				COALESCE(SUM(charged_micros), 0) AS charged_micros`).
@@ -847,6 +906,7 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, mv *mvScope, window string
 			overview.TopModels = append(overview.TopModels, ModelUsageView{
 				ModelName:     row.ModelName,
 				Calls:         row.Calls,
+				SuccessCalls:  row.SuccessCalls,
 				Tokens:        row.Tokens,
 				CostMicros:    row.CostMicros,
 				ChargedMicros: row.ChargedMicros,
@@ -859,6 +919,7 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, mv *mvScope, window string
 		var modelSpendRows []struct {
 			ModelName     string
 			Calls         int64
+			SuccessCalls  int64
 			Tokens        int64
 			CostMicros    int64
 			ChargedMicros int64
@@ -866,6 +927,7 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, mv *mvScope, window string
 		if err := query.Session(&gorm.Session{}).
 			Select(`model_name,
 				COUNT(*) AS calls,
+				COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS success_calls,
 				COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
 				COALESCE(SUM(cost_micros), 0) AS cost_micros,
 				COALESCE(SUM(charged_micros), 0) AS charged_micros`).
@@ -881,6 +943,7 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, mv *mvScope, window string
 			overview.TopModelsByAmount = append(overview.TopModelsByAmount, ModelUsageView{
 				ModelName:     row.ModelName,
 				Calls:         row.Calls,
+				SuccessCalls:  row.SuccessCalls,
 				Tokens:        row.Tokens,
 				CostMicros:    row.CostMicros,
 				ChargedMicros: row.ChargedMicros,
@@ -904,6 +967,7 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, mv *mvScope, window string
 			TokenID       int64
 			TokenName     string
 			Calls         int64
+			SuccessCalls  int64
 			Tokens        int64
 			CostMicros    int64
 			ChargedMicros int64
@@ -912,6 +976,7 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, mv *mvScope, window string
 			Select(`token_id,
 				MAX(token_name) AS token_name,
 				COUNT(*) AS calls,
+				COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS success_calls,
 				COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
 				COALESCE(SUM(cost_micros), 0) AS cost_micros,
 				COALESCE(SUM(charged_micros), 0) AS charged_micros`).
@@ -928,6 +993,7 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, mv *mvScope, window string
 				TokenID:       row.TokenID,
 				TokenName:     row.TokenName,
 				Calls:         row.Calls,
+				SuccessCalls:  row.SuccessCalls,
 				Tokens:        row.Tokens,
 				CostMicros:    row.CostMicros,
 				ChargedMicros: row.ChargedMicros,
@@ -1117,6 +1183,7 @@ func topUsersByScope(s *Service, query *gorm.DB, start time.Time, scope, order s
 		Username      string
 		DisplayName   string
 		Calls         int64
+		SuccessCalls  int64
 		Tokens        int64
 		CostMicros    int64
 		ChargedMicros int64
@@ -1126,6 +1193,7 @@ func topUsersByScope(s *Service, query *gorm.DB, start time.Time, scope, order s
 			MAX(caller_username) AS username,
 			MAX(caller_user_display) AS display_name,
 			COUNT(*) AS calls,
+			COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS success_calls,
 			COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
 			COALESCE(SUM(cost_micros), 0) AS cost_micros,
 			COALESCE(SUM(charged_micros), 0) AS charged_micros`).
@@ -1184,6 +1252,7 @@ func topUsersByScope(s *Service, query *gorm.DB, start time.Time, scope, order s
 			Username:      row.Username,
 			DisplayName:   row.DisplayName,
 			Calls:         row.Calls,
+			SuccessCalls:  row.SuccessCalls,
 			Tokens:        row.Tokens,
 			CostMicros:    row.CostMicros,
 			ChargedMicros: row.ChargedMicros,

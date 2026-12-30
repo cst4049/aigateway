@@ -192,7 +192,7 @@ export function DashboardPage() {
         />
         <QuickAction
           icon={<ClipboardList className="size-5" />}
-          title={t('Call log')}
+          title={t('Billing details')}
           description={t('Every personal request, its tokens and its cost.')}
           to="/personal/usage"
         />

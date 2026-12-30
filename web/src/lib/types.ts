@@ -945,6 +945,7 @@ export interface UsagePoint {
 export interface ModelUsage {
   model_name: string
   calls: number
+  success_calls: number
   tokens: number
   cost_micros: number
   charged_micros: number
@@ -954,6 +955,7 @@ export interface TokenUsage {
   token_id: number
   token_name: string
   calls: number
+  success_calls: number
   tokens: number
   cost_micros: number
   charged_micros: number
@@ -984,6 +986,7 @@ export interface UserUsage {
   username: string
   display_name: string
   calls: number
+  success_calls: number
   tokens: number
   cost_micros: number
   charged_micros: number
