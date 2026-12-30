@@ -317,7 +317,10 @@ func (s *Service) PersonalOverview(actor *model.User, window string) (*OverviewV
 	if err != nil {
 		return nil, err
 	}
-	overview, err := s.buildOverview(s.logQuery().Where("user_id = ? AND organization_id = 0", actor.ID), label, start, days)
+	overview, err := s.buildOverview(
+		s.logQuery().Where("user_id = ? AND organization_id = 0", actor.ID),
+		mvScopePersonal(actor.ID), label, start, days,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -339,7 +342,7 @@ func (s *Service) PersonalOverviewRange(actor *model.User, from, to, granularity
 		return nil, common.ErrAdminPersonal
 	}
 	scope := s.logQuery().Where("user_id = ? AND organization_id = 0", actor.ID)
-	overview, err := s.buildScopedOverviewRange(scope, from, to, granularity)
+	overview, err := s.buildScopedOverviewRange(scope, mvScopePersonal(actor.ID), from, to, granularity)
 	if err != nil {
 		return nil, err
 	}
@@ -353,7 +356,9 @@ func (s *Service) PersonalOverviewRange(actor *model.User, from, to, granularity
 
 // buildScopedOverviewRange aggregates a scoped usage query over a custom range
 // or, when both endpoints are empty, across every record visible in the scope.
-func (s *Service) buildScopedOverviewRange(scope *gorm.DB, from, to, granularity string) (*OverviewView, error) {
+// The mv scope mirrors the query's org/user filter for the materialized view;
+// nil keeps the series on the log table.
+func (s *Service) buildScopedOverviewRange(scope *gorm.DB, mv *mvScope, from, to, granularity string) (*OverviewView, error) {
 	dateRange, err := s.parseOverviewRange(from, to)
 	if err != nil {
 		return nil, err
@@ -380,7 +385,7 @@ func (s *Service) buildScopedOverviewRange(scope *gorm.DB, from, to, granularity
 		endLabel = s.overviewRangeBoundLabel(endExclusive.Add(-time.Second), resolvedGranularity)
 	}
 	query := scope.Where("created_at < ?", endExclusive)
-	overview, err := s.buildOverviewSeries(query, "custom", start, endExclusive, resolvedGranularity)
+	overview, err := s.buildOverviewSeries(query, mv, "custom", start, endExclusive, resolvedGranularity)
 	if err != nil {
 		return nil, err
 	}
@@ -405,7 +410,7 @@ func (s *Service) OrgOverview(userID, orgID int64, window string) (*OverviewView
 		return nil, err
 	}
 	query := s.orgOverviewUsageQuery(orgID, userID, member, unitIDs, unitScoped)
-	overview, err := s.buildOverview(query, label, start, days)
+	overview, err := s.buildOverview(query, mvScopeForOrg(orgID, member, userID, unitScoped), label, start, days)
 	if err != nil {
 		return nil, err
 	}
@@ -429,6 +434,7 @@ func (s *Service) OrgOverviewRange(userID, orgID int64, from, to, granularity st
 		return nil, err
 	}
 	scope := s.orgOverviewUsageQuery(orgID, userID, member, unitIDs, unitScoped)
+	mv := mvScopeForOrg(orgID, member, userID, unitScoped)
 	dateRange, err := s.parseOverviewRange(from, to)
 	if err != nil {
 		return nil, err
@@ -455,7 +461,7 @@ func (s *Service) OrgOverviewRange(userID, orgID int64, from, to, granularity st
 		endLabel = s.overviewRangeBoundLabel(endExclusive.Add(-time.Second), resolvedGranularity)
 	}
 	query := scope.Where("created_at < ?", endExclusive)
-	overview, err := s.buildOverviewSeries(query, "custom", start, endExclusive, resolvedGranularity)
+	overview, err := s.buildOverviewSeries(query, mv, "custom", start, endExclusive, resolvedGranularity)
 	if err != nil {
 		return nil, err
 	}
@@ -536,7 +542,7 @@ func (s *Service) OrgMemberOverview(userID, orgID int64, window string) (*Overvi
 	}
 	overview, err := s.buildOverview(
 		s.logQuery().Where("organization_id = ? AND user_id = ?", orgID, userID),
-		label, start, days,
+		mvScopeOrg(orgID, userID), label, start, days,
 	)
 	if err != nil {
 		return nil, err
@@ -557,7 +563,7 @@ func (s *Service) OrgMemberOverviewRange(userID, orgID int64, from, to, granular
 		return nil, err
 	}
 	scope := s.logQuery().Where("organization_id = ? AND user_id = ?", orgID, userID)
-	overview, err := s.buildScopedOverviewRange(scope, from, to, granularity)
+	overview, err := s.buildScopedOverviewRange(scope, mvScopeOrg(orgID, userID), from, to, granularity)
 	if err != nil {
 		return nil, err
 	}
@@ -594,7 +600,7 @@ func (s *Service) OrgUsageOverview(userID, orgID int64, window string) (*OrgUsag
 	default:
 		query = query.Where("user_id = ?", userID)
 	}
-	overview, err := s.buildOverview(query, label, start, days)
+	overview, err := s.buildOverview(query, mvScopeForOrg(orgID, member, userID, unitScoped), label, start, days)
 	if err != nil {
 		return nil, err
 	}
@@ -698,11 +704,11 @@ func (s *Service) AdminOverview(actor *model.User, window string) (*OverviewView
 	if err != nil {
 		return nil, err
 	}
-	overview, err := s.buildOverview(s.logQuery(), label, start, days)
+	overview, err := s.buildOverview(s.logQuery(), mvScopeAll(), label, start, days)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.buildAdminBreakdown(s.logQuery(), start, overview); err != nil {
+	if err := s.buildAdminBreakdown(s.logQuery(), mvScopeAll(), start, start.AddDate(0, 0, days), overview); err != nil {
 		return nil, err
 	}
 	if err := s.fillPlatformCounts(overview); err != nil {
@@ -733,40 +739,46 @@ func (s *Service) fillPlatformCounts(overview *OverviewView) error {
 
 // buildOverview aggregates a usage query into daily points and top models.
 // Days without calls are filled with zeroes so charts keep a stable x-axis.
-func (s *Service) buildOverview(query *gorm.DB, window string, start time.Time, days int) (*OverviewView, error) {
-	return s.buildOverviewSeries(query, window, start, start.AddDate(0, 0, days), "day")
+func (s *Service) buildOverview(query *gorm.DB, mv *mvScope, window string, start time.Time, days int) (*OverviewView, error) {
+	return s.buildOverviewSeries(query, mv, window, start, start.AddDate(0, 0, days), "day")
 }
 
 // buildOverviewSeries aggregates a usage query into one point per time bucket.
 // Empty buckets are filled with zeroes so charts keep a stable x-axis.
-func (s *Service) buildOverviewSeries(query *gorm.DB, window string, start, endExclusive time.Time, granularity string) (*OverviewView, error) {
+//
+// The series rows come from the usage_daily_stats materialized view whenever
+// the caller's scope is expressible in it and the granularity is an hour or
+// coarser; minute buckets and scoped-out callers (department scoping) query
+// usage_logs live. The per-model, per-token and distinct-model breakdowns
+// always stay on the log table: the view has no such dimensions.
+func (s *Service) buildOverviewSeries(query *gorm.DB, mv *mvScope, window string, start, endExclusive time.Time, granularity string) (*OverviewView, error) {
 	overview := &OverviewView{
 		Window:      window,
 		Granularity: granularity,
 	}
 
-	var bucketRows []struct {
-		Bucket           string
-		Calls            int64
-		PromptTokens     int64
-		CompletionTokens int64
-		CostMicros       int64
-		ChargedMicros    int64
-		AvgLatencyMillis float64
-	}
-	if err := query.Session(&gorm.Session{}).
-		Select(fmt.Sprintf(`%s AS bucket,
-			COUNT(*) AS calls,
-			COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
-			COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
-			COALESCE(SUM(cost_micros), 0) AS cost_micros,
-			COALESCE(SUM(charged_micros), 0) AS charged_micros,
-			COALESCE(AVG(latency_millis), 0) AS avg_latency_millis`, s.overviewBucketSQL(granularity, s.isClickHouseLogs()))).
-		Where("created_at >= ?", start).
-		Group("bucket").
-		Order("bucket ASC").
-		Scan(&bucketRows).Error; err != nil {
-		return nil, err
+	var bucketRows []overviewBucketRow
+	if mv != nil && granularity != overviewGranularityMinute && s.isClickHouseLogs() {
+		rows, err := s.mvSeriesRows(mv, start, endExclusive, granularity)
+		if err != nil {
+			return nil, err
+		}
+		bucketRows = rows
+	} else {
+		if err := query.Session(&gorm.Session{}).
+			Select(fmt.Sprintf(`%s AS bucket,
+				COUNT(*) AS calls,
+				COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+				COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+				COALESCE(SUM(cost_micros), 0) AS cost_micros,
+				COALESCE(SUM(charged_micros), 0) AS charged_micros,
+				COALESCE(AVG(latency_millis), 0) AS avg_latency_millis`, s.overviewBucketSQL(granularity, s.isClickHouseLogs()))).
+			Where("created_at >= ?", start).
+			Group("bucket").
+			Order("bucket ASC").
+			Scan(&bucketRows).Error; err != nil {
+			return nil, err
+		}
 	}
 	byBucket := make(map[string]UsagePoint, len(bucketRows))
 	for _, row := range bucketRows {
@@ -796,104 +808,131 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, window string, start, endE
 		}
 	}
 
-	var modelRows []struct {
-		ModelName     string
-		Calls         int64
-		Tokens        int64
-		CostMicros    int64
-		ChargedMicros int64
-	}
-	if err := query.Session(&gorm.Session{}).
-		Select(`model_name,
-			COUNT(*) AS calls,
-			COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
-			COALESCE(SUM(cost_micros), 0) AS cost_micros,
-			COALESCE(SUM(charged_micros), 0) AS charged_micros`).
-		Where("created_at >= ?", start).
-		Group("model_name").
-		Order("calls DESC").
-		Limit(maxTopModels).
-		Scan(&modelRows).Error; err != nil {
-		return nil, err
-	}
-	overview.TopModels = make([]ModelUsageView, 0, len(modelRows))
-	for _, row := range modelRows {
-		overview.TopModels = append(overview.TopModels, ModelUsageView{
-			ModelName:     row.ModelName,
-			Calls:         row.Calls,
-			Tokens:        row.Tokens,
-			CostMicros:    row.CostMicros,
-			ChargedMicros: row.ChargedMicros,
-		})
+	// Top models by calls and by spend. The materialized view serves both
+	// when the scope is expressible in it; the log table stays the fallback.
+	if mv != nil && s.isClickHouseLogs() {
+		topModels, err := s.mvTopModels(mv, start, endExclusive, "calls DESC, model_id ASC", maxTopModels)
+		if err != nil {
+			return nil, err
+		}
+		overview.TopModels = topModels
+		topModelsByAmount, err := s.mvTopModels(mv, start, endExclusive, "charged_micros DESC, model_id ASC", maxTopModels)
+		if err != nil {
+			return nil, err
+		}
+		overview.TopModelsByAmount = topModelsByAmount
+	} else {
+		var modelRows []struct {
+			ModelName     string
+			Calls         int64
+			Tokens        int64
+			CostMicros    int64
+			ChargedMicros int64
+		}
+		if err := query.Session(&gorm.Session{}).
+			Select(`model_name,
+				COUNT(*) AS calls,
+				COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
+				COALESCE(SUM(cost_micros), 0) AS cost_micros,
+				COALESCE(SUM(charged_micros), 0) AS charged_micros`).
+			Where("created_at >= ?", start).
+			Group("model_name").
+			Order("calls DESC").
+			Limit(maxTopModels).
+			Scan(&modelRows).Error; err != nil {
+			return nil, err
+		}
+		overview.TopModels = make([]ModelUsageView, 0, len(modelRows))
+		for _, row := range modelRows {
+			overview.TopModels = append(overview.TopModels, ModelUsageView{
+				ModelName:     row.ModelName,
+				Calls:         row.Calls,
+				Tokens:        row.Tokens,
+				CostMicros:    row.CostMicros,
+				ChargedMicros: row.ChargedMicros,
+			})
+		}
+
+		// Same model totals ranked by spend; the calls-ranked list above is
+		// capped at ten and may miss models that cost more but were called
+		// less.
+		var modelSpendRows []struct {
+			ModelName     string
+			Calls         int64
+			Tokens        int64
+			CostMicros    int64
+			ChargedMicros int64
+		}
+		if err := query.Session(&gorm.Session{}).
+			Select(`model_name,
+				COUNT(*) AS calls,
+				COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
+				COALESCE(SUM(cost_micros), 0) AS cost_micros,
+				COALESCE(SUM(charged_micros), 0) AS charged_micros`).
+			Where("created_at >= ?", start).
+			Group("model_name").
+			Order("charged_micros DESC, model_name ASC").
+			Limit(maxTopModels).
+			Scan(&modelSpendRows).Error; err != nil {
+			return nil, err
+		}
+		overview.TopModelsByAmount = make([]ModelUsageView, 0, len(modelSpendRows))
+		for _, row := range modelSpendRows {
+			overview.TopModelsByAmount = append(overview.TopModelsByAmount, ModelUsageView{
+				ModelName:     row.ModelName,
+				Calls:         row.Calls,
+				Tokens:        row.Tokens,
+				CostMicros:    row.CostMicros,
+				ChargedMicros: row.ChargedMicros,
+			})
+		}
 	}
 
-	// Same model totals ranked by spend; the calls-ranked list above is capped
-	// at ten and may miss models that cost more but were called less.
-	var modelSpendRows []struct {
-		ModelName     string
-		Calls         int64
-		Tokens        int64
-		CostMicros    int64
-		ChargedMicros int64
-	}
-	if err := query.Session(&gorm.Session{}).
-		Select(`model_name,
-			COUNT(*) AS calls,
-			COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
-			COALESCE(SUM(cost_micros), 0) AS cost_micros,
-			COALESCE(SUM(charged_micros), 0) AS charged_micros`).
-		Where("created_at >= ?", start).
-		Group("model_name").
-		Order("charged_micros DESC, model_name ASC").
-		Limit(maxTopModels).
-		Scan(&modelSpendRows).Error; err != nil {
-		return nil, err
-	}
-	overview.TopModelsByAmount = make([]ModelUsageView, 0, len(modelSpendRows))
-	for _, row := range modelSpendRows {
-		overview.TopModelsByAmount = append(overview.TopModelsByAmount, ModelUsageView{
-			ModelName:     row.ModelName,
-			Calls:         row.Calls,
-			Tokens:        row.Tokens,
-			CostMicros:    row.CostMicros,
-			ChargedMicros: row.ChargedMicros,
-		})
-	}
-
-	// Top API keys by spend. Grouping by id and name together keeps unnamed or
-	// deleted tokens from collapsing into a single row.
-	var tokenRows []struct {
-		TokenID       int64
-		TokenName     string
-		Calls         int64
-		Tokens        int64
-		CostMicros    int64
-		ChargedMicros int64
-	}
-	if err := query.Session(&gorm.Session{}).
-		Select(`token_id,
-			MAX(token_name) AS token_name,
-			COUNT(*) AS calls,
-			COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
-			COALESCE(SUM(cost_micros), 0) AS cost_micros,
-			COALESCE(SUM(charged_micros), 0) AS charged_micros`).
-		Where("created_at >= ?", start).
-		Group("token_id").
-		Order("charged_micros DESC").
-		Limit(maxTopModels).
-		Scan(&tokenRows).Error; err != nil {
-		return nil, err
-	}
-	overview.TopTokens = make([]TokenUsageView, 0, len(tokenRows))
-	for _, row := range tokenRows {
-		overview.TopTokens = append(overview.TopTokens, TokenUsageView{
-			TokenID:       row.TokenID,
-			TokenName:     row.TokenName,
-			Calls:         row.Calls,
-			Tokens:        row.Tokens,
-			CostMicros:    row.CostMicros,
-			ChargedMicros: row.ChargedMicros,
-		})
+	// Top API keys by spend. The materialized view serves the ranking when
+	// the scope is expressible in it; the log table stays the fallback (and
+	// keeps the token-name snapshots for keys deleted after their calls).
+	// Grouping by id and name together keeps unnamed or deleted tokens from
+	// collapsing into a single row.
+	if mv != nil && s.isClickHouseLogs() {
+		topTokens, err := s.mvTopTokens(mv, start, endExclusive, maxTopModels)
+		if err != nil {
+			return nil, err
+		}
+		overview.TopTokens = topTokens
+	} else {
+		var tokenRows []struct {
+			TokenID       int64
+			TokenName     string
+			Calls         int64
+			Tokens        int64
+			CostMicros    int64
+			ChargedMicros int64
+		}
+		if err := query.Session(&gorm.Session{}).
+			Select(`token_id,
+				MAX(token_name) AS token_name,
+				COUNT(*) AS calls,
+				COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens,
+				COALESCE(SUM(cost_micros), 0) AS cost_micros,
+				COALESCE(SUM(charged_micros), 0) AS charged_micros`).
+			Where("created_at >= ?", start).
+			Group("token_id").
+			Order("charged_micros DESC").
+			Limit(maxTopModels).
+			Scan(&tokenRows).Error; err != nil {
+			return nil, err
+		}
+		overview.TopTokens = make([]TokenUsageView, 0, len(tokenRows))
+		for _, row := range tokenRows {
+			overview.TopTokens = append(overview.TopTokens, TokenUsageView{
+				TokenID:       row.TokenID,
+				TokenName:     row.TokenName,
+				Calls:         row.Calls,
+				Tokens:        row.Tokens,
+				CostMicros:    row.CostMicros,
+				ChargedMicros: row.ChargedMicros,
+			})
+		}
 	}
 
 	if s.isClickHouseLogs() {
@@ -914,8 +953,66 @@ func (s *Service) buildOverviewSeries(query *gorm.DB, window string, start, endE
 
 // buildAdminBreakdown ranks the busiest channels, organizations and users for
 // the administrator dashboard. Each ranking aggregates the same usage rows as
-// the overview so totals stay consistent with the KPI tiles.
-func (s *Service) buildAdminBreakdown(query *gorm.DB, start time.Time, overview *OverviewView) error {
+// the overview so totals stay consistent with the KPI tiles. The channel
+// rankings read the materialized view when the mv scope is set and fall back
+// to the log table otherwise.
+func (s *Service) buildAdminBreakdown(query *gorm.DB, mv *mvScope, start, endExclusive time.Time, overview *OverviewView) error {
+	if mv != nil && s.isClickHouseLogs() {
+		topChannels, err := s.mvTopChannels(mv, start, endExclusive, "calls DESC, channel_id ASC", maxTopBreakdown)
+		if err != nil {
+			return err
+		}
+		overview.TopChannels = topChannels
+		topChannelsByAmount, err := s.mvTopChannels(mv, start, endExclusive, "charged_micros DESC, channel_id ASC", maxTopBreakdown)
+		if err != nil {
+			return err
+		}
+		overview.TopChannelsByAmount = topChannelsByAmount
+	} else {
+		if err := s.realtimeTopChannels(query, start, overview); err != nil {
+			return err
+		}
+	}
+	orgByCalls, err := topOrganizationsBy(query, start, "calls DESC, organization_id ASC")
+	if err != nil {
+		return err
+	}
+	orgByAmount, err := topOrganizationsBy(query, start, "charged_micros DESC, organization_id ASC")
+	if err != nil {
+		return err
+	}
+	orgByTokens, err := topOrganizationsBy(query, start, "tokens DESC, organization_id ASC")
+	if err != nil {
+		return err
+	}
+	overview.TopOrganizations = orgByCalls
+	overview.TopOrganizationsByCalls = orgByCalls
+	overview.TopOrganizationsByAmount = orgByAmount
+	overview.TopOrganizationsByTokens = orgByTokens
+
+	userByCalls, err := topUsersBy(s, query, start, "calls DESC, user_id ASC")
+	if err != nil {
+		return err
+	}
+	userByAmount, err := topUsersBy(s, query, start, "charged_micros DESC, user_id ASC")
+	if err != nil {
+		return err
+	}
+	userByTokens, err := topUsersBy(s, query, start, "tokens DESC, user_id ASC")
+	if err != nil {
+		return err
+	}
+	overview.TopUsers = userByCalls
+	overview.TopUsersByCalls = userByCalls
+	overview.TopUsersByAmount = userByAmount
+	overview.TopUsersByTokens = userByTokens
+	return nil
+}
+
+// realtimeTopChannels fills the channel rankings from the log table: the
+// fallback for deployments without the materialized view, and the source of
+// the channel-name snapshots.
+func (s *Service) realtimeTopChannels(query *gorm.DB, start time.Time, overview *OverviewView) error {
 	var channelRows []struct {
 		ChannelID       int64
 		ChannelName     string
@@ -998,40 +1095,6 @@ func (s *Service) buildAdminBreakdown(query *gorm.DB, start time.Time, overview 
 			ChargedMicros:   row.ChargedMicros,
 		})
 	}
-
-	orgByCalls, err := topOrganizationsBy(query, start, "calls DESC, organization_id ASC")
-	if err != nil {
-		return err
-	}
-	orgByAmount, err := topOrganizationsBy(query, start, "charged_micros DESC, organization_id ASC")
-	if err != nil {
-		return err
-	}
-	orgByTokens, err := topOrganizationsBy(query, start, "tokens DESC, organization_id ASC")
-	if err != nil {
-		return err
-	}
-	overview.TopOrganizations = orgByCalls
-	overview.TopOrganizationsByCalls = orgByCalls
-	overview.TopOrganizationsByAmount = orgByAmount
-	overview.TopOrganizationsByTokens = orgByTokens
-
-	userByCalls, err := topUsersBy(s, query, start, "calls DESC, user_id ASC")
-	if err != nil {
-		return err
-	}
-	userByAmount, err := topUsersBy(s, query, start, "charged_micros DESC, user_id ASC")
-	if err != nil {
-		return err
-	}
-	userByTokens, err := topUsersBy(s, query, start, "tokens DESC, user_id ASC")
-	if err != nil {
-		return err
-	}
-	overview.TopUsers = userByCalls
-	overview.TopUsersByCalls = userByCalls
-	overview.TopUsersByAmount = userByAmount
-	overview.TopUsersByTokens = userByTokens
 	return nil
 }
 

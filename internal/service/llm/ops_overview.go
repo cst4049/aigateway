@@ -108,11 +108,11 @@ func (s *Service) AdminOverviewRange(actor *model.User, from, to, granularity st
 	}
 
 	scoped := base.Where("created_at < ?", endExclusive)
-	overview, err := s.buildOverviewSeries(scoped, "custom", start, endExclusive, resolvedGranularity)
+	overview, err := s.buildOverviewSeries(scoped, mvScopeAll(), "custom", start, endExclusive, resolvedGranularity)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.buildAdminBreakdown(scoped, start, overview); err != nil {
+	if err := s.buildAdminBreakdown(scoped, mvScopeAll(), start, endExclusive, overview); err != nil {
 		return nil, err
 	}
 	if err := s.fillPlatformCounts(overview); err != nil {

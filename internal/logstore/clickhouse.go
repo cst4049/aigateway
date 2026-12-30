@@ -87,8 +87,11 @@ TTL measured_at + INTERVAL 7 DAY`
 
 // usageDailyStatsDDL is the incremental rollup of usage_logs — the
 // materialized view behind the day/month/year statistics. Every row sums one
-// organization member's calls in one UTC hour, keyed by
-// (stat_hour, organization_id, user_id).
+// hour of one calling combination, keyed by
+// (stat_hour, organization_id, user_id, token_id, model_id, channel_id).
+// The key is a diversity bound, not a volume bound: rows per hour grow with
+// the number of distinct combinations, which stays orders of magnitude below
+// the call count.
 //
 // The bucket is deliberately the UTC hour, a property of the data rather than
 // of any configuration: the display timezone is applied at read time, by
@@ -113,17 +116,22 @@ const usageDailyStatsDDL = `CREATE TABLE IF NOT EXISTS usage_daily_stats (
 	stat_hour DateTime('UTC'),
 	organization_id Int64,
 	user_id Int64,
+	token_id Int64,
+	model_id Int64,
+	channel_id Int64,
 	calls SimpleAggregateFunction(sum, Int64),
+	success_calls SimpleAggregateFunction(sum, Int64),
 	prompt_tokens SimpleAggregateFunction(sum, Int64),
 	completion_tokens SimpleAggregateFunction(sum, Int64),
 	cache_hit_tokens SimpleAggregateFunction(sum, Int64),
 	cache_write_tokens SimpleAggregateFunction(sum, Int64),
 	cost_micros SimpleAggregateFunction(sum, Int64),
 	charged_micros SimpleAggregateFunction(sum, Int64),
+	latency_millis SimpleAggregateFunction(sum, Int64),
 	updated_at SimpleAggregateFunction(anyLast, DateTime64(3, 'UTC'))
 ) ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(stat_hour)
-ORDER BY (stat_hour, organization_id, user_id)`
+ORDER BY (stat_hour, organization_id, user_id, token_id, model_id, channel_id)`
 
 // usageLogsDailyMvDDL is the incremental materialized view feeding
 // usage_daily_stats: ClickHouse runs its SELECT over every inserted
@@ -136,16 +144,21 @@ SELECT
 	toStartOfHour(created_at) AS stat_hour,
 	organization_id,
 	user_id,
+	token_id,
+	model_id,
+	channel_id,
 	toInt64(count()) AS calls,
+	toInt64(countIf(status = 'success')) AS success_calls,
 	toInt64(sum(prompt_tokens)) AS prompt_tokens,
 	toInt64(sum(completion_tokens)) AS completion_tokens,
 	toInt64(sum(cache_hit_tokens)) AS cache_hit_tokens,
 	toInt64(sum(cache_write_tokens)) AS cache_write_tokens,
 	toInt64(sum(cost_micros)) AS cost_micros,
 	toInt64(sum(charged_micros)) AS charged_micros,
+	toInt64(sum(latency_millis)) AS latency_millis,
 	now64(3, 'UTC') AS updated_at
 FROM usage_logs
-GROUP BY stat_hour, organization_id, user_id`
+GROUP BY stat_hour, organization_id, user_id, token_id, model_id, channel_id`
 
 func openClickHouse(dsn string, opts Options) (*Store, error) {
 	if !hasClickHouseScheme(dsn) {
