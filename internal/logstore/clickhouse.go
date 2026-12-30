@@ -85,6 +85,68 @@ const modelProbesDDL = `CREATE TABLE IF NOT EXISTS model_probes (
 ORDER BY (model_id, channel_id, measured_at)
 TTL measured_at + INTERVAL 7 DAY`
 
+// usageDailyStatsDDL is the incremental rollup of usage_logs — the
+// materialized view behind the day/month/year statistics. Every row sums one
+// organization member's calls in one UTC hour, keyed by
+// (stat_hour, organization_id, user_id).
+//
+// The bucket is deliberately the UTC hour, a property of the data rather than
+// of any configuration: the display timezone is applied at read time, by
+// summing the hour rows that fall inside a display-timezone day, month or
+// year window (offsets are whole hours). Changing the configured timezone
+// therefore only changes queries, never the stored rows — no backfill, no
+// mixed-calendar history. Hourly rows also cover the hour-granularity views
+// directly; minute-granularity and short ranges keep querying usage_logs
+// live. (A display zone offset by a non-whole amount of hours, e.g. +05:30,
+// could not be reconstructed exactly from hour rows; none is in use.)
+//
+// The aggregate columns are SimpleAggregateFunction(sum, ...) so inserts add
+// into existing rows and background merges keep collapsing them: a plain
+// SELECT may still see several partial rows per key, so readers must
+// aggregate again (SUM over the group), which is exactly what the dashboards
+// do. updated_at rides along with anyLast so the writer can stamp freshness
+// without being summed.
+//
+// TotalTokens is deliberately not a column: it is prompt + completion and
+// summing the two stored columns can never disagree.
+const usageDailyStatsDDL = `CREATE TABLE IF NOT EXISTS usage_daily_stats (
+	stat_hour DateTime('UTC'),
+	organization_id Int64,
+	user_id Int64,
+	calls SimpleAggregateFunction(sum, Int64),
+	prompt_tokens SimpleAggregateFunction(sum, Int64),
+	completion_tokens SimpleAggregateFunction(sum, Int64),
+	cache_hit_tokens SimpleAggregateFunction(sum, Int64),
+	cache_write_tokens SimpleAggregateFunction(sum, Int64),
+	cost_micros SimpleAggregateFunction(sum, Int64),
+	charged_micros SimpleAggregateFunction(sum, Int64),
+	updated_at SimpleAggregateFunction(anyLast, DateTime64(3, 'UTC'))
+) ENGINE = AggregatingMergeTree
+PARTITION BY toYYYYMM(stat_hour)
+ORDER BY (stat_hour, organization_id, user_id)`
+
+// usageLogsDailyMvDDL is the incremental materialized view feeding
+// usage_daily_stats: ClickHouse runs its SELECT over every inserted
+// usage_logs block and adds the per-hour sums into the target table, so the
+// rollup grows with the log stream and no background job is needed. A retried
+// log batch that slips past the ReplacingMergeTree dedup would count twice —
+// the same trade-off the log table itself makes.
+const usageLogsDailyMvDDL = `CREATE MATERIALIZED VIEW IF NOT EXISTS usage_logs_daily_mv TO usage_daily_stats AS
+SELECT
+	toStartOfHour(created_at) AS stat_hour,
+	organization_id,
+	user_id,
+	toInt64(count()) AS calls,
+	toInt64(sum(prompt_tokens)) AS prompt_tokens,
+	toInt64(sum(completion_tokens)) AS completion_tokens,
+	toInt64(sum(cache_hit_tokens)) AS cache_hit_tokens,
+	toInt64(sum(cache_write_tokens)) AS cache_write_tokens,
+	toInt64(sum(cost_micros)) AS cost_micros,
+	toInt64(sum(charged_micros)) AS charged_micros,
+	now64(3, 'UTC') AS updated_at
+FROM usage_logs
+GROUP BY stat_hour, organization_id, user_id`
+
 func openClickHouse(dsn string, opts Options) (*Store, error) {
 	if !hasClickHouseScheme(dsn) {
 		return nil, fmt.Errorf("log url must start with clickhouse://, http://, https:// or tcp://")
@@ -110,6 +172,10 @@ func openClickHouse(dsn string, opts Options) (*Store, error) {
 	for _, statement := range []string{
 		usageLogsDDL,
 		modelProbesDDL,
+		// The daily usage rollup and the materialized view that keeps it
+		// incremental; the view depends on both tables, so it goes last.
+		usageDailyStatsDDL,
+		usageLogsDailyMvDDL,
 		"ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS e2_e_millis Int64 AFTER cache_write_tokens",
 		"ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS routing_chain String AFTER routing_attempts",
 		"ALTER TABLE usage_logs ADD COLUMN IF NOT EXISTS input String CODEC(ZSTD(3)) AFTER user_agent",
