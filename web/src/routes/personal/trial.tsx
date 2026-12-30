@@ -647,7 +647,7 @@ curl ${baseURL}/images/generations \\
               )}
               onClick={() => setLanguage(value)}
             >
-              {value === 'curl' ? 'curl' : 'Python SDK'}
+              {value === 'curl' ? 'curl' : 'Python'}
             </button>
           ))}
         </div>

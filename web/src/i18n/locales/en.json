@@ -11,6 +11,7 @@
   "Between 1 and 120 minutes.": "Between 1 and 120 minutes.",
   "Callback URL": "Callback URL",
   "Certificate serial": "Certificate serial",
+  "Code language": "Code language",
   "Comma-separated quick amounts, for example 10, 50, 100.": "Comma-separated quick amounts, for example 10, 50, 100.",
   "Configure the official WeChat Pay and Alipay credentials for self-service recharge. Secret fields show a mask and keep the stored value until a new key is entered.": "Configure the official WeChat Pay and Alipay credentials for self-service recharge. Secret fields show a mask and keep the stored value until a new key is entered.",
   "Custom amount (CNY)": "Custom amount (CNY)",

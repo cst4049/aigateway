@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -20,7 +21,9 @@ import {
 import { api } from '@/lib/api'
 import { queryKeys, usePublicSession } from '@/lib/queries'
 import type { CatalogModel, CatalogRoute } from '@/lib/types'
+import { buildTrialSnippets, type TrialSnippetLanguage } from '@/lib/trial-code'
 import { Badge, Button, Card } from '@/components/ui'
+import { cn } from '@/lib/utils'
 
 // HomePage is the public landing page. It mirrors the new-api home layout:
 // a hero with a live request preview, platform statistics, capability cards,
@@ -157,8 +160,29 @@ function Stat(props: { value: string | number; label: string }) {
   )
 }
 
+// LandingPreviewLanguages mirrors the trial page's language tabs: the same
+// generator produces complete curl, Python and Node examples.
+const PREVIEW_LANGUAGES: { value: TrialSnippetLanguage; label: string }[] = [
+  { value: 'curl', label: 'curl' },
+  { value: 'python', label: 'Python' },
+  { value: 'node', label: 'Node' },
+]
+
 function RequestPreview(props: { authenticated: boolean }) {
   const { t } = useTranslation()
+  const [language, setLanguage] = useState<TrialSnippetLanguage>('curl')
+  // The hero example is static: one chat request against this deployment's
+  // OpenAI-compatible endpoint, with the API key left as a placeholder.
+  const snippets = useMemo(
+    () =>
+      buildTrialSnippets(`${window.location.origin}/api/v1`, {
+        model: 'your-model',
+        messages: [{ role: 'user', content: 'Hello!' }],
+      }),
+    [],
+  )
+  const snippet = snippets[language]
+
   return (
     <div className="relative">
       <div
@@ -172,17 +196,25 @@ function RequestPreview(props: { authenticated: boolean }) {
           <span className="size-2.5 rounded-full bg-emerald-400/80" aria-hidden="true" />
           <span className="ml-2 truncate font-mono text-[11px] text-slate-400">POST /api/v1/chat/completions</span>
         </div>
-        <pre className="overflow-x-auto px-5 py-4 font-mono text-[11px] leading-6 text-slate-300">
-{`Authorization: Bearer <token>
-Content-Type: application/json
-
-{
-  "model": "your-model",
-  "messages": [
-    { "role": "user", "content": "Hello" }
-  ],
-  "stream": true
-}`}
+        <div className="flex gap-1 px-5 pt-3" role="tablist" aria-label={t('Code language')}>
+          {PREVIEW_LANGUAGES.map((item) => (
+            <button
+              key={item.value}
+              type="button"
+              role="tab"
+              aria-selected={language === item.value}
+              onClick={() => setLanguage(item.value)}
+              className={cn(
+                'rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+                language === item.value ? 'bg-white/15 text-white' : 'text-slate-400 hover:text-slate-200',
+              )}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <pre className="max-h-80 overflow-auto px-5 py-4 font-mono text-[11px] leading-6 text-slate-300">
+          <code>{snippet}</code>
         </pre>
         <div className="space-y-3 border-t border-white/10 px-5 py-4">
           <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-slate-400">

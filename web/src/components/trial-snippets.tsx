@@ -12,8 +12,8 @@ import {
 
 const LANGUAGES: { value: TrialSnippetLanguage; label: string }[] = [
   { value: 'curl', label: 'curl' },
-  { value: 'python', label: 'Python SDK' },
-  { value: 'node', label: 'Node.js SDK' },
+  { value: 'python', label: 'Python' },
+  { value: 'node', label: 'Node' },
 ]
 
 // TrialCodeSnippets shows a live curl/Python/Node example beside the chat.
